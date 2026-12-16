@@ -19,7 +19,7 @@ you can watch, pause, debug and prove correct — in a desktop app, a local web 
 single command line. It talks to Dynamics 365 through its public APIs, so it runs the same
 on macOS, Windows and Linux with nothing to install on the server.
 
-> **Status:** v0.2.0, early release. [Download the desktop app](https://github.com/albert-canfield/d365-data-tool/releases/latest)
+> **Status:** v0.3.0, early release. [Download the desktop app](https://github.com/albert-canfield/d365-data-tool/releases/latest)
 > for macOS (Apple Silicon or Intel) or Windows, or install from source in a minute with [uv](https://docs.astral.sh/uv/).
 
 ## Highlights
@@ -204,6 +204,7 @@ uv run d365 query "SELECT TOP 10 fullname, emailaddress1 FROM contact
 | Debug | Breakpoints, Continue / Step / Pause / Stop, live row counts, timeline and data viewer |
 | Operate | Run history with operation, rejected-row and summary logs; schedules; email and webhook notifications |
 | Edit | Visual designer or Code tab with completion and validation; version history with compare, tags and restore; project bundles |
+| Projects | Keep projects in any folder; each has a files folder for its inputs and outputs, and hard-coded `C:\` paths from SSIS map into it; re-import from the original package |
 | Solutions | List, compare across environments, components, dependencies, environment variables; export, and guarded import, upgrade and publish |
 | Interchange | SSIS import (with script compatibility) and export; JSON schemas for jobs and flows for editor completion |
 
@@ -222,8 +223,11 @@ More in [`assets/readme/`](assets/readme/). Screenshots use made-up Contoso data
 
 ## Security and privacy
 
-- **Read-only by default.** An environment cannot be written to until you allow writes on
-  it, and every load can be dry-run first.
+- **Read-only by default, enforced at the connection.** An environment cannot be written to
+  until you allow writes on it. For a read-only environment the Dataverse, Finance &
+  Operations and Business Central connections send only reads; any request that could change
+  data is refused before it leaves your machine, whichever feature or MCP client asks. Every
+  load can be dry-run first.
 - **Your identity, your permissions.** Calls run as the signed-in user under their
   Dataverse security roles; no app registration is needed to get started.
 - **Secrets stay in the keychain.** Client secrets and certificate passwords live in macOS
