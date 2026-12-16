@@ -1,0 +1,14 @@
+sql: SELECT contact.fullname, a.name FROM contact CROSS APPLY (SELECT TOP 1 * FROM account AS a WHERE
+  a.primarycontactid = contact.contactid) AS a
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <link-entity name="account" from="primarycontactid" to="contactid" link-type="matchfirstrowusingcrossapply" alias="a">
+        <attribute name="name" />
+      </link-entity>
+    </entity>
+  </fetch>
+checks: []
+warnings: []
+refetch_local: 'not runnable here: CROSS APPLY / OUTER APPLY is not supported; run the FetchXML instead'

@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 from d365tool.metadata.models import AttributeMeta
-from d365tool.sql.plan import Condition, EntityNode, Predicate, QueryPlan, iter_conditions
+from d365tool.sql.plan import (
+    Condition,
+    EntityNode,
+    Predicate,
+    QueryPlan,
+    iter_conditions,
+    iter_links,
+)
 
 
 class NotExpressible(Exception):
@@ -36,6 +43,10 @@ def render_odata(plan: QueryPlan) -> tuple[dict[str, str], list[str]]:
     predicates: list[Predicate] = list(plan.filter_items)
     for node in root.walk():
         predicates.extend(node.filter_items)
+    if any(next(iter_links(p), None) is not None for p in predicates):
+        raise NotExpressible(
+            "EXISTS / IN subqueries (FetchXML link-type any) have no OData form here"
+        )
     warnings: list[str] = []
     if any(v.naive_time for p in predicates for c in iter_conditions(p) for v in c.values):
         warnings.append(
@@ -110,6 +121,8 @@ def _inner_join_check(node: EntityNode) -> str:
 
 def _apply(plan: QueryPlan, filter_text: str) -> str:
     root = plan.root
+    if any(a.dategrouping for a in root.attributes):
+        raise NotExpressible("grouping on part of a date has no OData $apply equivalent here")
     if root.children:
         raise NotExpressible("OData $apply cannot group or aggregate across joined tables")
     if plan.sql_orders:

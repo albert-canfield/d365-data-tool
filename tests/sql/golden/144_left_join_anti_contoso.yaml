@@ -1,0 +1,16 @@
+sql: SELECT s.contoso_name FROM contoso_subscription s LEFT JOIN account a ON s.contoso_accountid = a.accountid
+  WHERE a.accountid IS NULL
+fetchxml: |
+  <fetch>
+    <entity name="contoso_subscription">
+      <attribute name="contoso_name" />
+      <filter>
+        <condition entityname="a" attribute="accountid" operator="null" />
+      </filter>
+      <link-entity name="account" from="accountid" to="contoso_accountid" link-type="outer" alias="a" />
+    </entity>
+  </fetch>
+odata: contoso_subscriptions?$select=contoso_name&$filter=contoso_accountid/accountid eq null
+columns:
+- contoso_name: contoso_name
+warnings: []

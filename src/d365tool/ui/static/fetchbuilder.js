@@ -15,223 +15,20 @@
   var SAVE_KEY = "d365.fetch." + profile;
   var AGGS = [["", "Group by"], ["count", "Count rows"], ["countcolumn", "Count values"], ["sum", "Sum"], ["avg", "Average"], ["min", "Min"], ["max", "Max"]];
   var DATEGROUPS = ["", "day", "week", "month", "quarter", "year", "fiscal-period", "fiscal-year"];
-  var LINK_TYPES = D.FX.values["link-type"];
   var BADGE = { String: "text", Memo: "text", Integer: "int", BigInt: "int", Decimal: "dec", Double: "num", Money: "money", Boolean: "bool", DateTime: "date", Lookup: "lookup", Customer: "lookup", Owner: "owner", Picklist: "choice", State: "state", Status: "status", MultiSelectPicklist: "choices", Uniqueidentifier: "id" };
 
-  /* model */
-  var seq = 0;
-  function nid() { return "n" + (++seq); }
-  function newEntity(kind, name) {
-    return { id: nid(), kind: kind, name: name || "", alias: "", from: "", to: "", linkType: "inner", intersect: false,
-      allAttrs: false, attrs: [], filter: newFilter("and"), orders: [], links: [], extra: {}, unknown: [], open: true };
-  }
-  function newFilter(type) { return { id: nid(), kind: "filter", type: type || "and", items: [], extra: {}, unknown: [], open: true }; }
-  function newCondition(attr, entityname) {
-    return { id: nid(), kind: "condition", attribute: attr || "", entityname: entityname || "", operator: "eq", values: [""], valueAttrs: [], valueof: "", extra: {}, unknown: [] };
-  }
-  function newState() {
-    return { fetch: { id: "fetch", top: "", count: "", page: "", distinct: false, nolock: false, aggregate: false, total: false, extra: {}, unknown: [] }, entity: newEntity("entity") };
-  }
+  /* model: static/fetchmodel.js */
+  var M = window.D365FetchModel.create(OPS);
+  var newEntity = M.newEntity, newFilter = M.newFilter, newCondition = M.newCondition, newState = M.newState, newAttr = M.newAttr;
+  var arity = M.arity, parse = M.parse, isFilterLink = M.isFilterLink;
   var state = newState();
   var selected = "fetch";
   var lastSql = null, lastRunXml = null;
-
-  /* FetchXML text */
-  function esc(v) { return String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
-  function escText(v) { return String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
-  function attrs(pairs, extra) {
-    var out = "";
-    pairs.forEach(function (p) { if (p[1] !== "" && p[1] !== null && p[1] !== undefined && p[1] !== false) out += " " + p[0] + '="' + esc(p[1]) + '"'; });
-    Object.keys(extra || {}).forEach(function (k) { out += " " + k + '="' + esc(extra[k]) + '"'; });
-    return out;
-  }
-  function pad(n) { return new Array(n + 1).join("  "); }
-  function raw(lines, text, depth) {
-    text.split("\n").forEach(function (l) { lines.push(pad(depth) + l.replace(/^\s+/, "")); });
-  }
-  function arity(op) { return (OPMAP[op] || {}).values || null; }
-
+  var nodePaths = {}, problems = {};
   function serialize(st) {
-    st = st || state;
-    var f = st.fetch, lines = [];
-    lines.push("<fetch" + attrs([["top", f.top], ["count", f.count], ["page", f.page], ["distinct", f.distinct && "true"],
-      ["no-lock", f.nolock && "true"], ["aggregate", f.aggregate && "true"], ["returntotalrecordcount", f.total && "true"]], f.extra) + ">");
-    entityXml(st.entity, 1, lines, f.aggregate);
-    f.unknown.forEach(function (u) { raw(lines, u, 1); });
-    lines.push("</fetch>");
-    return lines.join("\n");
-  }
-  function entityXml(e, depth, lines, agg) {
-    var tag = e.kind === "entity" ? "entity" : "link-entity";
-    var a = [["name", e.name]];
-    if (e.kind === "link") {
-      a.push(["from", e.from], ["to", e.to], ["alias", e.alias], ["link-type", e.linkType !== "inner" && e.linkType], ["intersect", e.intersect && "true"]);
-    }
-    var body = [];
-    if (e.allAttrs) body.push(pad(depth + 1) + "<all-attributes />");
-    else e.attrs.forEach(function (c) {
-      body.push(pad(depth + 1) + "<attribute" + attrs([["name", c.name], ["alias", c.alias],
-        ["groupby", agg && c.groupby && "true"], ["aggregate", agg && !c.groupby && c.aggregate],
-        ["distinct", agg && c.aggregate === "countcolumn" && c.distinct && "true"],
-        ["dategrouping", agg && c.groupby && c.dategrouping]], c.extra) + " />");
-    });
-    e.orders.forEach(function (o) {
-      var useAlias = agg && o.alias;
-      body.push(pad(depth + 1) + "<order" + attrs([["attribute", !useAlias && o.attribute], ["alias", useAlias && o.alias],
-        ["entityname", o.entityname], ["descending", o.descending && "true"]], o.extra) + " />");
-    });
-    filterXml(e.filter, depth + 1, body, true);
-    e.links.forEach(function (l) { entityXml(l, depth + 1, body, agg); });
-    e.unknown.forEach(function (u) { raw(body, u, depth + 1); });
-    var open = pad(depth) + "<" + tag + attrs(a, e.extra);
-    if (!body.length) { lines.push(open + " />"); return; }
-    lines.push(open + ">");
-    body.forEach(function (l) { lines.push(l); });
-    lines.push(pad(depth) + "</" + tag + ">");
-  }
-  function filterXml(f, depth, lines, top) {
-    var body = [];
-    f.items.forEach(function (it) {
-      if (it.kind === "filter") filterXml(it, depth + 1, body, false);
-      else conditionXml(it, depth + 1, body);
-    });
-    f.unknown.forEach(function (u) { raw(body, u, depth + 1); });
-    if (!body.length) return;
-    lines.push(pad(depth) + "<filter" + attrs([["type", f.type]], f.extra) + ">");
-    body.forEach(function (l) { lines.push(l); });
-    lines.push(pad(depth) + "</filter>");
-  }
-  function conditionXml(c, depth, lines) {
-    var ar = arity(c.operator), vals = c.values || [];
-    var children = !c.valueof && (ar === "many" || ar === "two" || (ar === null && (vals.length > 1 || c.valueAttrs.length > 0)));
-    var single = !c.valueof && !children && ar !== "none" ? (vals[0] || "") : null;
-    var head = pad(depth) + "<condition" + attrs([["entityname", c.entityname], ["attribute", c.attribute], ["operator", c.operator]]) +
-      (single !== null ? ' value="' + esc(single) + '"' : "") + attrs([["valueof", c.valueof]], c.extra);
-    var inner = [];
-    if (children) {
-      vals.forEach(function (v, i) { inner.push(pad(depth + 1) + "<value" + attrs([], c.valueAttrs[i] || {}) + ">" + escText(v) + "</value>"); });
-    }
-    c.unknown.forEach(function (u) { raw(inner, u, depth + 1); });
-    if (!inner.length) { lines.push(head + " />"); return; }
-    lines.push(head + ">");
-    inner.forEach(function (l) { lines.push(l); });
-    lines.push(pad(depth) + "</condition>");
-  }
-
-  function parse(text) {
-    var doc = new DOMParser().parseFromString(text, "application/xml");
-    var perr = doc.getElementsByTagName("parsererror")[0];
-    if (perr) throw new Error("Not well-formed XML: " + (perr.textContent || "").trim().split("\n")[0]);
-    var r = doc.documentElement;
-    if (r.nodeName !== "fetch") throw new Error("The root element must be <fetch>.");
-    var st = newState(), f = st.fetch;
-    f.top = "";
-    var known = { top: "top", count: "count", page: "page" };
-    Array.prototype.forEach.call(r.attributes, function (a) {
-      var v = a.value, n = a.name;
-      if (known[n]) f[known[n]] = v;
-      else if (n === "distinct") f.distinct = isTrue(v);
-      else if (n === "no-lock") f.nolock = isTrue(v);
-      else if (n === "aggregate") f.aggregate = isTrue(v);
-      else if (n === "returntotalrecordcount") f.total = isTrue(v);
-      else f.extra[n] = v;
-    });
-    var ent = null;
-    kids(r).forEach(function (c) {
-      if (c.nodeName === "entity" && !ent) ent = c;
-      else f.unknown.push(xml(c));
-    });
-    if (!ent) throw new Error("The query has no <entity>.");
-    st.entity = parseEntity(ent, "entity");
-    return st;
-  }
-  function isTrue(v) { return /^(true|1)$/i.test(v || ""); }
-  function kids(n) { return Array.prototype.filter.call(n.childNodes, function (c) { return c.nodeType === 1; }); }
-  function xml(n) { return new XMLSerializer().serializeToString(n).replace(/ xmlns="[^"]*"/, ""); }
-  function parseEntity(n, kind) {
-    var e = newEntity(kind);
-    Array.prototype.forEach.call(n.attributes, function (a) {
-      var k = a.name, v = a.value;
-      if (k === "name") e.name = v;
-      else if (kind === "link" && k === "from") e.from = v;
-      else if (kind === "link" && k === "to") e.to = v;
-      else if (kind === "link" && k === "alias") e.alias = v;
-      else if (kind === "link" && k === "link-type") e.linkType = v;
-      else if (kind === "link" && k === "intersect") e.intersect = isTrue(v);
-      else e.extra[k] = v;
-    });
-    var filters = [];
-    kids(n).forEach(function (c) {
-      switch (c.nodeName) {
-        case "attribute": e.attrs.push(parseAttribute(c)); break;
-        case "all-attributes": e.allAttrs = true; break;
-        case "order": e.orders.push(parseOrder(c)); break;
-        case "filter": filters.push(parseFilter(c)); break;
-        case "link-entity": e.links.push(parseEntity(c, "link")); break;
-        default: e.unknown.push(xml(c));
-      }
-    });
-    if (filters.length === 1) e.filter = filters[0];
-    else if (filters.length > 1) { e.filter = newFilter("and"); e.filter.items = filters; }
-    return e;
-  }
-  function parseAttribute(n) {
-    var c = { name: "", alias: "", aggregate: "", groupby: false, distinct: false, dategrouping: "", extra: {} };
-    Array.prototype.forEach.call(n.attributes, function (a) {
-      if (a.name === "name") c.name = a.value;
-      else if (a.name === "alias") c.alias = a.value;
-      else if (a.name === "aggregate") c.aggregate = a.value;
-      else if (a.name === "groupby") c.groupby = isTrue(a.value);
-      else if (a.name === "distinct") c.distinct = isTrue(a.value);
-      else if (a.name === "dategrouping") c.dategrouping = a.value;
-      else c.extra[a.name] = a.value;
-    });
-    return c;
-  }
-  function parseOrder(n) {
-    var o = { attribute: "", alias: "", entityname: "", descending: false, extra: {} };
-    Array.prototype.forEach.call(n.attributes, function (a) {
-      if (a.name === "attribute") o.attribute = a.value;
-      else if (a.name === "alias") o.alias = a.value;
-      else if (a.name === "entityname") o.entityname = a.value;
-      else if (a.name === "descending") o.descending = isTrue(a.value);
-      else o.extra[a.name] = a.value;
-    });
-    return o;
-  }
-  function parseFilter(n) {
-    var f = newFilter((n.getAttribute("type") || "and").toLowerCase());
-    Array.prototype.forEach.call(n.attributes, function (a) { if (a.name !== "type") f.extra[a.name] = a.value; });
-    kids(n).forEach(function (c) {
-      if (c.nodeName === "condition") f.items.push(parseCondition(c));
-      else if (c.nodeName === "filter") f.items.push(parseFilter(c));
-      else f.unknown.push(xml(c));
-    });
-    return f;
-  }
-  function parseCondition(n) {
-    var c = newCondition();
-    c.values = [];
-    var single = null;
-    Array.prototype.forEach.call(n.attributes, function (a) {
-      if (a.name === "attribute") c.attribute = a.value;
-      else if (a.name === "operator") c.operator = a.value;
-      else if (a.name === "value") single = a.value;
-      else if (a.name === "entityname") c.entityname = a.value;
-      else if (a.name === "valueof") c.valueof = a.value;
-      else c.extra[a.name] = a.value;
-    });
-    kids(n).forEach(function (v) {
-      if (v.nodeName === "value") {
-        c.values.push(v.textContent);
-        var ex = {};
-        Array.prototype.forEach.call(v.attributes, function (a) { ex[a.name] = a.value; });
-        c.valueAttrs.push(ex);
-      } else c.unknown.push(xml(v));
-    });
-    if (single !== null) c.values.unshift(single);
-    if (!c.values.length) c.values = [""];
-    return c;
+    if (st && st !== state) return M.serialize(st);
+    nodePaths = {};
+    return M.serialize(state, nodePaths);
   }
 
   /* index of nodes for the tree and the properties panel */
@@ -240,25 +37,39 @@
     nodes = { fetch: { type: "fetch" } };
     walkEntity(state.entity, null);
   }
-  function walkEntity(e, parent) {
-    nodes[e.id] = { type: "entity", node: e, parent: parent };
+  // `inFilter`: the filter holding a link-entity that sits inside a filter (any, not any...).
+  function walkEntity(e, parent, inFilter) {
+    nodes[e.id] = { type: "entity", node: e, parent: parent, inFilter: inFilter || null };
     nodes[e.id + ".cols"] = { type: "cols", node: e };
     nodes[e.id + ".sort"] = { type: "sort", node: e };
     walkFilter(e.filter, e, null);
-    e.links.forEach(function (l) { walkEntity(l, e); });
+    e.links.forEach(function (l) { walkEntity(l, e, null); });
     e.unknown.forEach(function (u, i) { nodes[e.id + ".u" + i] = { type: "unknown", text: u, node: e }; });
   }
   function walkFilter(f, owner, parent) {
     nodes[f.id] = { type: "filter", node: f, owner: owner, parent: parent };
     f.items.forEach(function (it) {
       if (it.kind === "filter") walkFilter(it, owner, f);
+      else if (it.kind === "link") walkEntity(it, owner, f);
       else nodes[it.id] = { type: "condition", node: it, owner: owner, parent: f };
     });
   }
-  function allLinks(e, out) {
-    out = out || [];
-    e.links.forEach(function (l) { out.push(l); allLinks(l, out); });
-    return out;
+  // Every link-entity in the query (joined, filtering, inside filters).
+  function allLinks(e) { return M.everyLink(e); }
+  var LINK_HELP = {
+    inner: "Only rows with a matching related row; returns its columns.",
+    outer: "Keeps rows without a match (left join); its columns are empty then.",
+    any: "Rows with at least one related row matching its filter (EXISTS). Returns no columns.",
+    "not any": "Rows with no related row matching its filter (NOT EXISTS). Returns no columns.",
+    all: "Rows that have related rows, none of which match its filter: invert the filter to ask 'every related row...'. Returns no columns.",
+    "not all": "Same as any despite the name: rows with a related row matching its filter. Returns no columns.",
+    exists: "Like inner, but each row once (EXISTS). Returns no columns.",
+    "in": "Like inner, but each row once (IN). Returns no columns.",
+    matchfirstrowusingcrossapply: "Like inner, but each row once, with the columns of the first matching row."
+  };
+  function linkNote(e) {
+    var t = M.normType(e.linkType);
+    return t === "inner" ? "inner" : t === "matchfirstrowusingcrossapply" ? "first match" : t;
   }
   function entityLabel(name) {
     if (!name) return "Choose a table";
@@ -284,9 +95,12 @@
   function ti(id, label, opts, children) {
     opts = opts || {};
     var li = el("li", { role: "treeitem", "data-id": id, "aria-selected": selected === id ? "true" : "false", tabindex: "-1", class: "ti " + (opts.cls || "") });
+    var issues = problems[id] || [], bad = issues.some(function (p) { return p.level === "error"; });
     var row = el("div", { class: "trow" }, [
       children && children.length ? el("span", { class: "twisty", "aria-hidden": "true", text: opts.open === false ? "▸" : "▾" }) : el("span", { class: "twisty", "aria-hidden": "true" }),
       el("span", { class: "tlabel", text: label }),
+      issues.length ? el("span", { class: "badge tbadge " + (bad ? "bad" : "on"), title: issues.map(function (p) { return p.message; }).join("\n"),
+        text: bad ? "error" : "check", "aria-label": issues.length + (bad ? " problem" : " warning") + (issues.length === 1 ? "" : "s") }) : null,
       opts.note ? el("span", { class: "tnote", text: opts.note }) : null
     ]);
     li.appendChild(row);
@@ -303,20 +117,32 @@
       if (it.kind === "filter") {
         return ti(it.id, "Group: " + (it.type === "or" ? "any (or)" : "all (and)"), { open: it.open, cls: "t-filter", note: it.items.length + "" }, filterItems(it, owner));
       }
+      if (it.kind === "link") return entityItem(it);
       return ti(it.id, condSummary(it, owner), { cls: "t-cond" });
     }).concat(f.unknown.map(function (u, i) { return ti(f.id + ".u" + i, firstTag(u) + " (kept as written)", { cls: "t-unknown" }); }));
   }
   function firstTag(u) { var m = /^<([\w-]+)/.exec(u.trim()); return m ? "<" + m[1] + ">" : "element"; }
   function entityItem(e) {
-    var children = [
-      ti(e.id + ".cols", e.allAttrs ? "Columns: all" : "Columns", { cls: "t-cols", note: e.allAttrs ? "" : String(e.attrs.length) }),
-      ti(e.filter.id, "Filter: " + (e.filter.type === "or" ? "any (or)" : "all (and)"), { open: e.filter.open, cls: "t-filter", note: String(e.filter.items.length) }, filterItems(e.filter, e)),
-      ti(e.id + ".sort", "Sort", { cls: "t-sort", note: String(e.orders.length) })
-    ];
+    var filtering = isFilterLink(e) || hasFilteringAncestor(e);
+    var children = [];
+    if (!filtering || e.attrs.length || e.allAttrs) {
+      children.push(ti(e.id + ".cols", e.allAttrs ? "Columns: all" : "Columns", { cls: "t-cols", note: e.allAttrs ? "" : String(e.attrs.length) }));
+    }
+    children.push(ti(e.filter.id, "Filter: " + (e.filter.type === "or" ? "any (or)" : "all (and)"), { open: e.filter.open, cls: "t-filter", note: String(e.filter.items.length) }, filterItems(e.filter, e)));
+    if (!filtering || e.orders.length) children.push(ti(e.id + ".sort", "Sort", { cls: "t-sort", note: String(e.orders.length) }));
     e.links.forEach(function (l) { children.push(entityItem(l)); });
     e.unknown.forEach(function (u, i) { children.push(ti(e.id + ".u" + i, firstTag(u) + " (kept as written)", { cls: "t-unknown" })); });
-    var label = e.kind === "entity" ? entityLabel(e.name) : "→ " + entityLabel(e.name) + (e.alias ? " as " + e.alias : "");
-    return ti(e.id, label, { open: e.open, cls: e.kind === "entity" ? "t-entity" : "t-link", note: e.kind === "link" ? e.linkType : "" }, children);
+    var label = e.kind === "entity" ? entityLabel(e.name) : (filtering ? "⊂ " : "→ ") + entityLabel(e.name) + (e.alias ? " as " + e.alias : "");
+    return ti(e.id, label, { open: e.open, cls: e.kind === "entity" ? "t-entity" : "t-link", note: e.kind === "link" ? linkNote(e) : "" }, children);
+  }
+  // A link nested in a filtering link (or in a filter) returns no columns either.
+  function hasFilteringAncestor(e) {
+    var info = nodes[e.id];
+    while (info && info.type === "entity") {
+      if (info.inFilter || isFilterLink(info.node)) return true;
+      info = info.parent ? nodes[info.parent.id] : null;
+    }
+    return false;
   }
   function renderTree(focus) {
     indexNodes();
@@ -372,6 +198,11 @@
     var li = ev.target.closest("[role=treeitem]");
     if (!li) return;
     var items = visibleItems(), i = items.indexOf(li), id = li.dataset.id, target = null;
+    if (ev.altKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+      ev.preventDefault();
+      moveNode(id, ev.key === "ArrowUp" ? -1 : 1, true);
+      return;
+    }
     switch (ev.key) {
       case "ArrowDown": target = items[Math.min(i + 1, items.length - 1)]; break;
       case "ArrowUp": target = items[Math.max(i - 1, 0)]; break;
@@ -404,18 +235,42 @@
     ev.preventDefault();
     if (target) select(target.dataset.id, true);
   });
+  // The list holding a tree node (a filter's items or an entity's links), or null.
+  function siblings(info) {
+    if (!info) return null;
+    if (info.type === "entity" && info.inFilter) return info.inFilter.items;
+    if (info.type === "entity" && info.parent) return info.parent.links;
+    if ((info.type === "filter" && info.parent) || info.type === "condition") return info.parent.items;
+    return null;
+  }
   function removeNode(id) {
-    var info = nodes[id];
-    if (!info) return false;
-    if (info.type === "entity" && info.parent) {
-      info.parent.links.splice(info.parent.links.indexOf(info.node), 1);
-      selected = info.parent.id;
-    } else if ((info.type === "filter" && info.parent) || info.type === "condition") {
-      info.parent.items.splice(info.parent.items.indexOf(info.node), 1);
-      selected = info.parent.id;
-    } else return false;
+    var info = nodes[id], list = siblings(info);
+    if (!list) return false;
+    list.splice(list.indexOf(info.node), 1);
+    selected = info.type === "entity" ? (info.inFilter ? info.inFilter.id : info.parent.id) : info.parent.id;
     changed(true, true);
     return true;
+  }
+  function moveNode(id, d, focusTree) {
+    var info = nodes[id], list = siblings(info);
+    if (!list) return false;
+    var i = list.indexOf(info.node), j = i + d;
+    if (j < 0 || j >= list.length) return false;
+    list[i] = list[j]; list[j] = info.node;
+    selected = id;
+    changed(true, true);
+    if (focusTree) renderTree(true);
+    D365Fetch.message("Moved " + (d < 0 ? "up" : "down") + ".", "ok");
+    return true;
+  }
+  function moveButtons(id, label) {
+    var info = nodes[id], list = siblings(info);
+    if (!list) return null;
+    var i = list.indexOf(info.node);
+    return el("span", { class: "rowbtns" }, [
+      btn("↑", function () { moveNode(id, -1); }, "ghost small", { "aria-label": "Move " + label + " up", title: "Move up (Alt+↑ in the tree)", disabled: i <= 0 }),
+      btn("↓", function () { moveNode(id, 1); }, "ghost small", { "aria-label": "Move " + label + " down", title: "Move down (Alt+↓ in the tree)", disabled: i >= list.length - 1 })
+    ]);
   }
 
   /* combobox: an input with a filtered listbox (aria-activedescendant) */
@@ -561,9 +416,15 @@
     var keepScroll = propsFor === selected ? propsBox.scrollTop : 0;
     propsFor = selected;
     propsBox.textContent = "";
+    var issues = problems[selected] || [];
+    if (issues.length) {
+      propsBox.appendChild(el("ul", { class: "checks nodechecks", "aria-label": "Checks for this part" }, issues.map(function (p) {
+        return el("li", { class: "msg " + (p.level === "error" ? "err" : "warn"), text: p.message });
+      })));
+    }
     switch (info.type) {
       case "fetch": propsFetch(); break;
-      case "entity": propsEntity(info.node, info.parent); break;
+      case "entity": propsEntity(info.node, info.parent, info.inFilter); break;
       case "cols": propsCols(info.node); break;
       case "filter": propsFilter(info.node, info.owner, info.parent); break;
       case "condition": propsFilter(info.parent, info.owner, nodes[info.parent.id].parent, info.node.id); break;
@@ -602,8 +463,12 @@
       }
     });
   }
-  function newAttr(name) { return { name: name, alias: "", aggregate: "", groupby: false, distinct: false, dategrouping: "", extra: {} }; }
-
+  // fetch attributes with their own controls (the rest are listed as kept as written)
+  var FETCH_OPTIONS = ["useraworderby", "latematerialize", "options", "aggregatelimit", "datasource"];
+  function setExtra(extra, key, value) {
+    if (value === "" || value === false || value === null) delete extra[key];
+    else extra[key] = value === true ? "true" : String(value);
+  }
   function propsFetch() {
     var f = state.fetch, e = state.entity;
     propsBox.appendChild(heading("Query"));
@@ -620,7 +485,27 @@
       checkbox("Total row count", f.total, function (v) { f.total = v; changed(true); }, "total")
     ]));
     if (f.page) propsBox.appendChild(field("Page", textInput(f.page, function (v) { f.page = v.replace(/\D/g, ""); changed(false); }, { "data-focus": "page" })));
-    extraList(f.extra);
+    var x = f.extra, isOn = function (k) { return /^(true|1)$/i.test(x[k] || ""); };
+    var adv = el("details", { class: "fbopts" }, [el("summary", { text: "More options" })]);
+    if (FETCH_OPTIONS.some(function (k) { return k in x; })) adv.open = true;
+    adv.appendChild(el("div", { class: "row" }, [
+      checkbox("Sort choices by value (useraworderby)", isOn("useraworderby"), function (v) { setExtra(x, "useraworderby", v); changed(true); }, "useraworderby"),
+      checkbox("Late materialize", isOn("latematerialize"), function (v) { setExtra(x, "latematerialize", v); changed(true); }, "latematerialize")
+    ]));
+    adv.appendChild(el("div", { class: "grid2" }, [
+      field("Query hints (options)", textInput(x.options, function (v) { setExtra(x, "options", v.trim()); changed(false); },
+        { "data-focus": "hints", placeholder: "e.g. HashJoin,DisableRowGoal", list: "fb-hints" }), "Only when support recommends them; separate with commas."),
+      field("Data source", selectBox([["", "(live rows)"], ["retained", "retained (long-term retention)"], ["bin", "bin (deleted rows)"]], x.datasource || "",
+        function (v) { setExtra(x, "datasource", v); changed(true); }, { "data-focus": "datasource" }))
+    ]));
+    if (f.aggregate) {
+      adv.appendChild(field("Aggregate row limit", textInput(x.aggregatelimit, function (v) { setExtra(x, "aggregatelimit", v.replace(/\D/g, "")); changed(false); },
+        { inputmode: "numeric", "data-focus": "agglimit", placeholder: "50,000" }), "Aggregates over at most this many rows instead of failing past 50,000."));
+    }
+    adv.appendChild(el("datalist", { id: "fb-hints" }, ["ForceOrder", "DisableRowGoal", "EnableOptimizerHotfixes", "LoopJoin", "MergeJoin", "HashJoin",
+      "NO_PERFORMANCE_SPOOL", "ENABLE_HIST_AMENDMENT_FOR_ASC_KEYS"].map(function (h) { return el("option", { value: h }); })));
+    propsBox.appendChild(adv);
+    extraList(f.extra, FETCH_OPTIONS);
     propsBox.appendChild(el("div", { class: "row" }, [
       btn("Refresh table list", function () {
         meta.refresh().then(function () { D365Fetch.message("Table list refreshed.", "ok"); }).catch(function (err) { D365Fetch.message(err.message, "err"); });
@@ -639,8 +524,8 @@
     }
     walk(state.entity);
   }
-  function extraList(extra) {
-    var keys = Object.keys(extra || {});
+  function extraList(extra, skip) {
+    var keys = Object.keys(extra || {}).filter(function (k) { return !skip || skip.indexOf(k) < 0; });
     if (!keys.length) return;
     propsBox.appendChild(el("p", { class: "muted", text: "Kept as written: " + keys.map(function (k) { return k + '="' + extra[k] + '"'; }).join(" ") }));
   }
@@ -658,9 +543,10 @@
     return a;
   }
 
-  function relationshipCombo(e) {
+  // Relationships of entity `e`; picking one calls `onPick` (default: join it under `e`).
+  function relationshipCombo(e, onPick, label, focusKey) {
     return combo({
-      label: "Add related table", placeholder: "Search relationships", focusKey: "rel", openOnFocus: true, max: 200,
+      label: label || "Add related table", placeholder: "Search relationships", focusKey: focusKey || "rel", openOnFocus: true, max: 200,
       source: function (q) {
         if (!e.name) return [];
         return Promise.all([meta.entity(e.name), meta.entities().catch(function () { return []; })]).then(function (res) {
@@ -683,71 +569,118 @@
           return rank(items, q, function (it) { return it.keys; }).map(function (it) { it.text = ""; return it; });
         });
       },
-      onPick: function (it) { addLink(e, it); }
+      onPick: function (it) { (onPick || function (x) { addLink(e, x); })(it); }
     });
   }
-  function addLink(e, it) {
-    var r = it.rel, link;
+  // A link-entity for relationship item `it` under `e`; N:N goes through the intersect table.
+  // `filterIn`: put it inside that filter as a filtering link (any) instead of joining it.
+  function makeLink(e, it, filterIn) {
+    var r = it.rel, link, focus;
     if (it.kind === "nn") {
       var cur = meta.loaded(e.name), pid = cur ? cur.primary_id : e.name + "id";
       link = newEntity("link", r.intersect);
-      link.from = pid; link.to = pid; link.intersect = true; link.linkType = "inner";
+      link.from = pid; link.to = pid; link.intersect = true; link.linkType = filterIn ? "any" : "inner";
       var other = newEntity("link", r.entity);
-      other.alias = uniqueAlias(r.entity);
+      if (!filterIn) other.alias = uniqueAlias(r.entity);
       link.links.push(other);
       meta.entities().then(function (rows) {
         var row = rows.filter(function (x) { return x.logical === r.entity; })[0];
         other.from = other.to = (row && row.primary_id) || r.entity + "id";
         changed(true, false);
       }).catch(function () { other.from = other.to = r.entity + "id"; changed(true, false); });
-      selected = other.id;
+      focus = filterIn ? link : other;
     } else {
       link = newEntity("link", r.entity);
       link.from = r.from; link.to = r.to;
-      link.alias = uniqueAlias(r.entity);
-      link.linkType = it.kind === "n1" ? "outer" : "inner";
-      selected = link.id;
+      if (filterIn) link.linkType = "any";
+      else {
+        link.alias = uniqueAlias(r.entity);
+        link.linkType = it.kind === "n1" ? "outer" : "inner";
+      }
+      focus = link;
     }
-    e.links.push(link);
-    e.open = true;
     meta.entity(r.entity).then(function () { changed(true, true); }).catch(function () { /* columns load later */ });
+    return { link: link, focus: focus };
+  }
+  function addLink(e, it) {
+    var made = makeLink(e, it, null);
+    e.links.push(made.link);
+    e.open = true;
+    selected = made.focus.id;
     changed(true, true);
-    D365Fetch.message("Added " + r.entity + (link.alias ? " as " + link.alias : "") + ". Pick its columns under it in the tree.", "ok");
+    var l = made.focus;
+    D365Fetch.message("Added " + l.name + (l.alias ? " as " + l.alias : "") + ". Pick its columns under it in the tree.", "ok");
+  }
+  function addFilterLink(owner, f, it) {
+    var made = makeLink(owner, it, f);
+    f.items.push(made.link);
+    f.open = true;
+    selected = made.link.id;
+    changed(true, true);
+    D365Fetch.message("Added a filter on related " + made.link.name + " rows (any). Add its conditions under it; change the link type for not any / all.", "ok");
   }
 
-  function propsEntity(e, parent) {
+  var LINK_LABELS = { inner: "inner (only matches)", outer: "outer (keep all rows)", any: "any (has a matching row)", "not any": "not any (has no matching row)",
+    all: "all (has rows, none matching)", "not all": "not all (same as any)", exists: "exists (inner, each row once)", "in": "in (inner, each row once)",
+    matchfirstrowusingcrossapply: "first match (cross apply)" };
+  function propsEntity(e, parent, inFilter) {
+    var filtering = e.kind === "link" && (isFilterLink(e) || hasFilteringAncestor(e));
     if (e.kind === "entity") {
       propsBox.appendChild(heading("Table"));
       propsBox.appendChild(field("Table", tableCombo(e)));
     } else {
-      propsBox.appendChild(heading("Related table", entityLabel(e.name)));
+      propsBox.appendChild(heading(inFilter ? "Filter on related rows" : "Related table", entityLabel(e.name)));
       var linkAttrs = meta.loaded(e.name), parentAttrs = meta.loaded(parent.name);
       var attrOpts = function (m) {
         return [["", "(choose)"]].concat(m ? m.attributes.map(function (a) { return [a.name, a.name + (a.display ? " - " + a.display : "")]; }) : []);
       };
+      var types = inFilter ? M.IN_FILTER_LINKS : M.LINK_TYPES, cur = M.normType(e.linkType);
+      if (types.indexOf(cur) < 0) types = types.concat([cur]);
       propsBox.appendChild(el("div", { class: "grid2" }, [
-        field("Alias", textInput(e.alias, function (v) { e.alias = v.replace(/[^\w]/g, ""); changed(false); }, { "data-focus": "alias" })),
-        field("Join type", selectBox(LINK_TYPES.map(function (t) { return [t, t === "inner" ? "inner (only matches)" : t === "outer" ? "outer (keep all rows)" : t]; }), e.linkType,
-          function (v) { e.linkType = v; changed(true); }, { "data-focus": "linktype" })),
+        field("Alias", textInput(e.alias, function (v) { e.alias = v.replace(/[^\w]/g, ""); changed(false); },
+          { "data-focus": "alias", placeholder: filtering ? "not needed" : "" }), filtering ? "" : "Conditions and sorts refer to it by this name."),
+        field("Link type", selectBox(types.map(function (t) { return [t, LINK_LABELS[t] || t]; }), cur, function (v) {
+          var was = isFilterLink(e);
+          e.linkType = v;
+          if (!was && isFilterLink(e) && (e.attrs.length || e.allAttrs || e.orders.length)) {
+            e.attrs = []; e.allAttrs = false; e.orders = [];
+            D365Fetch.message("'" + v + "' returns no columns: its columns and sorts were removed.", "warn");
+          }
+          changed(true, true, "linktype");
+        }, { "data-focus": "linktype" }), LINK_HELP[cur] || ""),
         field("Column on " + e.name + " (from)", selectBox(withCurrent(attrOpts(linkAttrs), e.from), e.from, function (v) { e.from = v; changed(true); }, { "data-focus": "from" })),
         field("Column on " + parent.name + " (to)", selectBox(withCurrent(attrOpts(parentAttrs), e.to), e.to, function (v) { e.to = v; changed(true); }, { "data-focus": "to" }))
       ]));
       propsBox.appendChild(el("div", { class: "row" }, [
+        el("span", { class: "muted", text: "Relationship" }),
+        relationshipCombo(parent, function (it) {
+          if (it.kind === "nn") { D365Fetch.message("Many-to-many goes through its intersect table: add it as a new related table instead.", "warn"); return; }
+          e.name = it.rel.entity; e.from = it.rel.from; e.to = it.rel.to;
+          meta.entity(e.name).then(function () { changed(true, true); }).catch(function () { /* checks report it */ });
+          changed(true, true, "from");
+        }, "Pick from and to from a relationship of " + parent.name, "relpick")
+      ]));
+      propsBox.appendChild(el("small", { class: "help", text: "From and to come from the relationship; choose other columns above to join on anything else." }));
+      propsBox.appendChild(el("div", { class: "row" }, [
         checkbox("Intersect table (many-to-many)", e.intersect, function (v) { e.intersect = v; changed(true); }, "intersect"),
-        btn("Remove this related table", function () { removeNode(e.id); }, "secondary danger small")
+        e.visible || !filtering ? checkbox("Visible", /^(true|1)$/i.test(e.visible), function (v) { e.visible = v ? "true" : ""; changed(true); }, "visible") : null,
+        moveButtons(e.id, e.name),
+        btn(inFilter ? "Remove this filter" : "Remove this related table", function () { removeNode(e.id); }, "secondary danger small")
       ]));
       if (!linkAttrs || !parentAttrs) loadThen([e.name, parent.name]);
     }
     if (e.name) {
-      propsBox.appendChild(el("h3", { text: "Add related table" }));
+      propsBox.appendChild(el("h3", { text: filtering ? "Join another table inside it" : "Add related table" }));
       propsBox.appendChild(relationshipCombo(e));
-      propsBox.appendChild(el("small", { class: "help", text: "Lookups (N:1) add the row a column points to; 1:N adds child rows; N:N goes through the intersect table." }));
+      propsBox.appendChild(el("small", { class: "help", text: "Lookups (N:1) add the row a column points to; 1:N adds child rows; N:N goes through the intersect table. " +
+        "To keep only rows that have (or lack) related rows, use + Related rows in a filter." }));
       var shortcuts = el("div", { class: "row" }, [
-        btn("Columns (" + (e.allAttrs ? "all" : e.attrs.length) + ")", function () { select(e.id + ".cols", false); }),
+        filtering ? null : btn("Columns (" + (e.allAttrs ? "all" : e.attrs.length) + ")", function () { select(e.id + ".cols", false); }),
         btn("Filter (" + e.filter.items.length + ")", function () { select(e.filter.id, false); }),
-        btn("Sort (" + e.orders.length + ")", function () { select(e.id + ".sort", false); })
+        filtering ? null : btn("Sort (" + e.orders.length + ")", function () { select(e.id + ".sort", false); })
       ]);
       propsBox.appendChild(shortcuts);
+      if (filtering) propsBox.appendChild(el("p", { class: "muted", text: "This link only filters: it returns no columns, so it has no columns or sort." }));
     }
     extraList(e.extra);
   }
@@ -790,6 +723,9 @@
         if (c.groupby && a && a.group === "date") {
           row.appendChild(selectBox(DATEGROUPS.map(function (d) { return [d, d || "(exact value)"]; }), c.dategrouping, function (v) { c.dategrouping = v; changed(true); },
             { "aria-label": "Date grouping for " + c.name, "data-focus": "dg-" + i }));
+          if (c.dategrouping) {
+            row.appendChild(checkbox("UTC", /^(false|0)$/i.test(c.usertimezone), function (v) { c.usertimezone = v ? "false" : ""; changed(true); }, "utc-" + i));
+          }
         }
         if (c.aggregate === "countcolumn") row.appendChild(checkbox("distinct", c.distinct, function (v) { c.distinct = v; changed(true); }, "dist-" + i));
       }
@@ -854,18 +790,37 @@
   function opsFor(group) {
     return OPS.filter(function (o) { return o.types.indexOf(group) >= 0 || o.types.indexOf("any") >= 0; });
   }
+  // Links a root-filter condition can name with entityname: joined links (alias, or name
+  // when unaliased and unique).
+  function scopeLinks() {
+    var out = {}, seen = {};
+    M.joinedLinks(state.entity).forEach(function (l) {
+      var key = (l.alias || l.name).toLowerCase();
+      if (!l.alias) { seen[key] = (seen[key] || 0) + 1; if (seen[key] > 1) { delete out[key]; return; } }
+      out[key] = l;
+    });
+    return out;
+  }
   function condAttr(c, owner) {
     var ent = owner.name;
-    if (c.entityname) { var l = aliases()[c.entityname.toLowerCase()]; ent = l ? l.name : null; }
+    if (c.entityname) { var l = scopeLinks()[c.entityname.toLowerCase()]; ent = l ? l.name : null; }
     var m = ent && meta.loaded(ent);
     return { ent: ent, meta: m, attr: m ? m.byName[(c.attribute || "").toLowerCase()] : null };
   }
   function propsFilter(f, owner, parentGroup, focusCond) {
-    var isRoot = owner === state.entity && !parentGroup;
+    var isRoot = owner === state.entity;
+    var path = [];
+    for (var g = f; g; g = nodes[g.id] && nodes[g.id].parent) path.unshift(g);
     propsBox.appendChild(heading(parentGroup ? "Filter group" : "Filter", entityLabel(owner.name)));
+    if (parentGroup) {
+      propsBox.appendChild(el("nav", { class: "crumbs small-note", "aria-label": "Filter groups" }, path.map(function (g2, k) {
+        var text = k === 0 ? "Filter" : "group " + (g2.type === "or" ? "(or)" : "(and)");
+        return k === path.length - 1 ? el("span", { text: text }) : el("span", {}, [btn(text, function () { select(g2.id, false); }, "ghost small"), " › "]);
+      })));
+    }
     if (!owner.name) { propsBox.appendChild(el("p", { class: "muted", text: "Choose a table first." })); return; }
     var need = [owner.name];
-    if (owner === state.entity) allLinks(owner).forEach(function (l) { need.push(l.name); });
+    if (isRoot) M.joinedLinks(owner).forEach(function (l) { need.push(l.name); });
     if (need.some(function (n) { return n && !meta.loaded(n); })) {
       propsBox.appendChild(el("p", { class: "muted", text: "Loading columns..." }));
       loadThen(need);
@@ -883,19 +838,35 @@
     f.items.forEach(function (it, i) {
       if (it.kind === "filter") {
         listBox.appendChild(el("div", { class: "condgroup" }, [
-          el("span", { text: "Group: " + (it.type === "or" ? "any" : "all") + " of " + it.items.length + " condition" + (it.items.length === 1 ? "" : "s") }),
+          el("span", { text: "Group: " + (it.type === "or" ? "any" : "all") + " of " + it.items.length + " item" + (it.items.length === 1 ? "" : "s") }),
           btn("Edit group", function () { select(it.id, false); renderProps("ftype-" + it.type); }),
+          moveButtons(it.id, "group"),
           btn("✕", function () { f.items.splice(i, 1); changed(true, true); }, "ghost small", { "aria-label": "Remove group" })
+        ]));
+      } else if (it.kind === "link") {
+        var n = it.filter.items.length;
+        listBox.appendChild(el("div", { class: "condgroup" }, [
+          el("span", { text: "Related " + it.name + ": " + M.normType(it.linkType) + (n ? " (" + n + " condition" + (n === 1 ? "" : "s") + ")" : "") }),
+          btn("Edit", function () { select(it.id, false); }),
+          moveButtons(it.id, it.name),
+          btn("✕", function () { f.items.splice(i, 1); changed(true, true); }, "ghost small", { "aria-label": "Remove the filter on " + it.name })
         ]));
       } else listBox.appendChild(condRow(it, f, owner, isRoot, i));
     });
     if (!f.items.length) listBox.appendChild(el("p", { class: "muted", text: "No conditions yet." }));
     propsBox.appendChild(listBox);
     f.unknown.forEach(function (u) { propsBox.appendChild(el("pre", { class: "kept", text: u })); });
+    var relPop = el("details", { class: "pop pick" }, [el("summary", { class: "btn secondary small", text: "+ Related rows" })]);
+    var relCombo = relationshipCombo(owner, function (it) { relPop.open = false; addFilterLink(owner, f, it); }, "Filter on related rows of " + owner.name, "relfilter");
+    relPop.appendChild(el("div", { class: "popform" }, [relCombo,
+      el("small", { class: "help", text: "Keeps rows with (any) or without (not any) related rows matching the conditions you add under it." })]));
+    relPop.addEventListener("toggle", function () { if (relPop.open) relCombo.input.focus(); });
     propsBox.appendChild(el("div", { class: "row" }, [
       btn("+ Condition", function () { var c = newCondition(); f.items.push(c); f.open = true; changed(true, true, "cattr-" + c.id); }, "small", { "data-focus": "addcond" }),
       btn("+ Group (or)", function () { var g = newFilter("or"); g.items.push(newCondition()); f.items.push(g); f.open = true; selected = g.id; changed(true, true); }),
       btn("+ Group (and)", function () { var g = newFilter("and"); g.items.push(newCondition()); f.items.push(g); f.open = true; selected = g.id; changed(true, true); }),
+      relPop,
+      parentGroup ? moveButtons(f.id, "group") : null,
       parentGroup ? btn("Remove group", function () { removeNode(f.id); }, "secondary danger small") : null
     ]));
     if (focusCond) {
@@ -910,10 +881,11 @@
     var src = function (q) {
       var lists = [attrSource(owner.name)(q).then(function (items) { return items.map(function (x) { x.entityname = ""; return x; }); })];
       if (isRoot) {
-        allLinks(owner).forEach(function (l) {
-          if (!l.alias) return;
+        var scope = scopeLinks();
+        Object.keys(scope).forEach(function (key) {
+          var l = scope[key], name = l.alias || l.name;
           lists.push(attrSource(l.name)(q).then(function (items) {
-            return items.map(function (x) { x.entityname = l.alias; x.text = l.alias + "." + x.attr.name; x.detail = l.alias + "." + x.attr.name; return x; });
+            return items.map(function (x) { x.entityname = name; x.text = name + "." + x.attr.name; x.detail = name + "." + x.attr.name; return x; });
           }));
         });
       }
@@ -943,21 +915,51 @@
     row.appendChild(selectBox(ops.map(function (o) { return [o.op, o.op + " – " + (o.text || "")]; }), c.operator, function (v) {
       var before = arity(c.operator);
       c.operator = v;
+      if (COMPARE_OPS.indexOf(v) < 0) { c.valueof = ""; c.columnMode = false; }
       var now = arity(v);
       if (now !== before) { c.values = now === "two" ? ["", ""] : [""]; c.valueAttrs = []; }
       changed(true, true, "cval-" + c.id);
     }, { "aria-label": "Operator", class: "cop", "data-focus": "cop-" + c.id }));
-    row.appendChild(valueEditor(c, info));
-    row.appendChild(btn("✕", function () { f.items.splice(i, 1); changed(true, true, "addcond"); }, "ghost small", { "aria-label": "Remove condition " + (label || "") }));
+    row.appendChild(valueEditor(c, info, owner, isRoot));
+    row.appendChild(el("span", { class: "rowbtns" }, [
+      moveButtons(c.id, label || "condition"),
+      btn("✕", function () { f.items.splice(i, 1); changed(true, true, "addcond"); }, "ghost small", { "aria-label": "Remove condition " + (label || "") })
+    ]));
     return row;
   }
-  function valueEditor(c, info) {
+  var COMPARE_OPS = ["eq", "ne", "gt", "ge", "lt", "le"];
+  function valueEditor(c, info, owner, isRoot) {
     var a = info.attr, group = a ? a.group : "any", ar = arity(c.operator) || "one", box = el("div", { class: "cval" });
     var key = "cval-" + c.id;
     function set(i, v) { c.values[i] = v; changed(false); }
-    if (c.valueof) {
-      box.appendChild(textInput(c.valueof, function (v) { c.valueof = v; changed(false); }, { "aria-label": "Compare with column", "data-focus": key }));
+    var canCompare = COMPARE_OPS.indexOf(c.operator) >= 0 && info.ent;
+    if (c.valueof || c.columnMode) {
+      // Compare with another column of the same row (valueof), or alias.column on the root.
+      box.appendChild(combo({
+        label: "Compare with column", value: c.valueof, placeholder: "column", focusKey: key, max: 80,
+        source: function (q) {
+          var lists = [attrSource(info.ent, function (x) { return x.read !== false && (!a || x.group === a.group); })(q)];
+          if (isRoot) {
+            var scope = scopeLinks();
+            Object.keys(scope).forEach(function (k) {
+              var l = scope[k];
+              if (!l.alias) return;
+              lists.push(attrSource(l.name, function (x) { return !a || x.group === a.group; })(q).then(function (items) {
+                return items.map(function (x) { x.text = l.alias + "." + x.attr.name; x.detail = x.text; return x; });
+              }));
+            });
+          }
+          return Promise.all(lists).then(function (parts) { return [].concat.apply([], parts); });
+        },
+        onPick: function (it) { c.valueof = it.text; changed(true, true, key); }
+      }));
+      box.appendChild(btn("value", function () { c.valueof = ""; c.columnMode = false; changed(true, true, key); }, "ghost small",
+        { title: "Compare with a value instead", "aria-label": "Compare with a value instead" }));
       return box;
+    }
+    if (canCompare && ar === "one") {
+      box.appendChild(btn("column", function () { c.columnMode = true; changed(false, true, key); }, "ghost small cmpcol",
+        { title: "Compare with another column (valueof)", "aria-label": "Compare with another column" }));
     }
     if (ar === "none") { box.appendChild(el("span", { class: "muted", text: "no value" })); return box; }
     if (ar === "int") {
@@ -1073,13 +1075,31 @@
         ctl = selectBox([["", "(column alias)"]].concat(colAliases.map(function (x) { return [x, x]; })), o.alias, function (v) { o.alias = v; changed(true); },
           { "aria-label": "Sort by", "data-focus": "oattr-" + i });
       } else {
-        ctl = combo({ label: "Sort by", value: o.attribute, placeholder: "Column", focusKey: "oattr-" + i, source: attrSource(e.name),
-          onPick: function (it) { o.attribute = it.attr.name; changed(true); } });
+        var source = attrSource(e.name);
+        if (e === state.entity) {
+          // The root can sort on a joined table's column (order entityname=...).
+          source = function (q) {
+            var lists = [attrSource(e.name)(q).then(function (items) { return items.map(function (x) { x.entityname = ""; return x; }); })];
+            var scope = scopeLinks();
+            Object.keys(scope).forEach(function (k) {
+              var l = scope[k], name = l.alias || l.name;
+              lists.push(attrSource(l.name)(q).then(function (items) {
+                return items.map(function (x) { x.entityname = name; x.text = name + "." + x.attr.name; x.detail = x.text; return x; });
+              }));
+            });
+            return Promise.all(lists).then(function (parts) { return rank([].concat.apply([], parts), q, function (x) { return [x.attr.name, x.attr.display, x.text]; }); });
+          };
+        }
+        ctl = combo({ label: "Sort by", value: (o.entityname ? o.entityname + "." : "") + o.attribute, placeholder: "Column", focusKey: "oattr-" + i, source: source,
+          onPick: function (it) { o.attribute = it.attr.name; o.entityname = it.entityname || ""; changed(true); } });
       }
       box.appendChild(el("div", { class: "condrow" }, [ctl,
         checkbox("Descending", o.descending, function (v) { o.descending = v; changed(true); }, "odesc-" + i),
-        btn("↑", function () { move(e.orders, i, -1); changed(true, true); }, "ghost small", { "aria-label": "Move up", disabled: i === 0 }),
-        btn("✕", function () { e.orders.splice(i, 1); changed(true, true, "addorder"); }, "ghost small", { "aria-label": "Remove sort" })
+        el("span", { class: "rowbtns" }, [
+          btn("↑", function () { move(e.orders, i, -1); changed(true, true); }, "ghost small", { "aria-label": "Move up", disabled: i === 0 }),
+          btn("↓", function () { move(e.orders, i, 1); changed(true, true); }, "ghost small", { "aria-label": "Move down", disabled: i === e.orders.length - 1 }),
+          btn("✕", function () { e.orders.splice(i, 1); changed(true, true, "addorder"); }, "ghost small", { "aria-label": "Remove sort" })
+        ])
       ]));
     });
     if (!e.orders.length) box.appendChild(el("p", { class: "muted", text: "No sorting yet." }));
@@ -1088,6 +1108,7 @@
       btn("+ Sort", function () { e.orders.push({ attribute: "", alias: "", entityname: "", descending: false, extra: {} }); changed(true, true, "oattr-" + (e.orders.length - 1)); }, "small", { "data-focus": "addorder" })
     ]));
     if (e.kind === "link" && !agg) propsBox.appendChild(el("small", { class: "help", text: "Sorting on a related table applies after the main table's sort." }));
+    if (e === state.entity && !agg) propsBox.appendChild(el("small", { class: "help", text: "Pick alias.column to sort on a joined table first. Sorting on a joined table pages by page number; jobs read such queries in full and sort afterwards." }));
   }
 
   /* outputs */
@@ -1107,21 +1128,59 @@
     }
     if (ctlSql) ctlSql.abort();
     ctlSql = window.AbortController ? new AbortController() : null;
+    var paths = nodePaths;
     D.post("/api/fetch/to-sql", { profile: profile, fetchxml: x }, ctlSql && ctlSql.signal).then(function (r) {
-      if (r.ok) { lastSql = r.sql; sqlPre.textContent = prettySql(r.sql); sqlMsg.textContent = r.page_size ? "Page size " + r.page_size + " (no SQL equivalent)." : ""; }
-      else { lastSql = null; sqlPre.textContent = ""; sqlMsg.textContent = "No SQL equivalent: " + (r.error || "unknown error"); }
+      if (r.ok) {
+        lastSql = r.sql;
+        sqlPre.textContent = prettySql(r.sql);
+        var notes = (r.page_size ? ["Page size " + r.page_size + " (no SQL equivalent)."] : []).concat(r.warnings || []);
+        sqlMsg.textContent = notes.join(" ");
+      } else { lastSql = null; sqlPre.textContent = ""; sqlMsg.textContent = "No SQL equivalent: " + (r.error || "unknown error"); }
     }).catch(function () { /* superseded */ });
     if (ctlCheck) ctlCheck.abort();
     ctlCheck = window.AbortController ? new AbortController() : null;
-    D.post("/api/fetch/validate", { profile: profile, fetchxml: x }, ctlCheck && ctlCheck.signal).then(showChecks).catch(function () { /* superseded */ });
+    D.post("/api/fetch/validate", { profile: profile, fetchxml: x }, ctlCheck && ctlCheck.signal).then(function (r) { showChecks(r, paths); }).catch(function () { /* superseded */ });
   }, 350);
   function prettySql(sql) {
-    return sql.replace(/ (FROM|WHERE|GROUP BY|ORDER BY|LEFT JOIN|JOIN) /g, "\n$1 ").replace(/ (AND|OR) /g, "\n  $1 ");
+    return sql.replace(/ (FROM|WHERE|GROUP BY|ORDER BY|LEFT JOIN|JOIN|CROSS APPLY) /g, "\n$1 ").replace(/ (AND|OR) (?!EXISTS)/g, "\n  $1 ");
   }
-  function showChecks(r) {
+  // Findings carry the element path the checker saw; map each to the tree node it belongs to
+  // (or its nearest ancestor that is a node).
+  function mapProblems(findings, paths) {
+    var byPath = {}, out = {};
+    Object.keys(paths || {}).forEach(function (id) {
+      if (!(paths[id] in byPath)) byPath[paths[id]] = id.replace(/\.cols\..*$/, ".cols");
+    });
+    (findings || []).forEach(function (f) {
+      var p = f.path || "";
+      while (p && !(p in byPath)) p = p.indexOf(".") >= 0 ? p.slice(0, p.lastIndexOf(".")) : "";
+      var id = p ? byPath[p] : "fetch";
+      f.node = id;
+      (out[id] = out[id] || []).push({ level: f.level, message: f.message });
+    });
+    return out;
+  }
+  function showChecks(r, paths) {
+    var before = JSON.stringify(problems);
+    problems = mapProblems(r.findings, paths);
+    if (JSON.stringify(problems) !== before) {
+      var active = document.activeElement, inProps = active && propsBox.contains(active);
+      renderTree(false);
+      if (!inProps) renderProps();
+    }
     checksList.textContent = "";
-    (r.errors || []).forEach(function (m) { checksList.appendChild(el("li", { class: "msg err", text: m })); });
-    (r.warnings || []).forEach(function (m) { checksList.appendChild(el("li", { class: "msg warn", text: m })); });
+    var where = {};
+    (r.findings || []).forEach(function (f) { if (!(f.message in where) && f.node && f.node !== "fetch") where[f.message] = f.node; });
+    function item(m, cls) {
+      var li = el("li", { class: "msg " + cls, text: m });
+      if (where[m] && nodes[where[m]]) {
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(btn("Show", function () { select(where[m], true); }, "ghost small", { "aria-label": "Show where: " + m }));
+      }
+      checksList.appendChild(li);
+    }
+    (r.errors || []).forEach(function (m) { item(m, "err"); });
+    (r.warnings || []).forEach(function (m) { item(m, "warn"); });
     if (r.error) checksList.appendChild(el("li", { class: "msg err", text: r.error }));
     var n = (r.errors || []).length, w = (r.warnings || []).length;
     if (!n && !w && !r.error) checksList.appendChild(el("li", { class: "msg ok", text: state.entity.name ? "No problems found." : "Choose a table to start." }));

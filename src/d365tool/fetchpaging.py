@@ -64,6 +64,20 @@ def needs_rewrite(root: ET.Element) -> bool:
     return any(link.find("order") is not None for link in entity.iter("link-entity"))
 
 
+_FILTER_LINKS = {"any", "not any", "all", "not all", "exists", "in"}
+
+
+def _joined_links(el: ET.Element) -> list[ET.Element]:
+    """Link-entities whose columns join the result (not the filtering link types, nor
+    link-entities inside a filter)."""
+    out: list[ET.Element] = []
+    for link in el.findall("link-entity"):
+        if " ".join((link.get("link-type") or "inner").lower().split()) not in _FILTER_LINKS:
+            out.append(link)
+            out.extend(_joined_links(link))
+    return out
+
+
 def make_cookie_pageable(root: ET.Element, primary_id: str) -> list[SortKey]:
     """Rewrite `root` in place to sort on `primary_id` only; return the original sort.
 
@@ -85,11 +99,12 @@ def make_cookie_pageable(root: ET.Element, primary_id: str) -> list[SortKey]:
             parent.remove(order)
 
     take(entity, None)
-    for link in entity.iter("link-entity"):
+    joined = _joined_links(entity)
+    for link in joined:
         if not link.get("alias"):
             link.set("alias", link.get("name", ""))
         take(link, link.get("alias"))
-    by_alias = {link.get("alias"): link for link in entity.iter("link-entity")}
+    by_alias = {link.get("alias"): link for link in joined}
     for key in keys:
         holder = by_alias.get(key.alias) if key.alias else entity
         if holder is None:

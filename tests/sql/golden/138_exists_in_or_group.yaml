@@ -1,0 +1,20 @@
+sql: SELECT fullname FROM contact c WHERE c.statecode = 1 OR EXISTS (SELECT 1 FROM account a WHERE a.primarycontactid
+  = c.contactid AND a.name = 'Contoso')
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter type="or">
+        <condition attribute="statecode" operator="eq" value="1" />
+        <link-entity name="account" from="primarycontactid" to="contactid" link-type="any">
+          <filter>
+            <condition attribute="name" operator="eq" value="Contoso" />
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- fullname: fullname
+warnings: []

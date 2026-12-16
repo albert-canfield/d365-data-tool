@@ -362,7 +362,7 @@
     fetch: ["entity"],
     entity: ["attribute", "all-attributes", "order", "filter", "link-entity"],
     "link-entity": ["attribute", "all-attributes", "order", "filter", "link-entity"],
-    filter: ["condition", "filter"],
+    filter: ["condition", "filter", "link-entity"],
     condition: ["value"]
   };
   var FX_ATTRS = {

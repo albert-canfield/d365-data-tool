@@ -1,0 +1,14 @@
+sql: SELECT name FROM account a WHERE NOT EXISTS (SELECT 1 FROM incident i WHERE i.customerid = a.accountid)
+fetchxml: |
+  <fetch>
+    <entity name="account">
+      <attribute name="name" />
+      <filter>
+        <link-entity name="incident" from="customerid" to="accountid" link-type="not any" />
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: name
+warnings: []

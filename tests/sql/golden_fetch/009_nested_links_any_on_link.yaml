@@ -1,0 +1,47 @@
+sql: SELECT TOP 50 contoso_subscriptionline.contoso_name, s.contoso_name AS subscription, acct.name FROM
+  contoso_subscriptionline JOIN contoso_subscription AS s ON s.contoso_subscriptionid = contoso_subscriptionline.contoso_subscription
+  LEFT JOIN account AS acct ON acct.accountid = s.contoso_accountid WHERE s.statecode = 0 AND NOT EXISTS
+  (SELECT 1 FROM contoso_subscriptionline AS contoso_subscriptionline1 WHERE contoso_subscriptionline1.contoso_subscription
+  = s.contoso_subscriptionid AND contoso_subscriptionline1.contoso_unitprice IS NULL) ORDER BY contoso_subscriptionline.contoso_name
+fetchxml: |
+  <fetch top="50">
+    <entity name="contoso_subscriptionline">
+      <attribute name="contoso_name" />
+      <order attribute="contoso_name" />
+      <link-entity name="contoso_subscription" from="contoso_subscriptionid" to="contoso_subscription" alias="s">
+        <attribute name="contoso_name" alias="subscription" />
+        <link-entity name="account" from="accountid" to="contoso_accountid" link-type="outer" alias="acct">
+          <attribute name="name" />
+        </link-entity>
+        <filter>
+          <condition attribute="statecode" operator="eq" value="0" />
+          <link-entity name="contoso_subscriptionline" from="contoso_subscription" to="contoso_subscriptionid" link-type="not any">
+            <filter><condition attribute="contoso_unitprice" operator="null" /></filter>
+          </link-entity>
+        </filter>
+      </link-entity>
+    </entity>
+  </fetch>
+checks: []
+warnings: []
+refetch: |
+  <fetch top="50">
+    <entity name="contoso_subscriptionline">
+      <attribute name="contoso_name" />
+      <order attribute="contoso_name" />
+      <link-entity name="contoso_subscription" from="contoso_subscriptionid" to="contoso_subscription" link-type="inner" alias="s">
+        <attribute name="contoso_name" />
+        <filter>
+          <condition attribute="statecode" operator="eq" value="0" />
+          <link-entity name="contoso_subscriptionline" from="contoso_subscription" to="contoso_subscriptionid" link-type="not any">
+            <filter>
+              <condition attribute="contoso_unitprice" operator="null" />
+            </filter>
+          </link-entity>
+        </filter>
+        <link-entity name="account" from="accountid" to="contoso_accountid" link-type="outer" alias="acct">
+          <attribute name="name" />
+        </link-entity>
+      </link-entity>
+    </entity>
+  </fetch>

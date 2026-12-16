@@ -88,7 +88,7 @@ def test_validate_ok_and_csrf(client):
     mock_world(respx)
     assert client.post("/api/fetch/validate", data={"fetchxml": CONTACTS}).status_code == 403
     j = post(client, "/api/fetch/validate", fetchxml=CONTACTS).json()
-    assert j == {"ok": True, "errors": [], "warnings": []}
+    assert j == {"ok": True, "errors": [], "warnings": [], "findings": []}
 
 
 @respx.mock
@@ -231,6 +231,59 @@ def test_fetch_to_sql(client):
     j = post(client, "/api/fetch/to-sql", fetchxml='<fetch><entity name="nosuch" /></fetch>').json()
     assert j["ok"] is False and "nosuch" in j["error"]
     assert client.post("/api/fetch/to-sql", data={"fetchxml": CONTACTS}).status_code == 403
+
+
+RELATED = """<fetch><entity name="account"><attribute name="name" />
+  <filter type="or">
+    <condition attribute="revenue" operator="gt" value="1000" />
+    <link-entity name="contact" from="parentcustomerid" to="accountid" link-type="any">
+      <filter><condition attribute="lastname" operator="like" value="Mc%" /></filter>
+    </link-entity>
+  </filter>
+  <link-entity name="contact" from="parentcustomerid" to="accountid" link-type="not any">
+    <filter><condition attribute="nosuch" operator="null" /></filter>
+  </link-entity>
+</entity></fetch>"""
+
+
+@respx.mock
+def test_builder_routes_handle_links_inside_filters(client):
+    mock_world(respx)
+    seed_account()
+    good = RELATED.replace('attribute="nosuch"', 'attribute="birthdate"')
+    j = post(client, "/api/fetch/to-sql", fetchxml=good).json()
+    assert j["ok"] is True, j
+    assert (
+        "OR EXISTS (SELECT 1 FROM contact AS contact1 WHERE contact1.parentcustomerid" in (j["sql"])
+    )
+    assert "AND NOT EXISTS (SELECT 1 FROM contact AS contact2" in j["sql"]
+    assert j["warnings"] == []
+    j = post(client, "/api/fetch/validate", fetchxml=RELATED).json()
+    assert j["errors"] == ["condition: 'contact' has no column 'nosuch'"]
+    (finding,) = j["findings"]
+    # <fetch> 0: <entity>, its children: attribute 0, filter 1, link-entity 2 > filter 0 > 0
+    assert finding == {
+        "level": "error",
+        "message": "condition: 'contact' has no column 'nosuch'",
+        "path": "0.2.0.0",
+    }
+    j = post(
+        client,
+        "/api/sql/to-fetch",
+        sql="SELECT name FROM account a WHERE NOT EXISTS "
+        "(SELECT 1 FROM contact c WHERE c.parentcustomerid = a.accountid)",
+    ).json()
+    assert j["ok"] is True
+    link = ET.fromstring(j["fetchxml"]).find("entity/filter/link-entity")
+    assert link is not None and link.get("link-type") == "not any"
+
+
+def test_fetch_page_loads_the_model_and_offers_sql(client):
+    t = client.get("/fetch?profile=dev").text
+    assert t.index("/static/fetchmodel.js") < t.index("/static/fetchbuilder.js")
+    assert "Convert to SQL" in t and 'id="fb-run"' in t
+    js = client.get("/static/fetchmodel.js")
+    assert js.status_code == 200 and "D365FetchModel" in js.text
 
 
 @respx.mock

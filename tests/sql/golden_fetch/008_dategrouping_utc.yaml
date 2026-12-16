@@ -1,0 +1,24 @@
+sql: SELECT YEAR(createdon) AS created_year, MONTH(createdon) AS created_month, SUM(revenue) AS total,
+  COUNT(DISTINCT accountid) AS n FROM account GROUP BY YEAR(createdon), MONTH(createdon) ORDER BY created_year
+fetchxml: |
+  <fetch aggregate="true">
+    <entity name="account">
+      <attribute name="createdon" alias="created_year" groupby="true" dategrouping="year" usertimezone="false" />
+      <attribute name="createdon" alias="created_month" groupby="true" dategrouping="month" usertimezone="false" />
+      <attribute name="revenue" alias="total" aggregate="sum" />
+      <attribute name="accountid" alias="n" aggregate="countcolumn" distinct="true" />
+      <order alias="created_year" />
+    </entity>
+  </fetch>
+checks: []
+warnings: []
+refetch: |
+  <fetch aggregate="true">
+    <entity name="account">
+      <attribute name="createdon" alias="created_year" groupby="true" dategrouping="year" usertimezone="false" />
+      <attribute name="createdon" alias="created_month" groupby="true" dategrouping="month" usertimezone="false" />
+      <attribute name="revenue" alias="total" aggregate="sum" />
+      <attribute name="accountid" alias="n" aggregate="countcolumn" distinct="true" />
+      <order alias="created_year" />
+    </entity>
+  </fetch>

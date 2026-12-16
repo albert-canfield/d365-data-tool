@@ -1,0 +1,16 @@
+sql: SELECT s.contoso_name, a.name FROM contoso_subscription s LEFT JOIN account a ON s.contoso_accountid
+  = a.accountid
+fetchxml: |
+  <fetch>
+    <entity name="contoso_subscription">
+      <attribute name="contoso_name" />
+      <link-entity name="account" from="accountid" to="contoso_accountid" link-type="outer" alias="a">
+        <attribute name="name" />
+      </link-entity>
+    </entity>
+  </fetch>
+odata: contoso_subscriptions?$select=contoso_name&$expand=contoso_accountid($select=name)
+columns:
+- contoso_name: contoso_name
+- name: a.name
+warnings: []

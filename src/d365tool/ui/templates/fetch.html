@@ -15,7 +15,7 @@
     <label class="check inline" title="Rows per page">Rows
       <select id="fb-count" aria-label="Rows per page">{% for n in page_sizes %}<option value="{{ n }}" {{ 'selected' if n == 50 }}>{{ n }}</option>{% endfor %}</select>
     </label>
-    <button type="button" class="secondary" id="fb-to-query">{{ icon('terminal') }} Open in Query</button>
+    <button type="button" class="secondary" id="fb-to-query" title="Open the SQL equivalent in the Query editor">{{ icon('terminal') }} Convert to SQL</button>
     <details class="pop" id="fb-job-pop">
       <summary class="btn secondary">{{ icon('workflow') }} Use as job source</summary>
       <form id="fb-job-form" class="popform">
@@ -83,6 +83,7 @@
 {% set help_topic = 'fetchxml' %}{% include "_help.html" %}
 <script type="application/json" id="fb-operators">{{ operators | tojson }}</script>
 <script type="application/json" id="fb-init">{{ {'xml': xml, 'sql': sql} | tojson }}</script>
+<script src="/static/fetchmodel.js"></script>
 <script src="/static/fetchbuilder.js"></script>
 {% endif %}
 </div>

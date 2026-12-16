@@ -1,0 +1,20 @@
+sql: SELECT l.contoso_name FROM contoso_subscriptionline l WHERE l.contoso_product IN (SELECT p.productid
+  FROM product p WHERE p.name LIKE '%surcharge%')
+page_size: 500
+fetchxml: |
+  <fetch count="500">
+    <entity name="contoso_subscriptionline">
+      <attribute name="contoso_name" />
+      <filter>
+        <link-entity name="product" from="productid" to="contoso_product" link-type="any">
+          <filter>
+            <condition attribute="name" operator="like" value="%surcharge%" />
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- contoso_name: contoso_name
+warnings: []

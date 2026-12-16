@@ -1,0 +1,18 @@
+sql: SELECT YEAR(createdon) AS created_year, MONTH(createdon) AS created_month, COUNT(*) AS n FROM account
+  GROUP BY YEAR(createdon), MONTH(createdon) ORDER BY created_year, created_month
+fetchxml: |
+  <fetch aggregate="true">
+    <entity name="account">
+      <attribute name="createdon" alias="created_year" groupby="true" dategrouping="year" usertimezone="false" />
+      <attribute name="createdon" alias="created_month" groupby="true" dategrouping="month" usertimezone="false" />
+      <attribute name="accountid" alias="n" aggregate="count" />
+      <order alias="created_year" />
+      <order alias="created_month" />
+    </entity>
+  </fetch>
+odata: null
+columns:
+- created_year: created_year
+- created_month: created_month
+- n: n
+warnings: []

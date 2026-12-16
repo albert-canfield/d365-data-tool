@@ -51,6 +51,12 @@ def _is_lookup(meta: EntityMeta | None, attr: str) -> bool:
     return bool(a and a.is_lookup)
 
 
+def _filtering_link(el: ET.Element) -> bool:
+    """any / not any / all / not all / exists / in: filters rows, returns no columns."""
+    lt = " ".join((el.get("link-type") or "inner").lower().split())
+    return lt in ("any", "not any", "all", "not all", "exists", "in")
+
+
 def prepare_fetch(
     fetchxml: str, meta_of: MetaFn, wanted: Iterable[str] = ()
 ) -> tuple[ET.Element, FetchShape]:
@@ -89,7 +95,7 @@ def prepare_fetch(
                 if (name + "type").lower() in wanted_set:
                     typed = tuple(k + LOOKUP_TYPE for k in keys) + (name + "type",)
                     cols.append(FetchColumn(name + "type", typed))
-            elif child.tag == "link-entity":
+            elif child.tag == "link-entity" and not _filtering_link(child):
                 link_name = child.get("name", "")
                 link_alias = child.get("alias")
                 if not link_alias:

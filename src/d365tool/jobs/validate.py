@@ -795,8 +795,11 @@ async def check_live(job: Job, entity_of: EntityFn, structure: Structure) -> lis
         root_meta = None
         by_alias: dict[str, Any] = {}
         for el, ename in nodes:
-            if el.get("alias"):
-                by_alias[el.get("alias", "").lower()] = await ent(ename)
+            if el.tag == "link-entity":
+                # `entityname` names a link by its alias, or by its name when unaliased.
+                key = (el.get("alias") or ename).lower()
+                if el.get("alias") or key not in by_alias:
+                    by_alias[key] = await ent(ename)
         for el, ename in nodes:
             m = await ent(ename)
             if m is None:
@@ -804,6 +807,10 @@ async def check_live(job: Job, entity_of: EntityFn, structure: Structure) -> lis
                 continue
             if el.tag == "entity":
                 root_meta = m
+            else:
+                lt = " ".join((el.get("link-type") or "inner").lower().split())
+                if lt not in FETCH_LINK_TYPES:
+                    err(where, f"link-entity {ename}: unknown link-type '{lt}'")
             for a in el.findall("attribute"):
                 an = (a.get("name") or "").lower()
                 if an and m.attribute(an) is None:
@@ -816,14 +823,18 @@ async def check_live(job: Job, entity_of: EntityFn, structure: Structure) -> lis
                     continue
                 target, tname = m, ename
                 if c.get("entityname"):
-                    target = by_alias.get(c.get("entityname", "").lower())
                     tname = c.get("entityname", "")
+                    if tname.lower() not in by_alias:
+                        err(where, f"condition {an}: no link-entity has the alias '{tname}'")
+                        continue
+                    target = by_alias[tname.lower()]
                     if target is None:
                         continue
                 if target.attribute(an) is None:
                     owner = getattr(target, "logical_name", tname)
                     err(where, f"{owner} has no attribute '{an}' (condition)")
-            for link in el.findall("link-entity"):
+            # A link-entity inside this element's filter (any, not any, ...) joins to it too.
+            for link in _own_links(el):
                 to = (link.get("to") or "").lower()
                 if to and m.attribute(to) is None:
                     err(
@@ -1084,6 +1095,28 @@ def explain_steps(
     _, st = check_structure(job, base_dir=base_dir, vars=vars)
     names = {**row_count_vars(job), **job.vars, **(vars or {})}
     return [explain_step(s, st, names) for s in job.steps]
+
+
+FETCH_LINK_TYPES = (
+    "inner", "outer", "any", "not any", "all", "not all", "exists", "in",
+    "matchfirstrowusingcrossapply",
+)  # fmt: skip
+
+
+def _own_links(el: ET.Element) -> list[ET.Element]:
+    """Link-entities joined to `el`: its children and those inside its own filters."""
+    out = list(el.findall("link-entity"))
+
+    def walk(f: ET.Element) -> None:
+        for child in f:
+            if child.tag == "link-entity":
+                out.append(child)
+            elif child.tag == "filter":
+                walk(child)
+
+    for f in el.findall("filter"):
+        walk(f)
+    return out
 
 
 def _own_conditions(el: ET.Element) -> list[ET.Element]:

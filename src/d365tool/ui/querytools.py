@@ -701,7 +701,16 @@ class QueryTools:
                 }
             )
         res = check_fetch(xml, metas, operator_specs(), unknown)
-        return JSONResponse({"ok": res.ok, "errors": res.errors, "warnings": res.warnings})
+        return JSONResponse(
+            {
+                "ok": res.ok,
+                "errors": res.errors,
+                "warnings": res.warnings,
+                "findings": [
+                    {"level": f.level, "message": f.message, "path": f.path} for f in res.findings
+                ],
+            }
+        )
 
     async def api_fetch_to_sql(self, request: Request) -> Response:
         form = await self._form(request)
@@ -714,7 +723,9 @@ class QueryTools:
             r = fetchxml_to_query(xml, InMemoryMetadata(list(metas.values())))
         except Exception as e:
             return JSONResponse({"ok": False, "error": describe_error(e)})
-        return JSONResponse({"ok": True, "sql": r.sql, "page_size": r.page_size})
+        return JSONResponse(
+            {"ok": True, "sql": r.sql, "page_size": r.page_size, "warnings": r.warnings}
+        )
 
     async def api_sql_to_fetch(self, request: Request) -> Response:
         form = await self._form(request)

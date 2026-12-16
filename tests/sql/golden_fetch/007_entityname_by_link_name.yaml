@@ -1,0 +1,24 @@
+sql: SELECT contact.fullname FROM contact LEFT JOIN account AS account1 ON account1.accountid = contact.parentcustomerid
+  WHERE account1.accountnumber IS NULL
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <condition entityname="account" attribute="accountnumber" operator="null" />
+      </filter>
+      <link-entity name="account" from="accountid" to="parentcustomerid" link-type="outer" />
+    </entity>
+  </fetch>
+checks: []
+warnings: []
+refetch: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <condition entityname="account1" attribute="accountnumber" operator="null" />
+      </filter>
+      <link-entity name="account" from="accountid" to="parentcustomerid" link-type="outer" alias="account1" />
+    </entity>
+  </fetch>

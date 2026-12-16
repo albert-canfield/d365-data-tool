@@ -12,7 +12,11 @@ WHERE c.statecode = 'Active'
 ORDER BY c.fullname
 ```
 
-The tool turns your SQL into a plan. The parts Dataverse can do itself (filters, joins, aggregates, sorting and paging) run on the server as FetchXML. Whatever FetchXML cannot express (`HAVING`, functions, `CASE`, window functions, `UNION`, subqueries, CTEs) is finished locally in SQLite on the rows the server returned.
+The tool turns your SQL into a plan. The parts Dataverse can do itself (filters, joins, aggregates, sorting and paging) run on the server as FetchXML. Whatever FetchXML cannot express (`HAVING`, functions, `CASE`, window functions, `UNION`, CTEs and most other subqueries) is finished locally in SQLite on the rows the server returned.
+
+- **EXISTS and IN subqueries** run on the server when they correlate on one column: `EXISTS (SELECT 1 FROM incident i WHERE i.customerid = a.accountid AND ...)` and `a.accountid IN (SELECT i.customerid FROM incident i WHERE ...)` become a FetchXML `any` link, `NOT EXISTS` a `not any` link, nested to any depth and inside `OR`. `NOT IN (subquery)` runs on the server only when neither side can be NULL (a primary key, or `IS NOT NULL` in the subquery); otherwise it runs locally, because SQL and FetchXML treat NULL differently there.
+- **Rows without a related row**: `LEFT JOIN account a ON ... WHERE a.accountid IS NULL` becomes an outer link with an `entityname` null condition.
+- **Grouping by date parts**: `GROUP BY YEAR(createdon), MONTH(createdon)` (and `DAY`) runs on the server as FetchXML date grouping in UTC.
 
 - **Option-set and state labels** work in filters: `WHERE statuscode = 'Active'`.
 - **Name columns**: add `name` to a choice or lookup column to get its label or the related record's name, as on the SQL endpoint: `SELECT fullname, statecodename, owneridname FROM contact WHERE statecodename = 'Active'`. They work in `SELECT`, `WHERE`, `ORDER BY` and `GROUP BY`.
@@ -28,7 +32,70 @@ The tool turns your SQL into a plan. The parts Dataverse can do itself (filters,
 
 **FetchXML Builder** is a visual editor for Dataverse's native query language. Pick a table, add columns, filter conditions, sorting and linked tables (joins), and the FetchXML and the equivalent SQL update as you click. The tabs show the **FetchXML**, the **SQL**, an **Edit XML** view for typing, and **Checks** that flag problems before you run.
 
-The menu offers **Copy FetchXML**, **Copy SQL**, **Download .xml** and **New query**. **Run** executes the query and pages through the results.
+The tree on the left mirrors the XML: the table, its columns, its filter (with nested **and** / **or** groups to any depth) and its sort, then each related table with the same parts. Arrow keys move through the tree, Enter edits, Delete removes, and **Alt+↑ / Alt+↓** (or the ↑ ↓ buttons) reorder conditions, groups and related tables. Edits in **Edit XML** update the tree as soon as the XML is valid, and anything the builder doesn't model is kept as written.
+
+- **Related tables**: **Add related table** lists the table's relationships (lookups N:1, child rows 1:N, and N:N through the intersect table) and fills in `from` and `to`; change either column to join on anything else. The **link type** is `inner`, `outer` (keep rows without a match), `exists` / `in` (like inner, each row once, no columns) or `matchfirstrowusingcrossapply` (each row once, with the first match's columns). Give a related table an **alias** to use its columns in conditions and sorts on the main table.
+- **Filters on related rows**: **+ Related rows** in a filter adds a link-entity inside the filter. Its link type is `any` (rows with at least one related row matching its conditions), `not any` (rows with none), `not all` (the same as `any`) or `all` (rows that have related rows, none of which match its conditions; invert the conditions to ask "every related row ..."). These return no columns, so the builder hides their columns and sort. They can be nested and can sit inside an **or** group.
+- **Conditions**: the operator list follows the column's type, and the value editor follows the operator: none for `null`, `today` or `eq-userid`; a number for `last-x-days`; two values for `between`; one per line (or ticked choices) for `in`; a record picker for lookups and the hierarchy operators (`under`, `eq-or-above`, ...). **column** compares with another column of the same row (`valueof`). On the main table's filter you can also pick `alias.column` of a related table (`entityname`).
+- **Aggregates**: tick **Aggregate**, then choose group by, count, count values (with distinct), sum, average, min or max per column; date columns can group by day, week, month, quarter, year or fiscal period (tick **UTC** to group in UTC rather than the user's time zone).
+- **More options** on the query: sort choices by value (`useraworderby`), late materialize, query hints (`options`), the data source for retained or deleted rows, and an aggregate row limit.
+- **Checks** run against the environment's metadata as you edit: unknown tables or columns, operators that don't suit the column, values of the wrong type, a missing alias for `entityname`, link types that can't go inside a filter. A problem is marked on its node in the tree and listed at the top of that node's panel; **Show** in the Checks tab jumps to it.
+
+The menu offers **Copy FetchXML**, **Copy SQL**, **Download .xml** and **New query**. **Run** executes the query and pages through the results, and **Convert to SQL** opens the SQL equivalent in **SQL Query**.
+
+### Worked example: subscriptions with a surcharge line {#fetchxml-example}
+
+Active subscriptions that have an active line for a surcharge product priced at 0.12, and no active line that breaks that rule (priced differently, with no price, or for another product):
+
+```xml
+<fetch>
+  <entity name="contoso_subscription">
+    <all-attributes />
+    <filter type="and"><condition attribute="statecode" operator="eq" value="0" /></filter>
+    <link-entity name="contoso_subscriptionline" from="contoso_subscription" to="contoso_subscriptionid" link-type="any">
+      <filter type="and">
+        <condition attribute="statecode" operator="eq" value="0" />
+        <condition attribute="contoso_unitprice" operator="eq" value="0.12" />
+        <link-entity name="product" from="productid" to="contoso_product" link-type="any">
+          <filter><condition attribute="name" operator="like" value="%surcharge%" /></filter>
+        </link-entity>
+      </filter>
+    </link-entity>
+    <link-entity name="contoso_subscriptionline" from="contoso_subscription" to="contoso_subscriptionid" link-type="not any">
+      <filter type="and">
+        <condition attribute="statecode" operator="eq" value="0" />
+        <filter type="or">
+          <condition attribute="contoso_unitprice" operator="ne" value="0.12" />
+          <condition attribute="contoso_unitprice" operator="null" />
+          <link-entity name="product" from="productid" to="contoso_product" link-type="not any">
+            <filter><condition attribute="name" operator="like" value="%surcharge%" /></filter>
+          </link-entity>
+        </filter>
+      </filter>
+    </link-entity>
+  </entity>
+</fetch>
+```
+
+To build it: choose **contoso_subscription**, tick **All columns**, and add the `statecode` condition to its filter. In the filter, **+ Related rows** → the subscription lines relationship adds the first `any` link; add its two conditions, then **+ Related rows** inside it → the product relationship, with the `name like %surcharge%` condition. Add a second subscription-lines link and set its link type to **not any**; inside its filter add an **or** group holding the two price conditions and a `not any` product link. (The top-level links may also sit directly under the table, as here, or inside its filter: both mean "and".)
+
+**Convert to SQL** shows the same query as SQL, which runs on the server unchanged:
+
+```sql
+SELECT s.* FROM contoso_subscription s
+WHERE s.statecode = 0
+  AND EXISTS (SELECT 1 FROM contoso_subscriptionline l
+              WHERE l.contoso_subscription = s.contoso_subscriptionid
+                AND l.statecode = 0 AND l.contoso_unitprice = 0.12
+                AND EXISTS (SELECT 1 FROM product p
+                            WHERE p.productid = l.contoso_product AND p.name LIKE '%surcharge%'))
+  AND NOT EXISTS (SELECT 1 FROM contoso_subscriptionline l
+                  WHERE l.contoso_subscription = s.contoso_subscriptionid AND l.statecode = 0
+                    AND (l.contoso_unitprice <> 0.12 OR l.contoso_unitprice IS NULL
+                         OR NOT EXISTS (SELECT 1 FROM product p
+                                        WHERE p.productid = l.contoso_product
+                                          AND p.name LIKE '%surcharge%')))
+```
 
 The cheat sheets for both languages are under [Cheat sheets and shortcuts](/help/reference), and the **Syntax help** button beside the editors opens them in a drawer. The FetchXML sheet lists every condition operator.
 
@@ -37,7 +104,8 @@ The cheat sheets for both languages are under [Cheat sheets and shortcuts](/help
 The two languages convert both ways:
 
 - In **SQL Query**, the button that opens the SELECT in the FetchXML builder sends the current statement to the builder.
-- In the builder, **Open in Query** sends the SQL view to the SQL editor.
+- In the builder, **Convert to SQL** sends the SQL view to the SQL editor.
+- Every FetchXML link type converts: `inner` → `JOIN`, `outer` → `LEFT JOIN`, `any` / `not all` / `exists` → `EXISTS (...)`, `not any` → `NOT EXISTS (...)`, `in` → `IN (SELECT ...)`, `all` → `EXISTS (related rows) AND NOT EXISTS (related rows matching the filter)`, and `matchfirstrowusingcrossapply` → `CROSS APPLY (SELECT TOP 1 ...)` (shown for reference; run that one as FetchXML). Date grouping becomes `YEAR()`, `MONTH()`, `DAY()` or `DATEPART()`, with a note when the FetchXML groups in the user's time zone. Operators with no SQL form (`last-x-days`, `eq-userid`, `under`, fiscal periods and the like) are reported instead.
 - From the command line, `d365 query --from-fetchxml query.xml` reads a FetchXML file, converts it to SQL and runs it.
 - MCP clients have `fetchxml_to_sql` and `sql_to_fetchxml` tools; see [MCP server](/help/mcp).
 

@@ -1,0 +1,30 @@
+sql: SELECT contact.fullname FROM contact WHERE EXISTS (SELECT 1 FROM account AS account1 WHERE account1.primarycontactid
+  = contact.contactid AND account1.name = 'Contoso') OR contact.statecode = 1
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter type="or">
+        <link-entity name="account" from="primarycontactid" to="contactid" link-type="any">
+          <filter><condition attribute="name" operator="eq" value="Contoso" /></filter>
+        </link-entity>
+        <condition attribute="statecode" operator="eq" value="1" />
+      </filter>
+    </entity>
+  </fetch>
+checks: []
+warnings: []
+refetch: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter type="or">
+        <link-entity name="account" from="primarycontactid" to="contactid" link-type="any">
+          <filter>
+            <condition attribute="name" operator="eq" value="Contoso" />
+          </filter>
+        </link-entity>
+        <condition attribute="statecode" operator="eq" value="1" />
+      </filter>
+    </entity>
+  </fetch>
