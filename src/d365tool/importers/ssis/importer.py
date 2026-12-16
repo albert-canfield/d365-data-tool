@@ -114,6 +114,8 @@ class ImportResult:
     # Flow files written for the packages' control flows (one per package).
     control_flows: list[Path] = field(default_factory=list)
     control: list[ControlFlowResult] = field(default_factory=list)
+    files_folder: str = "."  # relative to out_dir
+    written: list[Path] = field(default_factory=list)  # every file the import wrote
 
 
 def _all_precedence(e: Executable) -> list[Precedence]:
@@ -411,7 +413,9 @@ def _control_flows(
     result: ImportResult,
     plans: list[tuple[Package, Path, dict[str, FlowResult]]],
     report_only: bool,
+    files_abs: Path | None,
 ) -> None:
+    from d365tool.importers.ssis.convert import files_folder as in_files
     from d365tool.jobs.flow_validate import validate_flow
     from d365tool.jobs.io import load_job
 
@@ -432,9 +436,10 @@ def _control_flows(
             children[child.path.name.lower()] = entry
             children.setdefault(f"{child.name}.dtsx".lower(), entry)
         job_files = {ref: job_file(f.job.job) for ref, f in flows.items()}
-        conv = convert_control_flow(
-            pkg, result.project, job_files, children, slug(pkg.path.stem, "-")
-        )
+        with in_files(_files_rel(files_abs, pkg_dir)):
+            conv = convert_control_flow(
+                pkg, result.project, job_files, children, slug(pkg.path.stem, "-")
+            )
         c = ControlFlowResult(pkg, conv)
         if not report_only:
             c.file = files[pkg.path.name.lower()]
@@ -445,66 +450,90 @@ def _control_flows(
             with history.tracking(c.file, "import"):
                 c.file.write_text(text, encoding="utf-8")
             result.control_flows.append(c.file)
+            result.written.append(c.file)
         result.control.append(c)
 
 
-def import_ssis(path: Path, out_dir: Path, report_only: bool = False) -> ImportResult:
+def import_ssis(
+    path: Path,
+    out_dir: Path,
+    report_only: bool = False,
+    files_folder: str | None = None,
+) -> ImportResult:
     """Parse `path` and write jobs and control flows (unless `report_only`), report.md and
-    inventory.xlsx."""
+    inventory.xlsx.
+
+    Hard-coded package paths (flat files, script folders) are re-rooted in the project's
+    files folder: `files_folder`, else the one in the folder's `d365-project.yaml`, else
+    `files`; '.' keeps them next to the job files."""
+    from d365tool import projects
+
+    files_rel = projects.check_files_folder(
+        files_folder
+        if files_folder is not None
+        else _existing_files_folder(out_dir) or projects.DEFAULT_FILES_FOLDER
+    )
+    files_abs = out_dir.joinpath(*Path(files_rel).parts) if files_rel != "." else None
+    result = ImportResult(project=load_project(path), out_dir=out_dir, files_folder=files_rel)
+    _convert(result, files_abs, report_only)
+    if not report_only:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if files_abs is not None:
+            files_abs.mkdir(parents=True, exist_ok=True)
+        _write_settings(out_dir, path, result.project.name, files_rel, result)
+    return result
+
+
+def _existing_files_folder(out_dir: Path) -> str | None:
+    from d365tool import projects
+
+    try:
+        if projects.settings_file(out_dir).is_file():
+            return projects.load_settings(out_dir).files_folder
+    except projects.ProjectError:
+        return None
+    return None
+
+
+def _write_settings(
+    out_dir: Path, source: Path, name: str, files_rel: str, result: ImportResult
+) -> None:
+    from datetime import UTC, datetime
+
+    from d365tool import projects
+
+    try:
+        s = projects.load_settings(out_dir)
+    except projects.ProjectError:
+        s = projects.ProjectSettings()
+    s.name = s.name or name
+    s.files_folder = files_rel
+    s.source = str(source.resolve())
+    s.imported_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+    result.written.append(projects.save_settings(out_dir, s))
+
+
+def _files_rel(files_abs: Path | None, pkg_dir: Path) -> str:
+    """The files folder relative to a package's job files; '.' (files next to each job)
+    when the project has no separate files folder."""
+    if files_abs is None:
+        return "."
+    rel = _rel(files_abs, pkg_dir)
+    return "." if rel in (".", "") else rel
+
+
+def _convert(result: ImportResult, files_abs: Path | None, report_only: bool) -> None:
+    from d365tool.importers.ssis.convert import files_folder as in_files
     from d365tool.importers.ssis.report import write_report, write_workbook
 
-    project = load_project(path)
-    result = ImportResult(project=project, out_dir=out_dir)
+    project = result.project
+    out_dir = result.out_dir
     multi = len(project.packages) > 1
     plans: list[tuple[Package, Path, dict[str, FlowResult]]] = []
     for pkg in project.packages:
         pkg_dir = out_dir / slug(pkg.path.stem, "-") if multi else out_dir
-        flows: dict[str, FlowResult] = {}
-        used: set[str] = set()
-        for ex in pkg.data_flows():
-            name, i = slug(ex.name, "-"), 2
-            while name in used:
-                name, i = f"{slug(ex.name, '-')}-{i}", i + 1
-            used.add(name)
-            conv: FlowConversion = convert_flow(pkg, ex, name, SCRIPT_DIR)
-            conv.job.origin.project = project.name if conv.job.origin else None
-            conv.job.todo += _annotation_todos(pkg.annotations.get(ex.ref_id, []))
-            flows[ex.ref_id] = FlowResult(
-                package=pkg,
-                executable=ex,
-                job=conv.job,
-                file=None,
-                components=conv.components,
-                mappings=conv.mappings,
-                connections=conv.connections,
-                features=conv.features,
-                problems=[],
-                scripts=conv.scripts,
-            )
-        for ex in pkg.executables():
-            if not is_profiling_task(ex):
-                continue
-            name, i = slug(ex.name, "-"), 2
-            while name in used:
-                name, i = f"{slug(ex.name, '-')}-{i}", i + 1
-            used.add(name)
-            pjob, pconns = convert_profiling(pkg, ex, name)
-            flows[ex.ref_id] = FlowResult(
-                package=pkg,
-                executable=ex,
-                job=pjob,
-                file=None,
-                components=[],
-                mappings=[],
-                connections=pconns,
-                features=["data_profiling"],
-                problems=[],
-            )
-        tasks, after = _plan_package(pkg, flows)
-        result.tasks += tasks
-        for flow in flows.values():
-            flow.job.after = sorted(after.get(flow.job.job, set()))
-        plans.append((pkg, pkg_dir, flows))
+        with in_files(_files_rel(files_abs, pkg_dir)):
+            plans.append(_convert_package(result, pkg, pkg_dir))
     _orchestrate(plans)
     for pkg, pkg_dir, flows in plans:
         crm_urls = {cm.name: cm.url for cm in pkg.connection_managers + project.connection_managers}
@@ -516,13 +545,68 @@ def import_ssis(path: Path, out_dir: Path, report_only: bool = False) -> ImportR
                 with history.tracking(flow.file, "import"):
                     text = dump_job(flow.job, _header(flow, crm_urls))
                     flow.file.write_text(text, encoding="utf-8")
+                result.written.append(flow.file)
                 for rel, code in flow.scripts.items():
                     target = pkg_dir / rel
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(code, encoding="utf-8")
+                    with history.tracking(target, "import"):
+                        target.write_text(code, encoding="utf-8")
+                    result.written.append(target)
             result.flows.append(flow)
-    _control_flows(result, plans, report_only)
+    _control_flows(result, plans, report_only, files_abs)
     out_dir.mkdir(parents=True, exist_ok=True)
     result.report = write_report(result, out_dir / "report.md")
     result.workbook = write_workbook(result, out_dir / "inventory.xlsx")
-    return result
+    result.written += [result.report, result.workbook]
+
+
+def _convert_package(
+    result: ImportResult, pkg: Package, pkg_dir: Path
+) -> tuple[Package, Path, dict[str, FlowResult]]:
+    project = result.project
+    flows: dict[str, FlowResult] = {}
+    used: set[str] = set()
+    for ex in pkg.data_flows():
+        name, i = slug(ex.name, "-"), 2
+        while name in used:
+            name, i = f"{slug(ex.name, '-')}-{i}", i + 1
+        used.add(name)
+        conv: FlowConversion = convert_flow(pkg, ex, name, SCRIPT_DIR)
+        conv.job.origin.project = project.name if conv.job.origin else None
+        conv.job.todo += _annotation_todos(pkg.annotations.get(ex.ref_id, []))
+        flows[ex.ref_id] = FlowResult(
+            package=pkg,
+            executable=ex,
+            job=conv.job,
+            file=None,
+            components=conv.components,
+            mappings=conv.mappings,
+            connections=conv.connections,
+            features=conv.features,
+            problems=[],
+            scripts=conv.scripts,
+        )
+    for ex in pkg.executables():
+        if not is_profiling_task(ex):
+            continue
+        name, i = slug(ex.name, "-"), 2
+        while name in used:
+            name, i = f"{slug(ex.name, '-')}-{i}", i + 1
+        used.add(name)
+        pjob, pconns = convert_profiling(pkg, ex, name)
+        flows[ex.ref_id] = FlowResult(
+            package=pkg,
+            executable=ex,
+            job=pjob,
+            file=None,
+            components=[],
+            mappings=[],
+            connections=pconns,
+            features=["data_profiling"],
+            problems=[],
+        )
+    tasks, after = _plan_package(pkg, flows)
+    result.tasks += tasks
+    for flow in flows.values():
+        flow.job.after = sorted(after.get(flow.job.job, set()))
+    return pkg, pkg_dir, flows

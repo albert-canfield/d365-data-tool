@@ -483,7 +483,7 @@ class RunActions:
         from d365tool.jobs.runner import JobRefused, RunOptions, preflight, run_job
 
         ws = self.designer.ws
-        ref = next((j.ref for j in ws.jobs() if j.name == run["target"]), None)
+        ref = next((j.ref for j in ws.all_jobs() if j.name == run["target"]), None)
         if ref is None:
             raise Refused(
                 f"No job named '{run['target']}' in the jobs folder; resume it from the command "

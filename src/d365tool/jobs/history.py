@@ -1,4 +1,5 @@
-"""Versions of job, flow and environment files: every save keeps the content it replaces.
+"""Versions of job, flow, environment and script files: every save keeps the content it
+replaces.
 
 A folder with tracked files gets a `.d365-history/` folder next to them:
 
@@ -38,7 +39,7 @@ HISTORY_DIR = ".d365-history"
 BLOBS = "blobs"
 DEFAULT_KEEP = 100
 MAX_KEEP = 10_000
-TRACKED_SUFFIXES = (".yaml", ".yml")
+TRACKED_SUFFIXES = (".yaml", ".yml", ".py", ".cs", ".vb")
 SKIP_PARENTS = {".drafts", HISTORY_DIR}
 TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}$")
 MAX_NOTE = 500
@@ -155,7 +156,8 @@ def _clamp_keep(v: Any) -> int:
 
 
 def tracked(path: Path) -> bool:
-    """Whether saves of `path` are versioned (YAML files outside drafts and history)."""
+    """Whether saves of `path` are versioned (YAML and script files outside drafts and
+    history)."""
     return path.suffix.lower() in TRACKED_SUFFIXES and path.parent.name not in SKIP_PARENTS
 
 

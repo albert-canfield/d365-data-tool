@@ -1,4 +1,5 @@
 {% from "_ui.html" import icon %}
+{% from "_fieldhelp.html" import field_help %}
 <div class="ssis-preview">
   <div class="ssis-preview-head">
     {{ icon('package') }}
@@ -24,9 +25,20 @@
       <tbody>{% for p in info.params %}<tr><td>{{ p.scope }}.{{ p.name }}</td><td>{{ p.data_type or '' }}</td><td>{% if p.sensitive %}<span class="muted">sensitive</span>{% else %}{{ p.value or '' }}{% endif %}</td></tr>{% endfor %}</tbody>
     </table></div>{% endif %}
   </div>
-  <form hx-post="/jobs/import-ssis" hx-target="#ssis-out" class="row">
+  <form hx-post="/jobs/import-ssis" hx-target="#ssis-out" class="ssis-dest">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ref" value="{{ ref }}">
-    <button type="submit">{{ icon('package') }} Import</button>
-    <span class="muted">Jobs and control flows are written to <code>{{ out }}</code>. Nothing runs; each gets a migration report.</span>
+    <div class="ssis-dest-fields">
+      <label class="grow" for="ssis-dest">Save to{{ field_help('ssis_import.dest', 'ssis-dest') }}
+        <span class="input-with-btn"><input name="dest" id="ssis-dest" placeholder="{{ out }} (in the jobs folder)" autocomplete="off" spellcheck="false" aria-describedby="ssis-dest-help">
+        <button type="button" class="secondary small" data-folder-pick data-target="#ssis-dest" data-title="Where to save the project">{{ icon('folder') }} Choose folder&hellip;</button></span>
+        <small class="help" id="ssis-dest-help">Leave empty for a new <code>{{ out }}</code> folder in the jobs folder. The folder is added to your projects.</small></label>
+      <label for="ssis-files">Files folder{{ field_help('ssis_import.files_folder', 'ssis-files') }}
+        <input id="ssis-files" name="files_folder" value="files" size="10" autocomplete="off" spellcheck="false" aria-describedby="ssis-files-help">
+        <small class="help" id="ssis-files-help">Inside the project. Hard-coded package paths are mapped here; <code>.</code> keeps them next to the jobs.</small></label>
+    </div>
+    <div class="row">
+      <button type="submit">{{ icon('package') }} Import</button>
+      <span class="muted">Nothing runs; the project gets a migration report.</span>
+    </div>
   </form>
 </div>

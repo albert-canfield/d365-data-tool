@@ -23,6 +23,7 @@ def _job_files(paths: list[Path]) -> list[Path]:
                 f
                 for f in p.rglob("*")
                 if f.suffix.lower() in (".yaml", ".yml")
+                and f.name != "d365-project.yaml"
                 and not any(part.startswith(".") for part in f.relative_to(p).parts)
             )
             # environments/<env>.yaml hold flow parameter values, not jobs.
@@ -190,6 +191,16 @@ def import_(
     report_only: Annotated[
         bool, typer.Option("--report-only", help="Write only report.md and inventory.xlsx.")
     ] = False,
+    files_folder: Annotated[
+        str | None,
+        typer.Option(
+            "--files-folder",
+            help="Folder in OUT for the files jobs read and write; hard-coded package paths "
+            "are mapped there ('.' keeps them next to the jobs). Default: files.",
+        ),
+    ] = None,
 ) -> None:
-    """Convert SSIS / KingswaySoft packages into YAML jobs (same as `d365 import ssis`)."""
-    importcmd.ssis(path, out, report_only)
+    """Convert SSIS / KingswaySoft packages into YAML jobs (same as `d365 import ssis`).
+
+    OUT becomes a project folder (see `d365 project list`)."""
+    importcmd.ssis(path, out, report_only, files_folder)

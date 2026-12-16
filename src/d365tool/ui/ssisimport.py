@@ -32,6 +32,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from d365tool import projects
 from d365tool.importers.ssis.inventory import is_junk
 from d365tool.ui import shell
 
@@ -770,20 +771,23 @@ class SsisImport:
                 ref = self.index.ref_of(src)
             else:
                 ref, src = self._source(form)
-            base = self.jobs_root / "imported"
-            stem = _out_stem(src)
-            out, n = base / stem, 1
-            while out.exists():
-                n += 1
-                out = base / f"{stem}-{n}"
-            result = await asyncio.to_thread(import_ssis, src, out)
+            out = self._destination(form, src)
+            files = str(form.get("files_folder") or "").strip() or None
+            result = await asyncio.to_thread(import_ssis, src, out, False, files)
         except (PickError, SsisParseError, ValueError, zipfile.BadZipFile, OSError) as e:
             log.warning("SSIS import failed: %s", e)
-            if src is not None:
+            if src is not None and not form.get("dest"):
                 discard_upload(self.jobs_root, src)
             return self._error(request, str(e))
         ws = self.designer.ws
-        mark_used(self.jobs_root, src, ws.ref(out))
+        entry = ws.registry.add(out)
+
+        def shown_path(p: Path) -> str:
+            r = p.resolve()
+            return r.relative_to(ws.root).as_posix() if r.is_relative_to(ws.root) else str(r)
+
+        shown = shown_path(out)
+        mark_used(self.jobs_root, src, shown)
         remember(ref)
         created = [(f.job.job, ws.ref(f.file), len(f.job.todo)) for f in result.flows if f.file]
         flows = [ws.ref(p) for p in result.control_flows]
@@ -792,10 +796,36 @@ class SsisImport:
             "_ssis_result.html",
             created=created,
             flows=flows,
-            out=ws.ref(out),
-            report=ws.ref(result.report) if result.report else None,
+            out=shown,
+            report=shown_path(result.report) if result.report else None,
             project=result.project.name,
+            project_id=entry.id,
+            files_folder=result.files_folder,
         )
+
+    def _destination(self, form: FormData, src: Path) -> Path:
+        """The folder to import into: the one chosen, else a new `imported/<name>` folder."""
+        dest = str(form.get("dest") or "").strip()
+        if dest:
+            p = Path(dest).expanduser()
+            if not p.is_absolute():
+                raise PickError("give the destination folder's full path")
+            if not projects.allowed_folder(p, self.designer.ws.registry):
+                raise PickError(
+                    "choose the destination with Choose folder (folders outside your home "
+                    "folder need the desktop app's folder dialog)"
+                )
+            p = p.resolve()
+            if p.exists() and not p.is_dir():
+                raise PickError(f"{p} is a file, not a folder")
+            return p
+        base = self.jobs_root / "imported"
+        stem = _out_stem(src)
+        out, n = base / stem, 1
+        while out.exists():
+            n += 1
+            out = base / f"{stem}-{n}"
+        return out
 
     async def uploads(self, request: Request) -> Response:
         return self.ui.render(request, "_ssis_uploads.html", items=uploads(self.jobs_root))

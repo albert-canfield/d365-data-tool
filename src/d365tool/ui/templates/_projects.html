@@ -1,0 +1,71 @@
+{# Project switcher and list for the Jobs page. Needs projects, project, project_info, root, jobs_root. #}
+{% from "_ui.html" import icon %}
+{% from "_fieldhelp.html" import field_help %}
+{% set pinfo = project_info %}
+<section class="card project-bar" aria-label="Project">
+  <label class="project-select">{{ icon('folder') }}<span class="sr-only">Project</span>
+    <select aria-label="Project" onchange="location.href=this.value">
+      <option value="/jobs{{ pq }}" {{ 'selected' if not project }}>Jobs folder</option>
+      {% for p in projects %}<option value="/jobs?{{ {'project': p.id, 'profile': profile} | dictsort | selectattr('1') | list | urlencode }}" {{ 'selected' if p.id == project }}>{{ p.name }}</option>{% endfor %}
+    </select></label>
+  <code class="muted project-path" title="{{ root }}">{{ root }}</code>
+  {% if pinfo and pinfo.files_folder %}<span class="muted small">Files: <code>{{ pinfo.files_folder }}</code></span>{% endif %}
+  <button type="button" class="btn ghost small" data-reveal="{{ root }}" data-desktop-only hidden title="Show the folder in Finder or Explorer">{{ icon('external') }} Reveal</button>
+  {% if pinfo and pinfo.source %}<button type="button" class="btn secondary small" hx-get="/projects/confirm-reimport?project={{ pinfo.id | urlencode }}" hx-target="#project-out" title="Import {{ pinfo.source }} again into this folder">{{ icon('refresh') }} Re-import from SSIS</button>{% endif %}
+  {% if pinfo %}
+  <details class="pop" id="project-settings-pop">
+    <summary class="btn ghost small" title="Project settings">{{ icon('sliders') }} Settings</summary>
+    <form method="post" action="/projects/settings?project={{ pinfo.id | urlencode }}" class="popform">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="proj-name">Name{{ field_help('project.name', 'proj-name') }} <input id="proj-name" name="name" value="{{ pinfo.name }}"></label>
+      <label for="proj-files">Files folder{{ field_help('project.files_folder', 'proj-files') }}
+        <input id="proj-files" name="files_folder" value="{{ project_settings.files_folder if project_settings else 'files' }}" autocomplete="off" spellcheck="false">
+        <small class="help">Inside the project. Imports map hard-coded package paths here; <code>.</code> keeps them next to the jobs.</small></label>
+      <label for="proj-profile">Default environment{{ field_help('project.profile', 'proj-profile') }}
+        <select id="proj-profile" name="profile">
+          <option value="">(none)</option>
+          {% for n in profiles %}<option {{ 'selected' if project_settings and project_settings.profile == n }}>{{ n }}</option>{% endfor %}
+        </select>
+        <small class="help">Used for new jobs in this project.</small></label>
+      <small class="help">Saved in <code>d365-project.yaml</code> in the project folder.</small>
+      <div class="row"><button type="submit" class="small">Save</button></div>
+    </form>
+  </details>
+  {% endif %}
+  <details class="pop" id="projects-pop">
+    <summary class="btn secondary small">{{ icon('layers') }} Projects <span class="badge">{{ projects | length }}</span></summary>
+    <div class="popbody projects-pop">
+      {% if projects %}
+      <div class="tablewrap"><table class="projects-table">
+        <thead><tr><th>Project</th><th class="num">Jobs</th><th class="num">Flows</th><th>Last opened</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>
+        {% for p in projects %}
+        <tr>
+          <td><a href="/jobs?project={{ p.id | urlencode }}"><strong>{{ p.name }}</strong></a>{% if p.source %} <span class="badge" title="Imported from {{ p.source }}">SSIS</span>{% endif %}
+            <br><small class="muted"><code>{{ p.path }}</code></small>
+            {% if not p.exists %}<br><span class="badge bad">folder not found</span>{% elif p.error %}<br><span class="badge bad">{{ p.error }}</span>{% endif %}</td>
+          <td class="num">{{ p.jobs }}</td>
+          <td class="num">{{ p.flows }}</td>
+          <td class="nowrap">{% if p.last_opened %}<small class="muted" title="{{ p.last_opened | ts }}">{{ p.last_opened | ago }}</small>{% else %}<small class="muted">never</small>{% endif %}</td>
+          <td class="actions">
+            <a class="btn secondary small" href="/jobs?project={{ p.id | urlencode }}">Open</a>
+            <button type="button" class="ghost small icon-only" data-reveal="{{ p.path }}" data-desktop-only hidden title="Reveal in Finder or Explorer" aria-label="Reveal {{ p.name }}">{{ icon('external') }}</button>
+            <button type="button" class="ghost small icon-only" title="Remove from the list (files are kept)" aria-label="Remove {{ p.name }} from the list" hx-get="/projects/confirm-remove?project={{ p.id | urlencode }}" hx-target="#project-out">{{ icon('x') }}</button>
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}<p class="muted">No projects yet. Imported SSIS projects are added here; add any folder of jobs below.</p>{% endif %}
+      <form method="post" action="/projects/add" class="popform add-project">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <strong>Add an existing folder</strong>
+        <span class="input-with-btn"><input name="path" id="add-project-path" required placeholder="Full path of the folder" aria-label="Project folder" autocomplete="off" spellcheck="false">
+          <button type="button" class="secondary small" data-folder-pick data-target="#add-project-path" data-title="Add a project folder">{{ icon('folder') }} Choose folder&hellip;</button></span>
+        <small class="help">Its jobs and flows show up here. Removing a project from the list never deletes its files.</small>
+        <div class="row"><button type="submit" class="small">{{ icon('plus') }} Add project</button></div>
+      </form>
+    </div>
+  </details>
+</section>
+<div id="project-out" aria-live="polite"></div>

@@ -430,8 +430,8 @@ class FlowDesigner:
                 request, error="Flow name: 1-100 letters, digits, spaces, '.', '_' or '-'."
             )
         stem = re.sub(r"\s+", "-", name)
-        ref = f"{stem}.flow.yaml"
         try:
+            ref = self.ws.prefix(self.designer.project_param(request)) + f"{stem}.flow.yaml"
             path = self.ws.resolve(ref)
         except PathError as e:
             return await self.designer.workspace(request, error=str(e))
@@ -445,7 +445,7 @@ class FlowDesigner:
         doc = FlowDocument("", None)
         merge_into(doc.doc, data)
         doc.save(path, backup=False)
-        return self.designer.redirect(request, self.url("/flows/edit", flow=ref))
+        return self.designer.redirect(request, self.url("/flows/edit", flow=self.ws.ref(path)))
 
     async def edit(self, request: Request) -> Response:
         ref = self.ref(request)
@@ -463,7 +463,7 @@ class FlowDesigner:
         notes, loose = self.notes(findings)
         del notes
         prof = self.profile(request, op)
-        envs = self.ws.environments()
+        envs = self.ws.environments(ref)
         return self.ui.render(
             request,
             "flow_designer.html",
@@ -590,7 +590,7 @@ class FlowDesigner:
     def job_refs(self, op: OpenFlow) -> list[str]:
         base = op.path.parent
         out = []
-        for e in self.ws.jobs():
+        for e in self.ws.jobs(self.ws.project_of(op.ref)):
             try:
                 p = self.ws.resolve(e.ref)
                 out.append(Path(_relpath(p, base)).as_posix())
@@ -599,11 +599,11 @@ class FlowDesigner:
         return out
 
     def params_view(self, op: OpenFlow) -> dict[str, Any]:
-        envs = self.ws.environments()
+        envs = self.ws.environments(op.ref)
         flow_name = str(op.data.get("flow") or "")
         values: dict[str, dict[str, Any]] = {}
         for env in envs:
-            data = self.env_data(env)
+            data = self.env_data(env, op.ref)
             vals = dict(data.get("params") or {})
             vals.update(((data.get("flows") or {}).get(flow_name)) or {})
             values[env] = vals
@@ -629,14 +629,14 @@ class FlowDesigner:
 
         return {"envs": envs, "params": rows("params"), "vars": rows("vars")}
 
-    def env_path(self, env: str) -> Path:
+    def env_path(self, env: str, ref: str | None = None) -> Path:
         if not ENV_RE.match(env):
             raise PathError("environment names use letters, digits, '.', '_' and '-'")
-        return self.ws.resolve(f"environments/{env}.yaml")
+        return self.ws.resolve(self.ws.env_ref(env, ref))
 
-    def env_data(self, env: str) -> dict[str, Any]:
+    def env_data(self, env: str, ref: str | None = None) -> dict[str, Any]:
         try:
-            p = self.env_path(env)
+            p = self.env_path(env, ref)
             data = yaml_load(p.read_text(encoding="utf-8")) if p.is_file() else {}
         except (PathError, OSError, ValueError):
             return {}
@@ -766,7 +766,7 @@ class FlowDesigner:
         ref = self.ref(request)
         op = self.open(ref)
         flow_name = str(op.data.get("flow") or "")
-        envs = list(self.ws.environments())
+        envs = list(self.ws.environments(ref))
         new_env = str(form.get("new_env") or "").strip()
         errors: list[str] = []
         if new_env:
@@ -815,17 +815,25 @@ class FlowDesigner:
                 raise FormErrors(errors)
             op.doc.save()
             for e in envs:
-                self._write_env(e, flow_name, env_values[e], set(_names(form, "params")))
+                managed = set(_names(form, "params"))
+                self._write_env(e, flow_name, env_values[e], managed, ref)
         except FormErrors as e:
             return self.panel(request, op, "flow", errors=e.errors)
         except (ValidationError, ValueError, PathError, OSError) as e:
             return self.panel(request, op, "flow", errors=validation_messages(e))
         return self.panel(request, self.open(ref), "flow", oob=True, message="Saved.")
 
-    def _write_env(self, env: str, flow: str, values: dict[str, Any], managed: set[str]) -> None:
+    def _write_env(
+        self,
+        env: str,
+        flow: str,
+        values: dict[str, Any],
+        managed: set[str],
+        ref: str | None = None,
+    ) -> None:
         """Param values into `environments/<env>.yaml` (round trip; a flow-specific override
         under `flows:` is updated in place when there is one)."""
-        path = self.env_path(env)
+        path = self.env_path(env, ref)
         text = path.read_text(encoding="utf-8") if path.is_file() else ""
         y = _yaml(text)
         doc = y.load(text) if text.strip() else CommentedMap()

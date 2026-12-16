@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 
-from d365tool.importers.ssis.convert import local_path, slug, typed_value
+from d365tool.importers.ssis.convert import local_folder, local_path, slug, typed_value
 from d365tool.importers.ssis.expressions import Untranslatable, tokenize
 from d365tool.importers.ssis.inventory import (
     ConnectionManager,
@@ -1050,12 +1050,9 @@ class ControlFlowConverter:
             from d365tool.scripts.csharp import unsupported_apis
 
             d: dict[str, Any] = {"type": "script", "language": language, "code": source}
-            paths = sorted(set(re.findall(r'@?"([A-Za-z]:\\{1,2}[^"]*)"', source)))
-            folders = {}
-            for p in paths:
-                folder = str(PureWindowsPath(p.replace("\\\\", "\\")).parent)
-                if folder not in (".", "\\"):
-                    folders[folder.rstrip("\\") + "\\"] = "."
+            from d365tool.scripts.paths import find_windows_paths, suggest_map
+
+            folders = suggest_map(find_windows_paths(source, language), local_folder())
             if folders:
                 d["path_map"] = folders
             problems = unsupported_apis(source)

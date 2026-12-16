@@ -79,7 +79,11 @@ def discover(sources: list[Path]) -> list[Path]:
     out: list[Path] = []
     for src in sources:
         if src.is_dir():
-            found = sorted([*src.glob("*.yaml"), *src.glob("*.yml")])
+            found = sorted(
+                p
+                for p in [*src.glob("*.yaml"), *src.glob("*.yml")]
+                if p.name != "d365-project.yaml"
+            )
             if not found:
                 raise OrchestrationError(f"{src}: no .yaml or .yml job files")
             out.extend(found)

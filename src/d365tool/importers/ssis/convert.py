@@ -10,10 +10,12 @@ or a WHERE clause on the next step.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import PureWindowsPath
 from typing import Any
@@ -65,11 +67,35 @@ def slug(text: str, sep: str = "_") -> str:
     return s
 
 
+_files_folder: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "ssis_files_folder", default="."
+)
+
+
+@contextmanager
+def files_folder(rel: str) -> Iterator[None]:
+    """Inside the block, package paths are re-rooted in `rel` (the project's files folder,
+    relative to the folder the job files are written to; '.' is that folder itself)."""
+    token = _files_folder.set(rel.rstrip("/") or ".")
+    try:
+        yield
+    finally:
+        _files_folder.reset(token)
+
+
+def local_folder() -> str:
+    """Where hard-coded package folders go, relative to the job file."""
+    return _files_folder.get()
+
+
 def local_path(path: str | None) -> str | None:
-    """A Windows path from the package, re-rooted next to the job file."""
+    """A Windows path from the package, re-rooted in the files folder (next to the job file
+    when that is '.')."""
     if not path:
         return None
-    return "./" + PureWindowsPath(path).name
+    pre = _files_folder.get()
+    name = PureWindowsPath(path).name
+    return f"./{name}" if pre == "." else f"{pre}/{name}"
 
 
 def clean_text(s: str) -> str:
@@ -2322,11 +2348,9 @@ class FlowConverter:
             elif cm is not None:
                 todo.append(f"connection {conn_name} ({cm.creation_name}): set its value")
                 connections[conn_name] = ""
-        path_map = {}
-        for path in info.file_paths:
-            folder = str(PureWindowsPath(path).parent)
-            if folder and folder not in (".", "\\"):
-                path_map[folder.rstrip("\\") + "\\"] = "."
+        from d365tool.scripts.paths import suggest_map
+
+        path_map = suggest_map(info.file_paths, local_folder())
         from d365tool.scripts.csharp import unsupported_apis
 
         code = "\n".join(info.files.values())
@@ -2696,6 +2720,8 @@ __all__ = [
     "FlowConversion",
     "MappingRow",
     "convert_flow",
+    "files_folder",
+    "local_folder",
     "local_path",
     "slug",
     "sql_string",

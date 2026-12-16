@@ -1,0 +1,12 @@
+{% from "_ui.html" import icon %}
+<div class="card reimport-result" role="status">
+  <div class="msg ok">Re-imported <strong>{{ project.name }}</strong> from <code>{{ s.source }}</code>: {{ s.added | length }} added, {{ s.changed | length }} changed, {{ s.unchanged | length }} unchanged.</div>
+  {% if s.changed %}<h3>Changed</h3>
+  <ul class="imported">{% for p in s.changed %}<li>{% if refs[p] %}<a href="{{ '/flows/code?flow=' if p.endswith('.flow.yaml') else '/jobs/code?job=' }}{{ refs[p] | urlencode }}">{{ p }}</a>{% else %}<code>{{ p }}</code>{% endif %}</li>{% endfor %}</ul>
+  <p class="muted small">The previous content of changed job, flow and script files is kept as a version (History in the Code view).</p>{% endif %}
+  {% if s.added %}<h3>Added</h3>
+  <ul class="imported">{% for p in s.added %}<li>{% if refs[p] %}<a href="{{ '/flows/edit?flow=' if p.endswith('.flow.yaml') else '/jobs/edit?job=' }}{{ refs[p] | urlencode }}">{{ p }}</a>{% else %}<code>{{ p }}</code>{% endif %}</li>{% endfor %}</ul>{% endif %}
+  {% if s.kept %}<p class="muted small">{{ s.kept | length }} other file{{ '' if s.kept | length == 1 else 's' }} in the folder (data files, your own jobs) {{ 'was' if s.kept | length == 1 else 'were' }} left alone.</p>{% endif %}
+  <div class="row"><a class="btn secondary small" href="/jobs?project={{ project.id | urlencode }}">{{ icon('refresh') }} Refresh the list</a>
+    <button type="button" class="ghost small" onclick="this.closest('.reimport-result').remove()">Close</button></div>
+</div>

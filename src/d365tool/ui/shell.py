@@ -318,7 +318,7 @@ class Shell:
     def recent_jobs(self, limit: int = 6) -> list[dict[str, Any]]:
         ws = self.designer.ws
         out: list[dict[str, Any]] = []
-        for e in ws.jobs():
+        for e in ws.all_jobs():
             if e.error or ws.is_draft(e.ref):
                 continue
             try:
@@ -366,7 +366,7 @@ class Shell:
             test=test,
             signed_in=signed_in,
             jobs=self.recent_jobs(),
-            job_count=len(self.designer.ws.jobs()),
+            job_count=len(self.designer.ws.all_jobs()),
             runs=runs,
             tasks=tasks,
             greeting=greeting(),
@@ -422,7 +422,7 @@ class Shell:
     async def nav_jobs(self, request: Request) -> Response:
         jobs = [
             {"ref": e.ref, "name": e.name, "description": e.description or "", "profile": e.profile}
-            for e in self.designer.ws.jobs()
+            for e in self.designer.ws.all_jobs()
             if not e.error and not self.designer.ws.is_draft(e.ref)
         ]
         return JSONResponse({"jobs": jobs})

@@ -28,6 +28,7 @@ from d365tool.cli import (
     meta,
     profile,
     profiles,
+    projectcmd,
     query,
     runall,
     runs,
@@ -58,6 +59,9 @@ app.add_typer(
 )
 app.add_typer(importcmd.app, name="import", help="Import SSIS projects as YAML jobs.")
 app.add_typer(ssiscmd.app, name="ssis", help="Export YAML jobs as SSIS packages and projects.")
+app.add_typer(
+    projectcmd.app, name="project", help="Project folders: list, add, remove, show, reimport."
+)
 app.add_typer(
     solutions.app,
     name="solution",

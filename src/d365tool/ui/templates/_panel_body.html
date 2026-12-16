@@ -63,12 +63,13 @@
     </div>
     <div id="script-out" aria-live="polite"></div>
     {% if p.script_lang == 'python' %}
-    <p class="muted">Inputs: the first is processed; the others are in <code>ctx.tables["name"]</code>. <code>ctx.vars</code> holds the job vars, <code>ctx.log(...)</code> writes to the run log, <code>ctx.write_file(path, text)</code> writes a file next to the job.</p>
+    <p class="muted">Inputs: the first is processed; the others are in <code>ctx.tables["name"]</code>. <code>ctx.vars</code> holds the job vars, <code>ctx.log(...)</code> writes to the run log, <code>ctx.write_file(path, text)</code> writes a file next to the job; <code>ctx.path(p)</code> maps a hard-coded Windows path through Files &amp; folders.</p>
     {% else %}
-    <p class="muted">SSIS Script Component code: <code>Row.Column</code> and <code>Row.Column_IsNull</code>, <code>Variables.Name</code> (job vars), <code>Output0Buffer.AddRow()</code>, <code>ComponentMetaData.FireError</code>. Hard-coded Windows paths go through <em>path map</em>.</p>
+    <p class="muted">SSIS Script Component code: <code>Row.Column</code> and <code>Row.Column_IsNull</code>, <code>Variables.Name</code> (job vars), <code>Output0Buffer.AddRow()</code>, <code>ComponentMetaData.FireError</code>. Hard-coded Windows paths go through the path map under Files &amp; folders.</p>
     {% endif %}
   </fieldset>
   {% endif %}
+  {% include "_paths.html" %}
   <div class="sticky-actions">
     <button type="submit">{{ icon('check') }} Save</button>
     <span class="spacer"></span>

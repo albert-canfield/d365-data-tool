@@ -22,6 +22,72 @@ Anything that cannot be converted automatically is kept in the job or flow as a 
 
 Validate an imported job before running it: `d365 validate jobs/imported/job.yaml`.
 
+## Where the project is saved {#destination}
+
+In the app, the import preview has a **Save to** field. Leave it empty for a new `imported/<name>` folder inside the jobs folder, or use **Choose folder** to pick any folder: the desktop app opens the system folder dialog, and in a browser a folder browser lists the folders in your home folder (with **New folder** to make one). On the command line, `--out` is the folder.
+
+The folder becomes a **project**: it is added to the project list on the Jobs page (see [Project folders](/help/ssis#projects)) and gets a `d365-project.yaml` settings file that records the project's name, its files folder and the SSIS project it came from.
+
+## The files folder {#files-folder}
+
+Packages are full of paths on the machine they were built on, such as `C:\Contoso\Exports\orders.csv` or `\\fileserver\share\in.csv`. The import points them all into the project's **files folder** (`files` by default), relative to each job:
+
+- flat file and Excel sources and destinations, File System tasks and foreach loops get paths such as `files/orders.csv` (`../files/orders.csv` for a job in a package's own folder);
+- script components and Script Tasks get a `path_map` that sends each hard-coded folder to the files folder (see [Path mapping](/help/ssis#path-map)).
+
+The folder is created by the import; copy the files the jobs read into it. Choose another folder inside the project with **Files folder** on the import preview, `--files-folder` on the command line, or `files_folder:` in `d365-project.yaml`. `files_folder: .` keeps the files next to the job files, as imports did before. The files folder is always inside the project: nothing is written outside it unless you map a folder elsewhere yourself.
+
+```sh
+d365 ssis import path/to/Project.dtproj --out ~/Projects/Contoso --files-folder files
+```
+
+## Path mapping {#path-map}
+
+A script step's code keeps its hard-coded Windows paths; at run time each one is looked up in the step's `path_map` (Windows folder to local folder, relative to the job file) and read or written there. A path whose folder is not mapped fails with a message naming it.
+
+Open a script step (C#, VB.NET or Python) and look at **Files & folders** in the inspector:
+
+- every Windows path found in the code (drive letters and `\\server\share` paths), with the local file it is read from or written to after mapping, and an **unmapped** badge for the ones that are not covered (**Map** adds a row that sends its folder to the files folder);
+- the path map rows, each with a folder picker. The picker stays inside the project; tick **Allow folders outside the project** to map a folder elsewhere on purpose.
+
+**Save** writes the path map to the job, and the previous content is kept as a version. Flat file sources and destinations show their folder in the same section, with **Change folder** to move the path to another folder (the file name stays).
+
+```yaml
+script:
+  language: csharp
+  path_map:
+    'C:\Contoso\Exports\': files
+    '\\fileserver\share\': files/shared
+```
+
+In Python script code, `ctx.path(p)` applies the same mapping to a path, and `ctx.open_file(p)` opens the mapped file.
+
+## Project folders {#projects}
+
+The Jobs page works in one folder at a time: the jobs folder, or a **project folder** picked in the switcher at the top. **Projects** lists every project with its folder, job and flow counts and when it was last opened. From there you can:
+
+- **Add an existing folder** (a folder of jobs and flows anywhere on disk: in a browser, folders in your home folder; in the desktop app, any folder picked in the system dialog);
+- **Remove** a project from the list (its folder and files are never deleted);
+- **Reveal** the folder in Finder or Explorer (desktop app);
+- change its **Settings**: the name, the files folder and the default environment for new jobs, kept in `d365-project.yaml`.
+
+New jobs and flows are created in the project shown. The designer, the Code view, runs and schedules work the same for jobs in any project folder. Only folders on the list can be opened.
+
+```sh
+d365 project list
+d365 project add ~/Projects/Contoso --name "Contoso"
+d365 project show contoso-1a2b3c
+d365 project remove contoso-1a2b3c
+```
+
+## Re-import from SSIS {#reimport}
+
+When the SSIS project changes, import it again into the same folder: **Re-import from SSIS** on the Jobs page (shown for a project that was imported), or `d365 project reimport <project>`. The source recorded in `d365-project.yaml` is read again and the jobs, flows, scripts and report are rewritten in place. Afterwards a summary lists what was added, what changed and what stayed the same.
+
+- Job, flow and script files that change keep their previous content as a version (see [Versions](/help/versions#versions)), so your edits can be compared and copied back.
+- Files the import does not write, such as data files in the files folder or jobs you added, are left alone.
+- If the SSIS project has moved, import it again from its new place into the same folder.
+
 ## Script components and tasks {#scripts}
 
 SSIS Script Components and Script Tasks come across as `script:` steps (or script tasks in a flow) with the code recovered from the package. Three things can happen to the code:

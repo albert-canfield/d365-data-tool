@@ -23,13 +23,15 @@ def test_cli_writes_jobs_report_and_workbook(package_path, tmp_path):
     assert "3 data flow(s)" in res.output
     names = sorted(p.name for p in out.glob("*.yaml"))
     assert names == [
+        "d365-project.yaml",
         "export-billing.yaml",
         "load-prices.yaml",
         "mini.flow.yaml",
         "residential.yaml",
     ]
+    assert (out / "files").is_dir()
     for p in out.glob("*.yaml"):
-        if not p.name.endswith(".flow.yaml"):
+        if not p.name.endswith((".flow.yaml", "d365-project.yaml")):
             load_job(p)
     assert (out / "report.md").exists()
     assert load_workbook(out / "inventory.xlsx").sheetnames[-1] == "Gaps"

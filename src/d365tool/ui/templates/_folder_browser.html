@@ -1,0 +1,26 @@
+{% from "_ui.html" import icon %}
+{% set base = '/projects/browse?' ~ (keep | urlencode) %}
+<div class="folder-browser" data-folder-browser>
+  {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+  <nav class="folder-crumbs" aria-label="Folder">
+    {% for label, path in crumbs %}{% if not loop.first %}<span class="sep" aria-hidden="true">/</span>{% endif %}<button type="button" class="linkish" hx-get="{{ base }}&path={{ path | urlencode }}" hx-target="#folder-body"{% if loop.last %} aria-current="location"{% endif %}>{{ label }}</button>{% endfor %}
+  </nav>
+  <ul class="folder-list" role="list">
+    {% for d in dirs %}<li><button type="button" class="folder-item" hx-get="{{ base }}&path={{ d | string | urlencode }}" hx-target="#folder-body">{{ icon('folder') }} <span>{{ d.name }}</span></button></li>
+    {% else %}<li class="muted small">No folders here.</li>{% endfor %}
+  </ul>
+  <form class="row folder-new" hx-post="/projects/mkdir?{{ keep | urlencode }}&path={{ folder | string | urlencode }}" hx-target="#folder-body">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input name="name" required placeholder="New folder name" aria-label="New folder name" pattern="[A-Za-z0-9][A-Za-z0-9 ._-]*" autocomplete="off">
+    <button type="submit" class="secondary small">{{ icon('plus') }} New folder</button>
+  </form>
+  <div class="folder-foot">
+    <div class="folder-chosen"><small class="muted">Selected</small><code title="{{ folder }}">{{ rel if rel is not none else folder }}</code></div>
+    {% if scope == 'project' %}<small class="help">Only folders inside the project are shown.{% if can_outside %} <button type="button" class="linkish" hx-get="/projects/browse?{{ (keep | dictsort | rejectattr('0', 'equalto', 'scope') | list | urlencode) }}&scope=home" hx-target="#folder-body">Browse outside the project</button>{% endif %}</small>
+    {% else %}<small class="help">Folders in your home folder.</small>{% endif %}
+    <div class="row">
+      <button type="button" data-fs-use data-path="{{ folder }}"{% if rel is not none %} data-rel="{{ rel }}"{% endif %}>{{ icon('check') }} Use this folder</button>
+      <button type="button" class="secondary" data-dlg-close>Cancel</button>
+    </div>
+  </div>
+</div>

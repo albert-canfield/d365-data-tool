@@ -23,6 +23,14 @@ def ssis(
     report_only: Annotated[
         bool, typer.Option("--report-only", help="Write only report.md and inventory.xlsx.")
     ] = False,
+    files_folder: Annotated[
+        str | None,
+        typer.Option(
+            "--files-folder",
+            help="Folder in OUT for the files jobs read and write; hard-coded package paths "
+            "are mapped there ('.' keeps them next to the jobs). Default: files.",
+        ),
+    ] = None,
 ) -> None:
     """Convert SSIS / KingswaySoft packages into YAML jobs plus a migration report.
 
@@ -31,9 +39,13 @@ def ssis(
     from d365tool.importers.ssis import SsisParseError, import_ssis
 
     try:
-        result = import_ssis(path, out, report_only=report_only)
-    except SsisParseError as e:
+        result = import_ssis(path, out, report_only=report_only, files_folder=files_folder)
+    except (SsisParseError, ValueError) as e:
         raise fail(str(e)) from None
+    if not report_only:
+        from d365tool import projects
+
+        projects.Registry().add(out)
 
     t = Table(title=f"SSIS import: {result.project.name}")
     for col in ("Data flow", "Enabled", "Converted", "Partial", "Todo", "Job"):
@@ -60,3 +72,8 @@ def ssis(
         console.print(f"[yellow]{len(problems)} job(s) have table references to fix.[/yellow]")
     console.print(f"Report: {result.report}", soft_wrap=True)
     console.print(f"Inventory: {result.workbook}", soft_wrap=True)
+    if not report_only and result.files_folder != ".":
+        console.print(
+            f"Files folder: {out / result.files_folder} (hard-coded package paths point here)",
+            soft_wrap=True,
+        )

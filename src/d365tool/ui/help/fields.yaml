@@ -145,6 +145,8 @@ step.script.path_map:
   examples:
     - {'C:\Data\Exports\': ./files/}
     - {'D:\Reports\': .}
+    - {'\\fileserver\share\': files/shared}
+  docs: /help/ssis#path-map
 step.script.connections:
   text: Values for the SSIS connection managers the code uses.
   format: 'A YAML mapping of connection name: file path or connection string.'
@@ -1567,6 +1569,31 @@ schedule.email_to:
   text: Who gets the summary; optional.
   format: Addresses, comma-separated.
   examples: ['ops@contoso.com, data@contoso.com']
+
+# Projects (d365-project.yaml) and the SSIS import
+
+project.name: Shown in the project list on the Jobs page.
+project.files_folder:
+  text: Folder inside the project for the files jobs read and write.
+  format: 'A folder relative to the project; . is the project folder itself.'
+  examples: [files, data/in, .]
+  docs: /help/ssis#files-folder
+project.profile: Environment connection new jobs in this project use.
+project.source:
+  text: The SSIS project this folder was imported from; used by Re-import.
+  format: A full path to an .slnx, .sln, .dtproj or .dtsx file, or a folder.
+  examples: ['C:\Contoso\SSIS\Sales.dtproj']
+  docs: /help/ssis#reimport
+ssis_import.dest:
+  text: Folder the project is saved in; empty for a new folder under imported/.
+  format: A full folder path; Choose folder picks one.
+  examples: ['C:\Users\ana\Documents\Contoso Sales', '/home/ana/Projects/contoso-sales']
+  docs: /help/ssis#destination
+ssis_import.files_folder:
+  text: Folder inside the project that hard-coded package paths are mapped to.
+  format: 'A folder relative to the project; . keeps files next to the jobs.'
+  examples: [files, data]
+  docs: /help/ssis#files-folder
 
 # Mapping editor
 

@@ -293,36 +293,86 @@ class Designer:
                         out[(p, str(r["target"]))] = r
         return out
 
+    def project_param(self, request: Request) -> str | None:
+        """The `?project=` a page works in (None: the jobs folder); unknown ids are refused."""
+        pid = request.query_params.get("project") or None
+        try:
+            self.ws.project(pid)
+        except PathError as e:
+            raise HTTPException(404, str(e)) from e
+        return pid
+
+    def project_list(self) -> list[dict[str, Any]]:
+        from d365tool import projects
+
+        items = [projects.describe(e) for e in self.ws.projects()]
+        items.sort(key=lambda d: (-(d["last_opened"] or d["added"] or 0), d["name"].lower()))
+        return items
+
     async def workspace(self, request: Request, error: str | None = None) -> Response:
-        entries = self.ws.jobs() + self.ws.flows()
+        from d365tool import projects
+
+        try:
+            project = self.project_param(request)
+        except HTTPException as e:
+            project, error = None, error or str(e.detail)
+        entries = self.ws.jobs(project) + self.ws.flows(project)
         entries.sort(key=lambda e: (e.name.lower(), e.kind))
         pname0, _, _ = self.profile_for(request, None)
         names = {e.profile for e in entries if e.profile} | ({pname0} if pname0 else set())
         runs = self.last_runs(names)
         rows = [(e, runs.get((e.profile or pname0 or "", e.name))) for e in entries]
         pname, _, _ = self.profile_for(request, None)
+        root = self.ws.project_root(project)
+        settings = None
+        if project:
+            self.ws.registry.touch(project)
+            try:
+                settings = projects.load_settings(root)
+            except projects.ProjectError as e:
+                error = error or str(e)
+        plist = self.project_list()
         return self.render(
             request,
             "jobs.html",
             rows=rows,
-            root=str(self.ws.root),
-            exists=self.ws.root.is_dir(),
+            root=str(root),
+            jobs_root=str(self.ws.root),
+            exists=root.is_dir(),
             error=error or request.query_params.get("error"),
             profile=pname,
+            project=project,
+            project_info=next((p for p in plist if p["id"] == project), None),
+            project_settings=settings,
+            projects=plist,
+            saved=request.query_params.get("saved"),
             import_open=request.query_params.get("import") == "ssis",
             status=400 if error else 200,
         )
 
+    def project_profile(self, project: str | None) -> str | None:
+        from d365tool import projects
+
+        if not project:
+            return None
+        try:
+            return projects.load_settings(self.ws.project_root(project)).profile
+        except projects.ProjectError:
+            return None
+
     async def new_job(self, request: Request) -> Response:
         form = await self.form(request)
         name = str(form.get("name") or "").strip()
+        project = self.project_param(request)
         pname, _, _ = self.profile_for(request, None)
+        if not request.query_params.get("profile"):
+            pname = self.project_profile(project) or pname
         data: dict[str, Any] = {"job": name}
         if pname:
             data["profile"] = pname
         data |= {"sources": {}, "steps": [], "destinations": []}
         try:
-            ref = self.ws.create(name, data)
+            ref = self.ws.create(name, data, project=project)
         except (PathError, ValidationError, ValueError) as e:
             return await self.workspace(request, error="; ".join(validation_messages(e)))
         return self.redirect(request, self.url("/jobs/edit", job=ref))
@@ -571,7 +621,7 @@ class Designer:
             "message": message,
             "ref": op.ref,
             "tables": self.tables(op),
-            "files": self.ws.data_files(self.ws.base_dir(op.ref)),
+            "files": self.ws.data_files(self.ws.base_dir(op.ref), ref=op.ref),
             "profiles": list(load_profiles()),
             "meta": None,
             "meta_error": None,
@@ -580,6 +630,10 @@ class Designer:
             "check_help": checkforms.RULE_HELP,
         }
         ctx.update(self.connection_ctx(kind, t))
+        if kind in ("source", "dest") and t in FILE_KINDS and not data.get("connection"):
+            from d365tool.ui import scriptpanel
+
+            ctx["file_info"] = scriptpanel.file_info(self, op, str(data.get("path") or ""), kind)
         if kind == "job":
             ctx["title"] = "Job settings"
         elif kind == "post":
@@ -641,7 +695,7 @@ class Designer:
                             op.job,
                             t,
                             self.ws.base_dir(op.ref),
-                            allowed_root=self.ws.root,
+                            allowed_root=self.ws.root_for(op.ref),
                             fetch_dataverse=self.fetcher(op.job, pname, prof),
                             limit=1,
                         )
@@ -663,7 +717,10 @@ class Designer:
         ctx["outputs"] = [name]
         if isinstance(sc, dict):
             ctx["step_kind"] = "script"
-            ctx["script_fields"] = describe(ScriptStep, sc, prefix="f.script.")
+            from d365tool.ui import scriptpanel
+
+            ctx["script_fields"] = describe(ScriptStep, sc, prefix="f.script.", skip={"path_map"})
+            ctx["paths"] = scriptpanel.paths_ctx(self, op, sc)
             ctx["script_lang"] = str(sc.get("language") or "python")
             orig = sc.get("original")
             ctx["script_original"] = orig if isinstance(orig, dict) else None
@@ -751,7 +808,7 @@ class Designer:
                 typ = str(form.get("ttype") or raw_plain["transform"].get("type") or "")
                 vals["transform"] = stepforms.parse_transform(typ, form)
             elif kind == "step" and isinstance(raw_plain.get("script"), dict):
-                vals["script"], _ = parse(ScriptStep, form, raw_plain["script"], prefix="f.script.")
+                vals["script"] = self.parse_script(form, op, raw_plain["script"])
             aliases = {i.alias or a for a, i in model.model_fields.items()}
             if kind == "source":
                 vals = {"type": t, **vals}
@@ -776,6 +833,21 @@ class Designer:
                 request, op2, node, typ=t, raw=plain, errors=validation_messages(e), oob=False
             )
         return await self.panel(request, self.open(ref), new_node, message="Saved.")
+
+    def parse_script(self, form: FormData, op: Opened, old: dict[str, Any]) -> dict[str, Any]:
+        """A script step's settings from the panel; the path map comes from the Files &
+        folders rows (kept as it was when the form has none)."""
+        from d365tool.ui import scriptpanel
+
+        vals, _ = parse(ScriptStep, form, old, prefix="f.script.", skip={"path_map"})
+        pm, outside = scriptpanel.posted_path_map(form)
+        if pm is None:
+            pm = old.get("path_map") or {}
+        elif not outside:
+            scriptpanel.check_inside(self, op.ref, op.path.parent, pm)
+        if pm:
+            vals["path_map"] = pm
+        return vals
 
     def anchor(self, op: Opened, node: str) -> tuple[str | None, int | None]:
         """The table a new node should read when added after `node`, and where a step goes."""
@@ -939,7 +1011,7 @@ class Designer:
         pname, prof, _ = self.profile_for(request, op.data)
         base = self.ws.base_dir(ref)
         kw: dict[str, Any] = {
-            "allowed_root": self.ws.root,
+            "allowed_root": self.ws.root_for(ref),
             "fetch_dataverse": self.fetcher(op.job, pname, prof),
         }
         try:
@@ -1262,15 +1334,16 @@ class Designer:
         f = form.get("file")
         if not isinstance(f, UploadFile) or not f.filename:
             return self.render(request, "_error.html", message="Choose a file to upload.")
+        job = request.query_params.get("job")
+        ref = self.ref(request) if job else None
         try:
-            rel = self.ws.save_upload(f.filename, await f.read())
+            rel = self.ws.save_upload(f.filename, await f.read(), ref=ref)
         except PathError as e:
             return self.render(request, "_error.html", message=str(e))
-        job = request.query_params.get("job")
         shown = rel
-        if job:
-            base = self.ws.base_dir(self.ref(request))
-            shown = Path(os.path.relpath(self.ws.root / rel, base)).as_posix()
+        if ref:
+            target = self.ws.resolve(rel, DATA_SUFFIXES)
+            shown = Path(os.path.relpath(target, self.ws.base_dir(ref))).as_posix()
         return Response(
             f'<div class="msg ok">Uploaded. Path: <code>{escape(shown)}</code></div>',
             media_type="text/html",
@@ -1315,7 +1388,7 @@ class Designer:
                     op.job,
                     str(d["from"]),
                     self.ws.base_dir(op.ref),
-                    allowed_root=self.ws.root,
+                    allowed_root=self.ws.root_for(op.ref),
                     fetch_dataverse=self.fetcher(op.job, pname, prof),
                     limit=MAPPING_SAMPLE,
                     when=d.get("when"),
@@ -1463,7 +1536,11 @@ class Designer:
                 job = op.job
                 assert job is not None
                 pv = await preview_source(
-                    job, "input", self.ws.base_dir(op.ref), allowed_root=self.ws.root, limit=200
+                    job,
+                    "input",
+                    self.ws.base_dir(op.ref),
+                    allowed_root=self.ws.root_for(op.ref),
+                    limit=200,
                 )
                 dests = op.data.get("destinations") or []
                 old = dests[0] if dests else {}
@@ -1503,7 +1580,11 @@ class Designer:
         if op.job is not None:
             try:
                 pv = await preview_source(
-                    op.job, "input", self.ws.base_dir(op.ref), allowed_root=self.ws.root, limit=10
+                    op.job,
+                    "input",
+                    self.ws.base_dir(op.ref),
+                    allowed_root=self.ws.root_for(op.ref),
+                    limit=10,
                 )
             except Exception as e:
                 error = error or describe_error(e)

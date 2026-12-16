@@ -81,13 +81,17 @@ def test_for_loop_and_process(flow):
 def test_foreach_files_with_data_flow_and_file_task(imported, flow):
     each = task(flow.tasks, "each_file")
     assert each.type == "foreach"
-    assert each.over.files == "./Inbox/*.csv"
+    assert each.over.files == "../files/Inbox/*.csv"
     assert each.as_ == "vFile"
     load, archive = each.tasks
     assert load.type == "job" and load.job == "load-contacts.yaml"
     assert (imported.out_dir / "main" / "load-contacts.yaml").exists()
     assert archive.type == "file" and archive.action == "move"
-    assert (archive.path, archive.to, archive.if_exists) == ("{vFile}", "./Archive/", "overwrite")
+    assert (archive.path, archive.to, archive.if_exists) == (
+        "{vFile}",
+        "../files/Archive/",
+        "overwrite",
+    )
     assert archive.after is None
     assert [t.name for t in each.on_finish] == ["count_file"]
     assert each.on_finish[0].type == "set" and each.on_finish[0].expression == "@vCount + 1"
@@ -125,7 +129,7 @@ def test_failure_path_script_stub_and_or_constraints(flow):
 def test_disabled_task_and_handlers(flow):
     old = task(flow.tasks, "delete_old_export")
     assert old.enabled is False and old.after == []
-    assert (old.type, old.action, old.path) == ("file", "delete", "./old.csv")
+    assert (old.type, old.action, old.path) == ("file", "delete", "../files/old.csv")
     assert [t.name for t in flow.on_error] == ["mail_error"]
     assert flow.on_error[0].body == "{error_message}"
     assert any("OnWarning" in t.reason for t in flow.todo)

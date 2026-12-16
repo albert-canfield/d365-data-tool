@@ -28,7 +28,7 @@ The **Compiled** panel shows what each step actually runs, read-only and followi
 
 ## Versions {#versions}
 
-Every save of a job, flow or environment file keeps the previous content as a version, whatever made the change: the designer, the mapping editor, the Code view, an MCP client, an SSIS import that overwrites a job, a bundle import, `d365 init --force`, or a restore. Each version records when it was saved, its size and hash, where the change came from, and an optional tag and note. A file changed outside the app is noticed at the next save, and that content is kept too.
+Every save of a job, flow or environment file keeps the previous content as a version, whatever made the change: the designer, the mapping editor, the Code view, an MCP client, an SSIS import or [re-import](/help/ssis#reimport) that overwrites a job, a bundle import, `d365 init --force`, or a restore. Script files (`.py`, `.cs`, `.vb`) an import replaces are kept the same way. Versions live in a `.d365-history` folder next to the files, so they work the same in every [project folder](/help/ssis#projects). Each version records when it was saved, its size and hash, where the change came from, and an optional tag and note. A file changed outside the app is noticed at the next save, and that content is kept too.
 
 Open **History** in the toolbar of the Design view, or the **History** panel of the Code view, to:
 
