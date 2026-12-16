@@ -86,7 +86,7 @@ ODataEntityFn = Callable[[str | None, str, str], Awaitable[Any]]
 
 # Transforms that keep every input column unchanged (constants carry through).
 _PASS_THROUGH = {"conditional_split", "sort", "row_count", "distinct", "sample", "lookup"}
-_PASS_THROUGH |= {"validate", "dedupe", "row_number", "fuzzy_lookup", "fuzzy_group"}
+_PASS_THROUGH |= {"validate", "dedupe", "row_number", "fuzzy_lookup", "fuzzy_group", "profile"}
 
 
 class Finding(BaseModel):

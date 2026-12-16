@@ -68,6 +68,7 @@ def test_palette_groups_the_new_transforms(client, job_file):
         "mask",
         "fuzzy_lookup",
         "fuzzy_group",
+        "profile",
     ]
     r = client.get("/jobs/edit?job=quality.yaml")
     assert "Data quality" in r.text and "kind=transform&amp;type=compare" in r.text.replace(

@@ -24,6 +24,7 @@ from d365tool.cli import (
     load,
     mcp,
     meta,
+    profile,
     profiles,
     query,
     runall,
@@ -68,6 +69,10 @@ app.command("run-all", help="Run several jobs in dependency order.")(runall.run_
 app.command("schema", help="Print the JSON Schema of a job, flow, checks or connections file.")(
     schema.schema
 )
+app.command(
+    "data-profile",
+    help="Profile a data file or staged table: column statistics, keys, dependencies.",
+)(profile.data_profile)
 app.command("init", help="Create a starter jobs folder (jobs, environments, examples).")(init.init)
 app.command("mcp", help="Start the MCP server.")(mcp.mcp)
 app.command("ui", help="Start the local web UI and open the browser.")(ui.ui)

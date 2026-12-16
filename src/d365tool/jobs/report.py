@@ -126,6 +126,7 @@ def render_markdown(rep: JobReport) -> str:
                 f"| {_cell(c.table or c.node)} | {_cell(c.check)} | {c.severity} | {mark} | "
                 f"{_cell(detail)} |"
             )
+    out += profile_markdown(rep.profiles)
     recon = [d for d in rep.destinations if d.reconciliation]
     if recon:
         out += [
@@ -180,6 +181,72 @@ def render_markdown(rep: JobReport) -> str:
     return "\n".join(out)
 
 
+def _profile_cells(c: dict[str, Any]) -> list[str]:
+    top = ", ".join(f"{t.get('value')} ({t.get('count')})" for t in (c.get("top_values") or [])[:3])
+    length = (
+        f"{c.get('min_length')}-{c.get('max_length')}" if c.get("min_length") is not None else ""
+    )
+    vals = (
+        c.get("column"),
+        c.get("inferred_type"),
+        c.get("null_pct"),
+        c.get("distinct"),
+        c.get("min"),
+        c.get("max"),
+        length,
+        top,
+    )
+    return [str(x if x is not None else "") for x in vals]
+
+
+PROFILE_HEAD = ("Column", "Type", "Empty %", "Distinct", "Min", "Max", "Length", "Top values")
+
+
+def profile_markdown(profiles: dict[str, Any]) -> list[str]:
+    """Markdown sections for the profiles of a run's profile steps."""
+    out: list[str] = []
+    for step, p in profiles.items():
+        out += [
+            "",
+            f"## Profile: {_cell(step)} ({p.get('rows', 0)} rows of {_cell(p.get('table', ''))})",
+            "",
+            "| " + " | ".join(PROFILE_HEAD) + " |",
+            "|" + "---|" * len(PROFILE_HEAD),
+        ]
+        for c in p.get("columns", []):
+            out.append("| " + " | ".join(_cell(x) for x in _profile_cells(c)) + " |")
+        keys = p.get("keys") or []
+        if keys:
+            text = "; ".join(f"{', '.join(k['columns'])} ({k['strength']})" for k in keys)
+            out += ["", f"Candidate keys: {_cell(text)}."]
+        deps = p.get("dependencies") or []
+        if deps:
+            text = "; ".join(
+                f"{d['determinant']} -> {d['dependent']} ({d['strength']})" for d in deps
+            )
+            out += ["", f"Dependencies: {_cell(text)}."]
+    return out
+
+
+def print_profile(step: str, p: dict[str, Any], console: Console) -> None:
+    t = Table(title=f"Profile {step}: {p.get('rows', 0)} rows of {p.get('table', '')}")
+    for c in PROFILE_HEAD:
+        t.add_column(c, justify="right" if c in ("Empty %", "Distinct") else "left")
+    for c in p.get("columns", []):
+        t.add_row(*(escape(x) for x in _profile_cells(c)))
+    console.print(t)
+    for k in p.get("keys") or []:
+        console.print(
+            escape(f"Candidate key: {', '.join(k['columns'])} (strength {k['strength']})"),
+            soft_wrap=True,
+        )
+    for d in p.get("dependencies") or []:
+        console.print(
+            escape(f"{d['determinant']} -> {d['dependent']} (strength {d['strength']})"),
+            soft_wrap=True,
+        )
+
+
 def print_report(rep: JobReport, console: Console) -> None:
     colour = {
         "ok": "green",
@@ -227,6 +294,8 @@ def print_report(rep: JobReport, console: Console) -> None:
             ph,
         )
     console.print(t)
+    for step, p in rep.profiles.items():
+        print_profile(step, p, console)
     for d in rep.destinations:
         for e in d.errors:
             console.print(f"[red]Error[/red] {escape(d.label)}: {escape(e)}", soft_wrap=True)

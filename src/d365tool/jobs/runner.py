@@ -83,7 +83,7 @@ from d365tool.connectors.bc import read as bcread
 from d365tool.connectors.bc import write as bcwrite
 from d365tool.connectors.fo import read as foread
 from d365tool.connectors.storage import StorageContext, StorageError
-from d365tool.jobs import dvsource
+from d365tool.jobs import dvsource, quality
 from d365tool.jobs.checks import CheckResult, check_tables, run_check
 from d365tool.jobs.compile import NeedColumns
 from d365tool.jobs.control import StoreRunControl, mark_interrupted
@@ -327,6 +327,8 @@ class JobReport(BaseModel):
     # File actions (`post:`) done, or planned in a dry run.
     post: list[str] = Field(default_factory=list)
     checks: list[CheckResult] = Field(default_factory=list)
+    # Profile steps: step -> profile (d365tool.jobs.profiling).
+    profiles: dict[str, Any] = Field(default_factory=dict)
     # Run this one continued (`resume_from`), and the nodes skipped as already done.
     resumed: bool = False
     skipped_nodes: list[str] = Field(default_factory=list)
@@ -962,6 +964,8 @@ class JobRunner:
             why = "not saved (the job did not succeed)"
         else:
             why = ""
+        if not why:
+            quality.save_snapshots(self.db, self.store, self.job, rep.run_id, self.log)
         for name, (key, value) in self._tokens.items():
             if not why:
                 self.store.kv_set(key, value)
@@ -1917,6 +1921,7 @@ class JobRunner:
         self._redone.add(low)
         await self.gate(node)
         self._ev("node_started", node)
+        quality.before_step(self.db, self.store, self.job, step)
         try:
             counts = execute_step(
                 self.db, step, self.vars, base_dir=self.base_dir, log=self.log, stop=self._stopping
@@ -1931,6 +1936,15 @@ class JobRunner:
             self.log(f"error in step {step.name}: {e}")
             raise _Stop from None
         self.db.commit()
+        quality.after_step(
+            self.db,
+            step,
+            self.report.profiles,
+            base_dir=self.base_dir,
+            run_dir=self.run_dir,
+            dry_run=self.opts.dry_run,
+            log=self.log,
+        )
         self.report.vars.update(self.vars)
         for table, n in counts.items():
             self.report.steps[table] = n

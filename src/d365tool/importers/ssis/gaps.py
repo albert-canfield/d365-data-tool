@@ -240,18 +240,33 @@ CATALOGUE: dict[str, Gap] = {
     ),
     "fuzzy_lookup": Gap(
         "Fuzzy Lookup",
-        "fuzzy_lookup transform",
+        "fuzzy_lookup transform (_Similarity, _Confidence, _Similarity_<column>)",
         "partial",
         "4",
-        "Load the reference table as a source; _Confidence and per-column similarity aren't "
-        "produced.",
+        "Load the reference table as a source (a placeholder step is made for it).",
     ),
     "fuzzy_grouping": Gap(
         "Fuzzy Grouping",
-        "fuzzy_group transform",
+        "fuzzy_group transform (_key_in, _key_out, _score, <column>_clean, _Similarity_<column>)",
+        "exists",
+        "4",
+        "Nothing.",
+    ),
+    "scd": Gap(
+        "Slowly Changing Dimension",
+        "scd transform (fixed, changing and historical attributes; inferred members)",
         "partial",
         "4",
-        "Per-column similarity columns aren't produced.",
+        "Load the dimension table as a source (a placeholder step is made for it); the "
+        "OLE DB Commands the wizard adds after it become placeholders.",
+    ),
+    "data_profiling": Gap(
+        "Data Profiling Task",
+        "profile transform (or `d365 data-profile`)",
+        "partial",
+        "4",
+        "Run a job with a profile step over the profiled table; the XML output file "
+        "becomes a JSON profile.",
     ),
     "row_sampling": Gap("Row Sampling", "sample transform", "partial", "4", "Selected rows only."),
     "percentage_sampling": Gap(

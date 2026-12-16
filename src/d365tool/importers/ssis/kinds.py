@@ -39,6 +39,7 @@ _BY_SUFFIX = {
     "Lineage": "audit",
     "BestMatch": "fuzzy_lookup",
     "Grouping": "fuzzy_grouping",
+    "SCD": "scd",
     "RowSampling": "row_sampling",
     "PctSampling": "percentage_sampling",
     "OLEDBSource": "oledb_source",
@@ -75,6 +76,7 @@ LABELS = {
     "audit": "Audit",
     "fuzzy_lookup": "Fuzzy Lookup",
     "fuzzy_grouping": "Fuzzy Grouping",
+    "scd": "Slowly Changing Dimension",
     "row_sampling": "Row Sampling",
     "percentage_sampling": "Percentage Sampling",
     "oledb_source": "OLE DB Source",
@@ -169,3 +171,16 @@ AUDIT_LABELS = {
 
 # Fuzzy Lookup JoinType / Fuzzy Grouping ExactFuzzy: 1 exact, 2 fuzzy (the default).
 EXACT = "1"
+
+# Slowly Changing Dimension input column ColumnType.
+SCD_COLUMN_TYPES = {"0": "other", "1": "key", "2": "changing", "3": "historical", "4": "fixed"}
+SCD_COLUMN_CODES = {v: k for k, v in SCD_COLUMN_TYPES.items()}
+# Slowly Changing Dimension outputs -> scd step outputs.
+SCD_OUTPUTS = {
+    "new output": "new",
+    "changing attribute updates output": "type1",
+    "historical attribute inserts output": "type2",
+    "inferred member updates output": "inferred",
+    "fixed attribute output": "fixed",
+    "unchanged output": "unchanged",
+}

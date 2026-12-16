@@ -1121,6 +1121,8 @@ class FlowBuilder:
                 self._conversion(s)
             elif t.type == "audit_columns":
                 self._audit(s)
+            elif t.type in QUALITY_BUILDERS:
+                QUALITY_BUILDERS[t.type](self, s)
             elif t.type in VIA_SQL:
                 names = {**row_count_vars(self.job), **self.job.vars}
                 compiled = compile_transform(s.name, t, self._cols, set(names))
@@ -1995,6 +1997,8 @@ def _simple_fetch(fetchxml: str) -> str | None:
         return None
     return ent.get("name")
 
+
+from d365tool.exporters.ssis.quality import BUILDERS as QUALITY_BUILDERS  # noqa: E402
 
 __all__ = ["SQL_MARKER", "SQL_SEPARATOR", "TODO_PREFIX", "FlowBuilder", "Item", "windows_path"]
 

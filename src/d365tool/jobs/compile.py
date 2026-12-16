@@ -491,3 +491,7 @@ _COMPILERS: dict[type, Callable[[_Ctx, BaseModel], Compiled]] = {
 from d365tool.jobs.compile_data import COMPILERS as _DATA_COMPILERS  # noqa: E402
 
 _COMPILERS.update(_DATA_COMPILERS)
+
+from d365tool.jobs.compile_quality import COMPILERS as _QUALITY_COMPILERS  # noqa: E402
+
+_COMPILERS.update(_QUALITY_COMPILERS)

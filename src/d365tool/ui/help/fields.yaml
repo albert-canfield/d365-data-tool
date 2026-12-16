@@ -1078,6 +1078,101 @@ step.transform.fuzzy_group.weights:
     - {lastname: 2, firstname: 1}
 step.transform.fuzzy_group.clean_suffix: Adds each compared column's canonical value as a column ending in this.
 step.transform.fuzzy_group.row_column: Adds each row's number; group ids refer to these numbers.
+step.transform.fuzzy_lookup.confidence_column:
+  text: Adds how sure each match is, from 0 to 1, as SSIS _Confidence.
+  details: >-
+    The match's similarity times its share of the scores of every reference row at or above
+    the threshold: one clear match keeps its similarity, two equally close rows get half each.
+  format: A column name; empty adds nothing.
+  examples: [_Confidence]
+step.transform.fuzzy_lookup.similarity_prefix:
+  text: Adds each compared column's own similarity as a column starting with this.
+  format: A prefix; the column is the prefix and the input column name.
+  examples: [_Similarity_]
+step.transform.fuzzy_group.similarity_prefix:
+  text: Adds each compared column's similarity to the canonical row as a column starting with this.
+  format: A prefix; the column is the prefix and the column name.
+  examples: [_Similarity_]
+step.transform.scd.dimension: The dimension's current contents, e.g. the table read from the target.
+step.transform.scd.keys:
+  text: Business key columns that identify a member in both tables.
+  format: One column per line.
+  examples:
+    - [customer_number]
+    - [company, customer_number]
+step.transform.scd.columns:
+  text: Each attribute column and how a change to it is handled.
+  details: >-
+    fixed must not change (see fixed_change); changing is overwritten in place (type 1);
+    historical expires the current version and inserts a new one (type 2).
+  format: 'A YAML mapping of column: fixed, changing or historical.'
+  examples:
+    - {name: changing, city: historical, birth_date: fixed}
+step.transform.scd.history:
+  text: How the dimension marks its current version of a member.
+  format: A current flag column (with its current and expired values), start and end date columns, or both.
+step.transform.scd.current_value:
+  text: Value of the current flag in the current version.
+  format: A number or text.
+  examples: [1, 'Y']
+step.transform.scd.expired_value:
+  text: Value of the current flag in an expired version.
+  format: A number or text.
+  examples: [0, 'N']
+step.transform.scd.effective_date:
+  text: Date written as a new version's start and an expired version's end.
+  format: An expression over the input row; empty uses the run's start time.
+  check: expression
+  examples: ['@load_date', '[changed_on]']
+step.transform.scd.fixed_change: What happens when a fixed attribute changes.
+step.transform.scd.update_all_history:
+  text: Changing attributes also update expired versions of the member.
+  details: A row with both type 1 and type 2 changes then also goes to the type1 output.
+step.transform.scd.surrogate_key: Dimension column copied to updates, so they can address the row.
+step.transform.scd.inferred_member: Overwrite placeholder dimension rows fully instead of making versions.
+step.transform.scd.inferred_column: Dimension column that is true for an inferred member.
+step.transform.profile.columns:
+  text: Columns to profile; empty profiles every column.
+  format: One column per line.
+  examples:
+    - [email, phone, postcode]
+step.transform.profile.patterns:
+  text: How many of each column's most common patterns are kept.
+  details: A pattern is the value with letters as A or a and digits as 9, e.g. AA9 9AA.
+  format: A whole number; 0 keeps none.
+  examples: [5]
+step.transform.profile.key_threshold:
+  text: Lowest key strength reported, from 0 to 1.
+  details: Key strength is distinct values divided by rows; 1 is a key.
+  format: A number from 0 to 1.
+  examples: [1.0, 0.98]
+step.transform.profile.dependency_threshold:
+  text: Lowest dependency strength reported, from 0 to 1.
+  details: >-
+    For A -> B, keep each A value's most common B; the strength is the share of rows that
+    agree (1 means A decides B).
+  format: A number from 0 to 1.
+  examples: [0.95, 1.0]
+step.transform.profile.file:
+  text: Also write the profile to this file; dry runs don't.
+  format: A path relative to the job file ending .json (the whole profile) or .csv (a row per column).
+  examples: [./out/profile.json, ./out/profile_columns.csv]
+step.transform.net_changes.keys:
+  text: Columns that identify a row; unique in the input.
+  format: One column per line.
+  examples:
+    - [sku]
+    - [company, invoice_number]
+step.transform.net_changes.columns:
+  text: Columns whose change counts; empty uses every non-key column.
+  format: One column per line.
+  examples:
+    - [name, price]
+step.transform.net_changes.snapshot:
+  text: Name the snapshot is kept under in the local store.
+  format: Letters, digits and underscores; empty uses the step name.
+  examples: [products]
+step.transform.net_changes.detect_deletes: Rows missing from the input are deleted; off for partial extracts.
 
 # Checks (the checks: editor)
 

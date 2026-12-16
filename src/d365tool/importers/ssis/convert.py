@@ -345,6 +345,7 @@ class FlowConverter:
             "audit": self.audit,
             "fuzzy_lookup": self.fuzzy_lookup,
             "fuzzy_grouping": self.fuzzy_grouping,
+            "scd": self.scd,
             "row_sampling": self.sampling,
             "percentage_sampling": self.sampling,
             "oledb_source": self.external_source,
@@ -1610,9 +1611,48 @@ class FlowConverter:
         if th != default:
             t["threshold"] = th
 
+    def recovered_native(
+        self, c: Component, marker: dict[str, Any], outputs: dict[str, str]
+    ) -> None:
+        """A native component written by `d365 ssis export` with the step's YAML in its
+        description: the step comes back unchanged, each output feeding its table."""
+        inp = self.main_input(c)
+        up = self.input_rel(inp)
+        body = marker["yaml"]
+        name = self.unique(marker["name"])
+        step = Step.model_validate(
+            {**body, "name": name, "description": marker["description"], "todo": marker["todo"]}
+        )
+        self.names.update(o.lower() for o in step.outputs())
+        self.steps.append(step)
+        self.feature("transform")
+        for out in self.main_outputs(c):
+            suffix = outputs.get(out.name.lower())
+            table = f"{name}__{suffix}" if suffix else name
+            if out.sync_input and up is not None:
+                rel = up.copy(table=table, when=None, label="")
+            else:
+                rel = Rel(table)
+            for col in out.columns:
+                rel.add(col.lineage_id, col.name, kind_of(col.data_type), c.name)
+            self.rels[out.ref_id] = rel
+        self.result(c, "converted", f"{step.kind} transform kept in the component")
+
+    def _marker(self, c: Component, typ: str) -> dict[str, Any] | None:
+        m = sql_marker(c)
+        if m is None or "yaml" not in m:
+            return None
+        t = (m["yaml"].get("transform") or {}).get("type")
+        return m if t == typ else None
+
     def fuzzy_lookup(self, c: Component) -> None:
         """SSIS Fuzzy Lookup against a reference table of a relational connection: the
-        reference becomes a placeholder step to fill, matched with a fuzzy_lookup step."""
+        reference becomes a placeholder step to fill, matched with a fuzzy_lookup step.
+        _Similarity, _Confidence and _Similarity_<column> become the score, confidence and
+        per-column similarity columns."""
+        marker = self._marker(c, "fuzzy_lookup")
+        if marker is not None:
+            return self.recovered_native(c, marker, {})
         p = c.properties
         inp = self.main_input(c)
         up = self.input_rel(inp)
@@ -1634,17 +1674,33 @@ class FlowConverter:
         rel = Rel(name)
         notes = []
         score = None
+        confidence = None
+        sim_prefix = None
         by_name = {n.lower(): (lin, n) for lin, n in up.cols.items()}
+        in_names = {
+            col.name.lower(): up.cols[col.lineage_id]
+            for col in inp.columns
+            if col.lineage_id in up.cols
+        }
+        matched = {a.lower() for a in match}
         for out in self.main_outputs(c):
             for col in out.columns:
                 src_ref = col.properties.get("CopyFromReferenceColumn")
                 src_lin = self.lineage_of(col.properties.get("SourceInputColumnLineageID", ""))
+                low = col.name.lower()
+                tail = in_names.get(low[len(SIMILARITY) :], low[len(SIMILARITY) :])
                 if src_ref:
                     copy[col.name] = src_ref
                     rel.add(col.lineage_id, col.name, kind_of(col.data_type), c.name)
-                elif col.name.lower() == "_similarity":
+                elif low == "_similarity":
                     score = col.name
                     rel.add(col.lineage_id, col.name, NUM, c.name)
+                elif low == "_confidence":
+                    confidence = col.name
+                    rel.add(col.lineage_id, col.name, NUM, c.name)
+                elif low.startswith(SIMILARITY) and tail.lower() in matched:
+                    sim_prefix = col.name[: len(SIMILARITY)]
+                    rel.add(col.lineage_id, sim_prefix + tail, NUM, c.name)
                 elif src_lin in up.cols:
                     rel.cols[col.lineage_id] = up.cols[src_lin]
                     rel.kinds[col.lineage_id] = up.kinds.get(src_lin, ANY)
@@ -1694,6 +1750,10 @@ class FlowConverter:
             t["top"] = top
         if score:
             t["score_column"] = score
+        if confidence:
+            t["confidence_column"] = confidence
+        if sim_prefix:
+            t["similarity_prefix"] = sim_prefix
         self.add_transform(name, t, c)
         for out in self.main_outputs(c):
             self.rels[out.ref_id] = rel
@@ -1702,7 +1762,11 @@ class FlowConverter:
 
     def fuzzy_grouping(self, c: Component) -> None:
         """SSIS Fuzzy Grouping: _key_in, _key_out, _score and <column>_clean map to the
-        fuzzy_group transform's row number, group id, score and canonical values."""
+        fuzzy_group transform's row number, group id, score and canonical values;
+        _Similarity_<column> to the per-column similarity."""
+        marker = self._marker(c, "fuzzy_group")
+        if marker is not None:
+            return self.recovered_native(c, marker, {})
         p = c.properties
         inp = self.main_input(c)
         up = self.input_rel(inp)
@@ -1746,6 +1810,9 @@ class FlowConverter:
                 elif low.endswith("_clean") and low[: -len("_clean")] in fl:
                     t["clean_suffix"] = col.name[len(col.name) - len("_clean") :]
                     rel.add(col.lineage_id, col.name, STR_KIND, c.name)
+                elif low.startswith(SIMILARITY) and low[len(SIMILARITY) :] in fl:
+                    t["similarity_prefix"] = col.name[: len(SIMILARITY)]
+                    rel.add(col.lineage_id, col.name, NUM, c.name)
                 elif col.lineage_id not in rel.cols:
                     notes.append(f"{col.name} is not produced")
         self.add_transform(name, t, c)
@@ -1755,6 +1822,106 @@ class FlowConverter:
             self.todo(c, "fuzzy_grouping", "; ".join(notes))
         self.result(
             c, "partial" if notes else "converted", "; ".join(["fuzzy_group transform", *notes])
+        )
+
+    def scd(self, c: Component) -> None:
+        """SSIS Slowly Changing Dimension: the dimension (read through its OLE DB connection)
+        becomes a placeholder step to fill; key, fixed, changing and historical input columns
+        become the scd step's keys and change types, the current-row condition its current
+        flag or end date column, and each SSIS output the matching scd output."""
+        marker = self._marker(c, "scd")
+        if marker is not None:
+            return self.recovered_native(c, marker, kinds.SCD_OUTPUTS)
+        p = c.properties
+        inp = self.main_input(c)
+        up = self.input_rel(inp)
+        assert up is not None and inp is not None
+        if up.when:
+            up = self.materialize(up)
+        keys: list[str] = []
+        cols: dict[str, str] = {}
+        for col in inp.columns:
+            name = up.cols.get(col.lineage_id)
+            if not name:
+                continue
+            role = kinds.SCD_COLUMN_TYPES.get(col.properties.get("ColumnType", "0"), "other")
+            if role == "key":
+                keys.append(name)
+            elif role in ("fixed", "changing", "historical"):
+                cols[name] = role
+        if not keys:
+            raise Untranslatable("slowly changing dimension has no business key column")
+        if not cols:
+            raise Untranslatable("slowly changing dimension has no attribute column")
+        notes: list[str] = []
+        t: dict[str, Any] = {"type": "scd", "input": up.table, "keys": keys, "columns": cols}
+        where = (p.get("CurrentRowWhere") or "").strip()
+        m = re.match(r"^\[?([^\]\s]+)\]?\s+IS\s+NULL$", where, re.IGNORECASE)
+        m2 = re.match(r"^\[?([^\]\s]+)\]?\s*=\s*(N?'([^']*)'|-?\d+)$", where, re.IGNORECASE)
+        if m:
+            t["end_column"] = m.group(1)
+        elif m2:
+            t["current_column"] = m2.group(1)
+            raw = m2.group(3) if m2.group(3) is not None else m2.group(2)
+            t["current_value"] = int(raw) if re.fullmatch(r"-?\d+", raw) else raw
+            if not re.fullmatch(r"-?\d+", raw):
+                t["expired_value"] = "Expired" if raw.lower() == "current" else ""
+                notes.append(f"check expired_value for the flag {m2.group(1)}")
+        elif "historical" in cols.values():
+            raise Untranslatable(
+                f"slowly changing dimension current-row condition not understood: {where!r}"
+            )
+        if p.get("FailOnFixedAttributeChange", "true").lower() == "false":
+            t["fixed_change"] = "error"
+        if p.get("UpdateChangingAttributeHistory", "false").lower() == "true":
+            t["update_all_history"] = True
+        if p.get("EnableInferredMember", "false").lower() == "true":
+            t["inferred_member"] = True
+            if p.get("InferredMemberIndicator"):
+                t["inferred_column"] = p["InferredMemberIndicator"]
+        name = self.unique(slug(c.name))
+        sql = p.get("SqlCommand") or ""
+        conn = self._connection_names(c)
+        dim_cols = list(
+            dict.fromkeys(
+                [
+                    *keys,
+                    *cols,
+                    *(
+                        t[k]
+                        for k in ("current_column", "end_column", "inferred_column")
+                        if t.get(k)
+                    ),
+                ]
+            )
+        )
+        tm = re.search(r"\bFROM\s+([\[\]\w.]+)", sql, re.IGNORECASE)
+        dim_table = tm.group(1) if tm else "dimension"
+        dim_name = self.unique(slug(dim_table.replace("[", "").replace("]", "")) or "dimension")
+        reason = (
+            f"Slowly Changing Dimension table {dim_table} on {conn or 'a relational connection'}"
+            ": load its rows here (a source or a SQL step)"
+        )
+        select = ",\n       ".join(f"NULL AS {q(n)}" for n in dim_cols)
+        self.steps.append(
+            Step(
+                name=dim_name,
+                sql=f"SELECT {select}\nWHERE 0",
+                description=f"{c.name}: dimension table" + (f" ({sql.strip()})" if sql else ""),
+                todo=[f"placeholder: {reason}"],
+            )
+        )
+        self.todo(c, "scd", reason)
+        t["dimension"] = dim_name
+        self.add_transform(name, t, c)
+        for out in self.main_outputs(c):
+            suffix = kinds.SCD_OUTPUTS.get(out.name.lower())
+            if suffix is None:
+                notes.append(f"output {out.name} is not converted")
+                continue
+            self.rels[out.ref_id] = up.copy(table=f"{name}__{suffix}", when=None, label="")
+        self.result(
+            c, "partial", "; ".join([f"scd transform against placeholder {dim_name}", *notes])
         )
 
     def _target(self, c: Component) -> tuple[str, str | None]:
@@ -2393,6 +2560,7 @@ CONVERT_TO = {
 }
 SQL_MARKER = "SQL step"
 YAML_FORMAT = "Format: yaml"
+SIMILARITY = "_similarity_"
 # `d365 ssis export` marks components made from SQL steps; they import as SQL again.
 FROM_SQL = "(from a SQL step)"
 SQL_SEPARATOR = "\n---\n"

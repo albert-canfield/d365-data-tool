@@ -150,11 +150,13 @@ def test_audit_fuzzy_lookup_sampling_and_character_map(jobs):
         0.75,
         2,
     )
-    assert (fz.reference, fz.columns, fz.score_column) == (
+    assert (fz.reference, fz.columns, fz.score_column, fz.confidence_column) == (
         "dbo_accounts",
         {"accountid": "accountid"},
         "_Similarity",
+        "_Confidence",
     )
+    assert not any("_Confidence" in t.reason for t in job.todo)
     ref = st["dbo_accounts"]
     assert ref.todo and "Reference DB" in ref.todo[0]
     assert "WHERE 0" in ref.sql
@@ -199,7 +201,10 @@ def test_fuzzy_grouping_and_percentage_sampling(jobs):
         "_score",
         "_clean",
     )
-    assert any("_Similarity_fullname" in t.reason for t in job.todo)
+    assert fg.similarity_prefix == "_Similarity_"
+    assert not any("_Similarity" in t.reason for t in job.todo)
+    grouping = [c for c in fl.components if c.kind == "fuzzy_grouping"]
+    assert grouping and all(c.status == "converted" for c in grouping)
     pct = st["ten_percent"].transform
     assert (pct.type, pct.percent, pct.random) == ("sample", 50.0, True)
     con, written = simulate(

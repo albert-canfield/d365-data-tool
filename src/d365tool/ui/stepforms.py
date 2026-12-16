@@ -17,6 +17,7 @@ from d365tool.jobs.transforms import (
     AUDIT_ITEMS,
     MASK_STRATEGIES,
     RULES,
+    SCD_CHANGE_TYPES,
     TRANSFORM_LABELS,
     WINDOW_FUNCTIONS,
 )
@@ -51,6 +52,9 @@ PREFIXES = {
     "audit_columns": "audited",
     "fuzzy_lookup": "fuzzy_matched",
     "fuzzy_group": "fuzzy_grouped",
+    "scd": "dimension",
+    "profile": "profiled",
+    "net_changes": "changes",
 }
 
 SCRIPT_TEMPLATE = {
@@ -124,9 +128,9 @@ PALETTE = [
         ["select_columns", "pivot", "unpivot", "fingerprint", "audit_columns"]
         + ["json_extract", "json_build", "xml_extract"],
     ),
-    ("Combine", ["lookup", "merge_join", "union_all", "compare"]),
+    ("Combine", ["lookup", "merge_join", "union_all", "compare", "scd", "net_changes"]),
     ("Order and group", ["sort", "distinct", "aggregate", "dedupe", "row_number", "join_rows"]),
-    ("Data quality", ["validate", "mask", "fuzzy_lookup", "fuzzy_group"]),
+    ("Data quality", ["validate", "mask", "fuzzy_lookup", "fuzzy_group", "profile"]),
 ]
 
 
@@ -202,6 +206,10 @@ def default_transform(
         t |= {"reference": prev, "match": {c1: c1}}
     elif typ == "fuzzy_group":
         t["columns"] = [c1]
+    elif typ == "scd":
+        t |= {"dimension": prev, "keys": [c0], "columns": {c1: "changing"}}
+    elif typ == "net_changes":
+        t["keys"] = [c0]
     return t
 
 
@@ -663,6 +671,8 @@ def _p_fuzzy_lookup(form: Any, t: dict[str, Any], errors: list[str]) -> None:
     _set(t, "columns", copy, {})
     _set(t, "prefix", _all(form, "t.prefix")[0] if _all(form, "t.prefix") else "ref_", "ref_")
     _set(t, "score_column", _one(form, "t.score_column") or "_score", "_score")
+    _set(t, "confidence_column", _one(form, "t.confidence_column") or None, None)
+    _set(t, "similarity_prefix", _one(form, "t.similarity_prefix") or None, None)
 
 
 def _p_fuzzy_group(form: Any, t: dict[str, Any], errors: list[str]) -> None:
@@ -674,6 +684,73 @@ def _p_fuzzy_group(form: Any, t: dict[str, Any], errors: list[str]) -> None:
     _p_fuzzy_common(form, t, 0.85)
     _set(t, "row_column", _one(form, "t.row_column") or None, None)
     _set(t, "clean_suffix", _one(form, "t.clean_suffix") or None, None)
+    _set(t, "similarity_prefix", _one(form, "t.similarity_prefix") or None, None)
+
+
+def _value(v: str) -> str | int:
+    """A flag value typed in a form: whole numbers as numbers, other text as is."""
+    try:
+        return int(v)
+    except ValueError:
+        return v
+
+
+def _p_scd(form: Any, t: dict[str, Any], errors: list[str]) -> None:
+    t["dimension"] = _one(form, "t.dimension")
+    t["keys"] = _names(form, "t.keys")
+    cols: dict[str, str] = {}
+    for col, kind in _rows(form, "t.sc.col", "t.sc.kind"):
+        if not col:
+            errors.append("attribute columns: pick a column in every row")
+        elif col in cols:
+            errors.append(f"attribute columns: '{col}' is listed twice")
+        else:
+            cols[col] = kind or "changing"
+    t["columns"] = cols
+    for k in ("current_column", "start_column", "end_column", "surrogate_key"):
+        _set(t, k, _one(form, f"t.{k}") or None, None)
+    _set(t, "current_value", _value(_one(form, "t.current_value") or "1"), 1)
+    _set(t, "expired_value", _value(_one(form, "t.expired_value") or "0"), 0)
+    _set(t, "effective_date", _one(form, "t.effective_date") or None, None)
+    _set(t, "fixed_change", _one(form, "t.fixed_change", "fail") or "fail", "fail")
+    _set(t, "update_all_history", _flag(form, "t.update_all_history"), False)
+    _set(t, "inferred_member", _flag(form, "t.inferred_member"), False)
+    _set(t, "inferred_column", _one(form, "t.inferred_column") or None, None)
+    _set(t, "action_column", _one(form, "t.action_column") or "_scd_action", "_scd_action")
+    _set(t, "changes_column", _one(form, "t.changes_column") or None, "_changes")
+    _set(t, "ignore_case", _flag(form, "t.ignore_case"), False)
+    _set(t, "ignore_whitespace", _flag(form, "t.ignore_whitespace"), False)
+    _set(t, "empty_as_null", _flag(form, "t.empty_as_null"), True)
+
+
+def _p_profile(form: Any, t: dict[str, Any], errors: list[str]) -> None:
+    _set(t, "columns", _names(form, "t.columns"), [])
+    for k, what, default in (("top", "most common values", 10), ("patterns", "patterns", 5)):
+        v = _int(_one(form, f"t.{k}"), what)
+        _set(t, k, default if v is None else v, default)
+    _set(t, "keys", _flag(form, "t.keys"), True)
+    th = _float(_one(form, "t.key_threshold"), "key strength")
+    _set(t, "key_threshold", 1.0 if th is None else th, 1.0)
+    _set(t, "dependencies", _flag(form, "t.dependencies"), True)
+    th = _float(_one(form, "t.dependency_threshold"), "dependency strength")
+    _set(t, "dependency_threshold", 0.95 if th is None else th, 0.95)
+    _set(t, "max_pair_columns", _int(_one(form, "t.max_pair_columns"), "columns") or 12, 12)
+    _set(t, "file", _one(form, "t.file") or None, None)
+
+
+def _p_net_changes(form: Any, t: dict[str, Any], errors: list[str]) -> None:
+    t["keys"] = _names(form, "t.keys")
+    _set(t, "columns", _names(form, "t.columns"), [])
+    _set(t, "snapshot", _one(form, "t.snapshot") or None, None)
+    _set(t, "detect_deletes", _flag(form, "t.detect_deletes"), True)
+    _set(t, "change_column", _one(form, "t.change_column") or "_change", "_change")
+    for k, default in (
+        ("trim", True),
+        ("ignore_case", False),
+        ("normalize_numbers", True),
+        ("empty_as_null", True),
+    ):
+        _set(t, k, _flag(form, f"t.{k}"), default)
 
 
 DATA_PARSERS = {
@@ -691,6 +768,9 @@ DATA_PARSERS = {
     "audit_columns": _p_audit,
     "fuzzy_lookup": _p_fuzzy_lookup,
     "fuzzy_group": _p_fuzzy_group,
+    "scd": _p_scd,
+    "profile": _p_profile,
+    "net_changes": _p_net_changes,
 }
 
 
@@ -713,6 +793,7 @@ def view(t: dict[str, Any]) -> dict[str, Any]:
         "rules": RULES,
         "window": WINDOW_FUNCTIONS,
         "audit": AUDIT_ITEMS,
+        "scd": SCD_CHANGE_TYPES,
     }
     typ = t.get("type")
     cols = t.get("columns")
@@ -762,6 +843,7 @@ def view(t: dict[str, Any]) -> dict[str, Any]:
         v["match_rows"] = [(c, "", weights.get(c, "")) for c in cols]
     else:
         v["match_rows"] = []
+    v["scd_rows"] = list(cols.items()) if typ == "scd" and isinstance(cols, dict) else []
     block = t.get("block")
     v["block_rows"] = list(block.items()) if isinstance(block, dict) else []
     v["mapping_text"] = (
