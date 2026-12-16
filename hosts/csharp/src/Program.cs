@@ -1,9 +1,14 @@
 // Protocol, one JSON value per line (UTF-8), the same shape as the Python script worker:
 //   stdin:  a header object, then one JSON array per input row (values in input column order).
+//           A {"sync": n} line may come between rows (protocol 2).
 //   stdout: {"r": [...]} per output row ({"o": name, "r": [...]} for other outputs), {"log": text},
 //           {"skip": {row, message}}, {"diagnostics": [...], "ok": bool} (compile),
-//           {"vars": {...}} (changed variables), {"error": {row, message, traceback, diagnostics}},
+//           {"vars": {...}} (changed variables), {"synced": n} once the output of every row
+//           before a sync was written, {"error": {row, message, traceback, diagnostics}},
 //           and finally {"done": rows_read}.
+// Protocol 2 (`--version` says "protocol 2"): sync / synced, and the header's `row_offset`
+// (input rows done by an earlier attempt; row numbers carry on) and `resumed` (an earlier
+// attempt wrote output already, so CreateNewOutputRows is not called again).
 // Console output from scripts goes to stderr, which the caller logs.
 using System;
 using System.Collections.Generic;
@@ -24,6 +29,7 @@ namespace D365ScriptHost
         public List<SourceFile> Files = new List<SourceFile>();
         public Port Input;
         public List<Port> Outputs = new List<Port>();
+        public long RowOffset;
         public Dictionary<string, string> Connections = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public Port SyncOutput => Outputs.FirstOrDefault(o => o.Synchronous);
@@ -50,11 +56,13 @@ namespace D365ScriptHost
 
     internal static class Program
     {
+        public const int Protocol = 2;
+
         public static int Main(string[] args)
         {
             if (args.Contains("--version"))
             {
-                Console.WriteLine("d365-script-host " + typeof(Program).Assembly.GetName().Version + " .NET " + Environment.Version);
+                Console.WriteLine("d365-script-host " + typeof(Program).Assembly.GetName().Version + " protocol " + Protocol + " .NET " + Environment.Version);
                 return 0;
             }
             var stdout = Console.OpenStandardOutput();
@@ -169,6 +177,9 @@ namespace D365ScriptHost
                     Paths.Map_.Add(new KeyValuePair<string, string>(p[0].GetString(), p[1].GetString()));
             Paths.Map_.Sort((a, b) => b.Key.Length.CompareTo(a.Key.Length));
             Host.SkipErrors = S("on_error", "fail") == "skip";
+            if (h.TryGetProperty("row_offset", out var ro) && ro.ValueKind == JsonValueKind.Number)
+                job.RowOffset = Math.Max(0, ro.GetInt64());
+            Host.Resumed = h.TryGetProperty("resumed", out var rs) && rs.ValueKind == JsonValueKind.True;
             return job;
         }
 
@@ -286,8 +297,9 @@ namespace D365ScriptHost
             var obj = Activator.CreateInstance(t);
             Host.Phase = "";
 
-            long read = 0;
+            long read = job.RowOffset;
             BufferState input = null;
+            var outputs = new List<BufferState>();
             if (job.Input != null)
             {
                 var cols = job.InputBufferColumns();
@@ -302,6 +314,11 @@ namespace D365ScriptHost
                         string line = stdin.ReadLine();
                         if (line == null) return null;
                         if (line.Length == 0) continue;
+                        if (line[0] == '{')
+                        {
+                            Sync(line, outputs);
+                            continue;
+                        }
                         read++;
                         using var d = JsonDocument.Parse(line);
                         var vals = new object[cols.Length];
@@ -319,9 +336,8 @@ namespace D365ScriptHost
                         return vals;
                     }
                 };
-                input = new BufferState(cols, next, emit, null, sync != null);
+                input = new BufferState(cols, next, emit, null, sync != null, job.RowOffset);
             }
-            var outputs = new List<BufferState>();
             bool first = true;
             foreach (var o in job.Outputs)
             {
@@ -335,6 +351,22 @@ namespace D365ScriptHost
             Host.Phase = "";
             if (Host.Skipped > 0) Host.Log(Host.Skipped + " row(s) skipped after errors");
             return read;
+        }
+
+        /// <summary>A {"sync": n} line. The rows before it are processed (the input buffer
+        /// wrote each one when it moved on), so write the rows the outputs still hold and say so.</summary>
+        static void Sync(string line, List<BufferState> outputs)
+        {
+            using var d = JsonDocument.Parse(line);
+            if (d.RootElement.ValueKind != JsonValueKind.Object || !d.RootElement.TryGetProperty("sync", out var n)) return;
+            foreach (var o in outputs) o.Finish();
+            string raw = n.GetRawText();
+            Host.Emit(w =>
+            {
+                w.WritePropertyName("synced");
+                w.WriteRawValue(raw);
+            });
+            Host.Flush();
         }
     }
 }

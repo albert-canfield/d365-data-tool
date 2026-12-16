@@ -241,3 +241,53 @@ async def test_job_stop_mid_script_then_resume_continues(store, client, profile,
     assert staged(again) == [(str(i), i) for i in range(1, N + 1)]
     firsts = (tmp_path / "first.txt").read_text(encoding="utf-8").split()
     assert len(firsts) == 2 and int(firsts[1]) > 1200 and (int(firsts[1]) - 1) % BATCH == 0
+
+
+TABLE_JOB = """
+job: script-table-pause
+sources:
+  people: {type: csv, path: people.csv}
+steps:
+- name: out
+  script:
+    inputs: [people]
+    columns: [id, n]
+    mode: table
+    code: |
+      import os, time
+      def process(rows, ctx):
+          ctx.write_file("runs.txt", "run\\n", append=True)
+          if not os.path.exists(ctx.path("resumed.txt")):
+              ctx.write_file("signal.txt", "x")
+              time.sleep(120)
+          return [{"id": r["id"], "n": 1} for r in rows]
+"""
+
+
+async def test_job_pause_in_table_mode_says_it_starts_over(store, client, profile, tmp_path):
+    write_people(tmp_path, 50)
+    ctl = StoreRunControl.start(store, "job", "script-table-pause")
+    th = commander(Path(store.path), ctl.run_id, tmp_path, "pause")
+    started = time.monotonic()
+    task = asyncio.create_task(
+        run_job(
+            load_job(TABLE_JOB),
+            profile_name="dev",
+            profile=profile,
+            store=store,
+            client=client,
+            options=RunOptions(base_dir=tmp_path, log_root=tmp_path / "logs"),
+            control=ctl,
+        )
+    )
+    await wait_state(store, ctl.run_id, RunState.PAUSED)
+    assert time.monotonic() - started < 30, "the busy script was ended, not waited for"
+    th.join(5)
+    warnings = [e for _, e in read_events(store, ctl.run_id) if e.kind == "warning"]
+    assert any("table-mode" in (e.message or "") and "first row" in e.message for e in warnings)
+    (tmp_path / "resumed.txt").write_text("x", encoding="utf-8")
+    StoreRunControl.attach(Store(store.path), ctl.run_id).command("resume")
+    rep = await asyncio.wait_for(task, 60)
+    assert rep.status == "ok", rep.errors
+    assert rep.steps["out"] == 50
+    assert (tmp_path / "runs.txt").read_text(encoding="utf-8").split() == ["run", "run"]

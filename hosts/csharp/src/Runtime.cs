@@ -89,9 +89,10 @@ namespace D365Compat
         readonly bool _sync;                // input buffer feeding a synchronous output
         bool _drop;
 
-        internal BufferState(Column[] columns, Func<object[]> next, int[] emit, string output, bool sync)
+        internal BufferState(Column[] columns, Func<object[]> next, int[] emit, string output, bool sync, long rowOffset = 0)
         {
             Columns = columns;
+            RowNumber = rowOffset;
             _next = next;
             _emit = emit;
             _output = output;

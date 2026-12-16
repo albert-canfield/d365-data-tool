@@ -211,6 +211,26 @@ def no_window_flags() -> int:
     return CREATE_NO_WINDOW if is_windows() else 0
 
 
+def end_process(proc: Any, grace: float = 5.0) -> None:
+    """End a child process: ask it to stop (SIGTERM; on Windows TerminateProcess, which is
+    immediate) and kill it if it is still running after `grace` seconds."""
+    import subprocess
+
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=grace)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        proc.wait()
+
+
 def merge_env(base: dict[str, str], extra: dict[str, str]) -> dict[str, str]:
     """`base` updated with `extra`. On Windows names are case-insensitive, so `Path` in
     `extra` replaces `PATH` rather than adding a second entry."""

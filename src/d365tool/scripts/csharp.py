@@ -235,6 +235,37 @@ def host_command() -> list[str]:
     return [str(dotnet.path), str(dll)]
 
 
+def host_protocol(cmd: list[str]) -> int:
+    """The protocol version of the host `cmd` runs (`--version`; 1 for hosts that don't
+    say). Version 2 answers `{"sync": n}` and continues from a `row_offset`."""
+    dll = Path(cmd[-1])
+    try:
+        key = f"protocol:{dll}:{dll.stat().st_mtime_ns}"
+    except OSError:
+        return 1
+    with _lock:
+        if key in _cache:
+            return int(_cache[key])
+    try:
+        cp = subprocess.run(
+            [*cmd, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            env=host_env(),
+            creationflags=no_window_flags(),
+        )
+        m = re.search(r"\bprotocol (\d+)", cp.stdout)
+        version = int(m.group(1)) if m else 1
+    except (OSError, subprocess.SubprocessError):
+        version = 1
+    with _lock:
+        _cache[key] = version
+    return version
+
+
 def host_env() -> dict[str, str]:
     env = dict(os.environ)
     env.setdefault("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
