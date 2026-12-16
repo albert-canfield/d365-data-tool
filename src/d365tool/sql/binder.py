@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import re
+from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import exp
@@ -161,6 +162,18 @@ def resolve_table(metadata: MetadataProvider, table: exp.Table, warnings: list[s
         f"'{name}' is an entity set name; using entity logical name '{meta.logical_name}'"
     )
     return meta
+
+
+@dataclass(eq=False)
+class _SubJoin:
+    """A JOIN inside a subquery: `node.attr = other.other_attr` along a relationship."""
+
+    node: EntityNode
+    attr: AttributeMeta
+    other: EntityNode
+    other_attr: AttributeMeta
+    left: bool
+    on: list[exp.Expression]  # the ON clause's other conditions
 
 
 class Binder:
@@ -662,12 +675,18 @@ class Binder:
         return False
 
     def _inner_column(self, col: exp.Column) -> tuple[EntityNode, AttributeMeta] | None:
+        """The subquery table column `col` names, or None (unknown, ambiguous, unreadable)."""
         if isinstance(col.this, exp.Star):
             return None
-        node = self.nodes[0]
-        if col.table and col.table.lower() != node.sql_name:
+        if col.table:
+            node = next((n for n in self.nodes if n.sql_name == col.table.lower()), None)
+            found = [(node, node.meta.attribute(col.name))] if node is not None else []
+        else:
+            found = [(n, n.meta.attribute(col.name)) for n in self.nodes]
+            found = [f for f in found if f[1] is not None]
+        if len(found) != 1:
             return None
-        attr = node.meta.attribute(col.name)
+        node, attr = found[0]
         return (node, attr) if attr is not None and attr.is_valid_for_read else None
 
     def _sub_select(self, sub: exp.Expression, text: str) -> exp.Select:
@@ -675,7 +694,7 @@ class Binder:
             sub = sub.this
         if not isinstance(sub, exp.Select):
             raise UnsupportedSqlError(f"The subquery in '{text}' {_LOCAL}")
-        for key in (*_UNSUPPORTED_CLAUSES, "group", "order", "limit", "joins"):
+        for key in (*_UNSUPPORTED_CLAUSES, "group", "order", "limit"):
             if sub.args.get(key):
                 raise UnsupportedSqlError(f"The subquery in '{text}' {_LOCAL}")
         if any(e.find(exp.AggFunc, exp.Window) for e in sub.expressions):
@@ -684,29 +703,122 @@ class Binder:
             raise UnsupportedSqlError(f"The subquery in '{text}' {_LOCAL}")
         return sub
 
-    def _enter(
-        self, sub: exp.Select, link_type: str
-    ) -> tuple[EntityNode, tuple[list[EntityNode], set[str]]]:
+    def _enter(self, sub: exp.Select) -> tuple[list[_SubJoin], tuple[list[EntityNode], set[str]]]:
+        """Open the subquery's scope: its FROM table and JOINs become this binder's tables."""
         from_ = sub.args.get("from_") or sub.args.get("from")
         table = from_.this
         meta = self._entity(table)
         node = EntityNode(meta=meta, sql_name=(table.alias or table.name).lower())
-        node.link_type = link_type
         saved = (self.nodes, self._aliases)
         self._outer.append(self.nodes)
         self.nodes, self._aliases = [node], {node.sql_name}
-        return node, saved
+        try:
+            return [self._sub_join(join) for join in sub.args.get("joins") or []], saved
+        except Exception:
+            self._leave(saved)
+            raise
 
     def _leave(self, saved: tuple[list[EntityNode], set[str]]) -> None:
         self.nodes, self._aliases = saved
         self._outer.pop()
 
+    def _sub_join(self, join: exp.Join) -> _SubJoin:
+        """A JOIN inside a subquery: an equality along a relationship with an earlier table."""
+        side = (join.args.get("side") or "").upper()
+        kind = (join.args.get("kind") or "").upper()
+        table = join.this
+        words = " ".join(p for p in (side, kind) if p)
+        label = f"{words + ' ' if words else ''}JOIN {table.sql('tsql')}"
+        if side == "" and kind in ("", "INNER"):
+            left = False
+        elif side == "LEFT" and kind in ("", "OUTER"):
+            left = True
+        else:
+            raise UnsupportedSqlError(f"{label} in a subquery {_LOCAL}")
+        on = join.args.get("on")
+        if on is None or join.args.get("using"):
+            raise UnsupportedSqlError(f"{label} in a subquery without an ON clause {_LOCAL}")
+        node = EntityNode(meta=self._entity(table), sql_name=(table.alias or table.name).lower())
+        existing = list(self.nodes)
+        self._register(node)
+
+        key: tuple[AttributeMeta, EntityNode, AttributeMeta, exp.Expression] | None = None
+        extra: list[exp.Expression] = []
+        for conjunct in _conjuncts(on):
+            if (
+                key is None
+                and isinstance(conjunct, exp.EQ)
+                and isinstance(conjunct.this, exp.Column)
+                and isinstance(conjunct.expression, exp.Column)
+            ):
+                a, b = self._column(conjunct.this), self._column(conjunct.expression)
+                if a[0] is node and b[0] in existing:
+                    key = (a[1], b[0], b[1], conjunct)
+                    continue
+                if b[0] is node and a[0] in existing:
+                    key = (b[1], a[0], a[1], conjunct)
+                    continue
+            extra.append(conjunct)
+        if key is None:
+            raise UnsupportedSqlError(
+                f"{label} in a subquery without 'column = column of an earlier table' "
+                f"in its ON {_LOCAL}"
+            )
+        attr, other, other_attr, cond = key
+        if _find_relationship(other.meta, other_attr, node.meta, attr)[0] is None:
+            raise UnsupportedSqlError(
+                f"{label} in a subquery, on columns with no relationship "
+                f"({cond.sql('tsql')}), {_LOCAL}"
+            )
+        return _SubJoin(node, attr, other, other_attr, left, extra)
+
+    def _hang(self, root: EntityNode, joins: list[_SubJoin]) -> list[EntityNode]:
+        """Hang the subquery's joined tables under `root` (the table correlated with the outer
+        query), each as a nested `any` link; a LEFT JOIN anti-join becomes `not any`.
+        EXISTS over an inner join is EXISTS over the first table with EXISTS on the next."""
+        for j in joins:
+            if not j.left:
+                continue
+            name = j.node.sql_name
+            if j.node is root:
+                raise UnsupportedSqlError(
+                    f"A subquery correlated through its LEFT JOIN table '{name}' {_LOCAL}"
+                )
+            if any(k.other is j.node for k in joins):
+                raise UnsupportedSqlError(
+                    f"A subquery joining further tables to its LEFT JOIN table '{name}' {_LOCAL}"
+                )
+        order: list[EntityNode] = []
+        queue, seen = [root], {id(root)}
+        while queue:
+            cur = queue.pop(0)
+            for j in joins:
+                if j.other is cur and id(j.node) not in seen:
+                    child, attr, parent_attr = j.node, j.attr, j.other_attr
+                elif j.node is cur and id(j.other) not in seen:
+                    child, attr, parent_attr = j.other, j.other_attr, j.attr
+                else:
+                    continue
+                seen.add(id(child))
+                child.parent = cur
+                child.from_attr = attr.logical_name
+                child.to_attr = parent_attr.logical_name
+                child.relationship, child.many_to_one = _find_relationship(
+                    cur.meta, parent_attr, child.meta, attr
+                )
+                child.link_type = "not any" if j.left else "any"
+                order.append(child)
+                queue.append(child)
+        return order
+
     def _link(
         self,
         node: EntityNode,
+        link_type: str,
         parent: tuple[EntityNode, AttributeMeta],
         child_attr: AttributeMeta,
         conjuncts: list[exp.Expression],
+        joins: list[_SubJoin],
     ) -> LinkFilter:
         pnode, pattr = parent
         if _type_family(pattr) != _type_family(child_attr) or _type_family(pattr) is None:
@@ -714,28 +826,67 @@ class Binder:
                 f"Correlating {child_attr.attribute_type} with {pattr.attribute_type} {_LOCAL}"
             )
         node.parent = pnode
+        node.link_type = link_type
         node.to_attr = pattr.logical_name
         node.from_attr = child_attr.logical_name
         node.relationship, node.many_to_one = _find_relationship(
             pnode.meta, pattr, node.meta, child_attr
         )
-        for conjunct in conjuncts:
+        hung = self._hang(node, joins)
+        optional = {id(j.node): j for j in joins if j.left}
+        anti: set[int] = set()
+        pending = [(c, None) for c in conjuncts] + [(c, j) for j in joins for c in j.on]
+        for conjunct, join in pending:
             pred = self._predicate(conjunct)
+            owners = predicate_nodes(pred)
+            if len(owners) > 1:
+                raise UnsupportedSqlError(
+                    f"The subquery condition '{conjunct.sql('tsql')}' uses more than one of "
+                    f"its tables ({', '.join(n.sql_name for n in owners)}) and {_LOCAL}"
+                )
+            owner = owners[0] if owners else node
+            left = optional.get(id(owner))
+            if left is not None and join is not left:
+                if join is None and _anti_join_key(pred, owner):
+                    anti.add(id(owner))
+                    continue
+                raise UnsupportedSqlError(
+                    f"The condition '{conjunct.sql('tsql')}' on '{owner.sql_name}', the LEFT "
+                    f"JOIN table of a subquery, {_LOCAL}; only '{owner.sql_name}.<key> IS NULL' "
+                    "(an anti-join) runs on the server"
+                )
+            if join is not None and join.left and owner is not join.node:
+                raise UnsupportedSqlError(
+                    f"The LEFT JOIN ON condition '{conjunct.sql('tsql')}' on "
+                    f"'{owner.sql_name}' in a subquery {_LOCAL}"
+                )
             if isinstance(pred, Filter) and pred.type == "and":
-                node.filter_items.extend(pred.items)
+                owner.filter_items.extend(pred.items)
             else:
-                node.filter_items.append(pred)
+                owner.filter_items.append(pred)
+        for j in joins:
+            if j.left and id(j.node) not in anti:
+                name = j.node.sql_name
+                raise UnsupportedSqlError(
+                    f"LEFT JOIN {j.node.meta.logical_name} {name} in a subquery without "
+                    f"'WHERE {name}.<key> IS NULL' (an anti-join) {_LOCAL}"
+                )
+        for child in hung:
+            assert child.parent is not None
+            child.parent.filter_items.append(LinkFilter(child))
         return LinkFilter(node)
 
     def _exists(self, sub: exp.Expression, link_type: str, e: exp.Expression) -> LinkFilter:
-        """EXISTS (SELECT ... FROM t WHERE t.col = outer.col AND ...) -> link-type any."""
+        """EXISTS (SELECT ... FROM t [JOIN ...] WHERE t.col = outer.col AND ...) -> link-type
+        any; tables joined in the subquery become links nested in its filter."""
         text = e.sql("tsql")
         select = self._sub_select(sub, text)
-        node, saved = self._enter(select, link_type)
+        joins, saved = self._enter(select)
         try:
             where = select.args.get("where")
             conjuncts = _conjuncts(where.this) if where is not None else []
-            correlation: tuple[AttributeMeta, tuple[EntityNode, AttributeMeta]] | None = None
+            Outer = tuple[EntityNode, AttributeMeta]
+            correlation: tuple[EntityNode, AttributeMeta, Outer] | None = None
             rest: list[exp.Expression] = []
             for conjunct in conjuncts:
                 if (
@@ -748,7 +899,7 @@ class Binder:
                     for a, b in ((left, right), (right, left)):
                         inner, outer = self._inner_column(a), self._outer_column(b)
                         if inner is not None and outer is not None:
-                            correlation = (inner[1], outer)
+                            correlation = (*inner, outer)
                             break
                     if correlation is not None:
                         continue
@@ -757,18 +908,19 @@ class Binder:
                 raise UnsupportedSqlError(
                     f"EXISTS without 'inner.column = outer.column' in its WHERE ('{text}') {_LOCAL}"
                 )
-            return self._link(node, correlation[1], correlation[0], rest)
+            node, attr, outer = correlation
+            return self._link(node, link_type, outer, attr, rest, joins)
         finally:
             self._leave(saved)
 
     def _in_subquery(self, e: exp.In, negated: bool) -> LinkFilter:
-        """x IN (SELECT t.col FROM t WHERE ...) -> link-type any (NOT IN -> not any)."""
+        """x IN (SELECT t.col FROM t [JOIN ...] WHERE ...) -> link-type any (NOT IN -> not any)."""
         text = e.sql("tsql")
         outer = self._operand_column(e.this, e)
         select = self._sub_select(e.args["query"], text)
         if len(select.expressions) != 1:
             raise UnsupportedSqlError(f"IN (subquery) needs one column ('{text}') {_LOCAL}")
-        node, saved = self._enter(select, "not any" if negated else "any")
+        joins, saved = self._enter(select)
         try:
             picked = _unwrap_alias(select.expressions[0])[0]
             inner = self._inner_column(picked) if isinstance(picked, exp.Column) else None
@@ -776,31 +928,40 @@ class Binder:
                 raise UnsupportedSqlError(f"The column of the IN subquery in '{text}' {_LOCAL}")
             where = select.args.get("where")
             conjuncts = _conjuncts(where.this) if where is not None else []
-            if negated and not (
-                self._never_null_inner(inner[1], conjuncts) and _never_null(*outer)
-            ):
+            link_type = "not any" if negated else "any"
+            link = self._link(inner[0], link_type, outer, inner[1], conjuncts, joins)
+            if negated and not (self._never_null_inner(*inner, conjuncts) and _never_null(*outer)):
                 # NOT IN is unknown when either side is NULL; `not any` would keep the row.
                 raise UnsupportedSqlError(
                     f"'{e.this.sql('tsql')} NOT IN (subquery)' on columns that may be NULL "
                     + _LOCAL
                 )
-            return self._link(node, outer, inner[1], conjuncts)
+            return link
         finally:
             self._leave(saved)
 
-    def _never_null_inner(self, attr: AttributeMeta, conjuncts: list[exp.Expression]) -> bool:
+    def _never_null_inner(
+        self, node: EntityNode, attr: AttributeMeta, conjuncts: list[exp.Expression]
+    ) -> bool:
         if attr.is_primary_id:
             return True
+        # An inner join on the column (a nested `any` link) keeps only rows where it is set.
+        for item in node.filter_items:
+            if (
+                isinstance(item, LinkFilter)
+                and item.node.link_type == "any"
+                and item.node.to_attr == attr.logical_name
+            ):
+                return True
         for c in conjuncts:
             if (
                 isinstance(c, exp.Not)
                 and isinstance(c.this, exp.Is)
                 and isinstance(c.this.expression, exp.Null)
                 and isinstance(c.this.this, exp.Column)
+                and self._inner_column(c.this.this) == (node, attr)
             ):
-                found = self._inner_column(c.this.this)
-                if found is not None and found[1] is attr:
-                    return True
+                return True
         return False
 
     def _label_condition(self, e: exp.Expression, negate: bool) -> Condition | None:
@@ -989,6 +1150,17 @@ class Binder:
 def _never_null(node: EntityNode, attr: AttributeMeta) -> bool:
     """A primary key read through inner joins only."""
     return attr.is_primary_id and all(n.link_type == "inner" for n in node.chain())
+
+
+def _anti_join_key(pred: Predicate, node: EntityNode) -> bool:
+    """`node.<key> IS NULL` for a LEFT JOIN table: true only when no row matched, as the
+    primary key and the join column are set on every matched row."""
+    return (
+        isinstance(pred, Condition)
+        and pred.node is node
+        and pred.operator == "null"
+        and (pred.attribute.is_primary_id or pred.attribute.logical_name == node.from_attr)
+    )
 
 
 def _type_family(attr: AttributeMeta) -> str | None:

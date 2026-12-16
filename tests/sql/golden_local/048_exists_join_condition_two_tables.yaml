@@ -1,0 +1,36 @@
+sql: SELECT s.contoso_name FROM contoso_subscription s WHERE EXISTS (SELECT 1 FROM contoso_subscriptionline
+  l JOIN product p ON l.contoso_product = p.productid WHERE l.contoso_subscription = s.contoso_subscriptionid
+  AND (l.statecode = 1 OR p.statecode = 1))
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - l__contoso_subscription
+  fetchxml: |
+    <fetch>
+      <entity name="contoso_subscriptionline">
+        <attribute name="contoso_subscription" />
+        <filter type="or">
+          <condition attribute="statecode" operator="eq" value="1" />
+          <condition entityname="p" attribute="statecode" operator="eq" value="1" />
+        </filter>
+        <link-entity name="product" from="productid" to="contoso_product" link-type="inner" alias="p" />
+      </entity>
+    </fetch>
+- table: __t2
+  aggregate: false
+  columns:
+  - contoso_subscriptionid
+  - contoso_name
+  fetchxml: |
+    <fetch>
+      <entity name="contoso_subscription">
+        <attribute name="contoso_subscriptionid" />
+        <attribute name="contoso_name" />
+      </entity>
+    </fetch>
+local: SELECT s.contoso_name AS contoso_name FROM __t2 AS s WHERE EXISTS(SELECT 1 AS [1] FROM __t1 AS
+  __s1 WHERE __s1.l__contoso_subscription = s.contoso_subscriptionid)
+columns:
+- contoso_name
+warnings: []
