@@ -255,27 +255,40 @@ def copy(
 def reset_tracking(
     job_file: Annotated[Path, typer.Argument(help="Job YAML file")],
     source: Annotated[
-        str | None, typer.Option(help="Only this source (default: every change-tracking source)")
+        str | None,
+        typer.Option(
+            help="Only this change-tracking source or net_changes step (default: all of them)"
+        ),
     ] = None,
     profile: ProfileOpt = None,
 ) -> None:
-    """Forget stored change-tracking tokens, so the next run reads everything again."""
+    """Forget stored change-tracking tokens and net_changes snapshots, so the next run reads
+    everything again."""
     from d365tool.cli.jobs import _load, _profile
+    from d365tool.jobs.quality import snapshot_scope
     from d365tool.jobs.runner import delta_key
+    from d365tool.jobs.transforms import NetChanges
     from d365tool.store import open_store
 
     job = _load(job_file)
     name, _ = _profile(job, profile)
     names = [n for n, s in job.sources.items() if isinstance(s, DataverseChangesSource)]
+    steps = [s for s in job.steps if isinstance(s.transform, NetChanges)]
     if source:
-        if source not in names:
-            raise fail(f"no change-tracking source '{source}' in {job.job}")
-        names = [source]
-    if not names:
-        raise fail(f"{job.job} has no dataverse_changes sources")
+        names = [n for n in names if n == source]
+        steps = [s for s in steps if s.name == source]
+        if not names and not steps:
+            raise fail(f"no change-tracking source or net_changes step '{source}' in {job.job}")
+    if not names and not steps:
+        raise fail(f"{job.job} has no dataverse_changes sources or net_changes steps")
     with open_store(name) as store:
         for n in names:
             src = job.sources[n]
             src_profile = getattr(src, "profile", None) or name
             store.kv_delete(delta_key(src_profile, job.job, n))
             console.print(f"source {n}: token cleared; the next run reads everything")
+        for step in steps:
+            store.delete_snapshot(snapshot_scope(job, step))
+            console.print(
+                f"step {step.name}: snapshot cleared; the next run treats every row as new"
+            )

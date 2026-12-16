@@ -118,3 +118,25 @@ def test_reset_tracking(tmp_path, monkeypatch):
     assert res.exit_code == 0
     with open_store("dev") as store:
         assert store.kv_get(delta_key("uat", "sync", "d")) is None
+
+
+def test_reset_tracking_clears_net_changes_snapshots(tmp_path):
+    job = tmp_path / "products.yaml"
+    job.write_text(
+        "job: products\nprofile: dev\nsources:\n  p: {type: csv, path: p.csv}\n"
+        "steps:\n  - name: changes\n"
+        "    transform: {type: net_changes, input: p, keys: [sku]}\n",
+        encoding="utf-8",
+    )
+    from d365tool.config import Profile, save_profiles
+
+    save_profiles({"dev": Profile(url="https://org.crm.dynamics.com")})
+    with open_store("dev") as store:
+        store.save_snapshot("products:changes", [[("a", None, "h")]])
+        assert store.snapshot_info("products:changes") is not None
+    res = CliRunner().invoke(app, ["job", "reset-tracking", str(job), "--source", "changes"])
+    assert res.exit_code == 0, res.output
+    with open_store("dev") as store:
+        assert store.snapshot_info("products:changes") is None
+    res = CliRunner().invoke(app, ["job", "reset-tracking", str(job), "--source", "nope"])
+    assert res.exit_code != 0

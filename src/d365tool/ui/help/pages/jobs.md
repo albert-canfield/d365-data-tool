@@ -461,7 +461,7 @@ Passes rows through unchanged and records, per column: rows, empty %, distinct v
 
 #### net_changes {#t-net-changes}
 
-Change detection for sources without change tracking. Hashes each row by its `keys`, compares with the snapshot saved by the last successful run of this job, and outputs `<step>.inserted`, `.updated`, `.deleted` (key columns only) and `.unchanged`. The snapshot is saved only when the run succeeds; dry runs and failed runs leave it as it was. Turn `detect_deletes` off when the input holds only part of the data.
+Change detection for sources without change tracking. Hashes each row by its `keys`, compares with the snapshot saved by the last successful run of this job, and outputs `<step>.inserted`, `.updated`, `.deleted` (key columns only) and `.unchanged`. The snapshot is saved only when the run succeeds; dry runs and failed runs leave it as it was. `d365 job reset-tracking` forgets it. Turn `detect_deletes` off when the input holds only part of the data.
 
 ```yaml
 - name: product_changes
