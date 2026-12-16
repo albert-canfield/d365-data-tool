@@ -8,7 +8,7 @@
 [![Windows](https://img.shields.io/badge/Windows-supported-2b6cb0)](#works-everywhere)
 [![Linux](https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=black)](#works-everywhere)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-green)](LICENSE)
+[![Licence: AGPL-3.0-or-later](https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue)](LICENSE)
 
 <img src="assets/readme/d365-data-tools-tour.gif" alt="A tour of D365 Data Tools: home, SQL editor with completion, FetchXML builder, job debugger, flow designer, run reconciliation, environments, SSIS import and the table explorer" width="900">
 
@@ -433,7 +433,11 @@ limits. `d365 doctor` checks the profile file, the local store and your sign-in.
 
 ## Contributing
 
-Issues and pull requests are welcome.
+Issues and pull requests are welcome. Contributions are accepted under the project's licence
+(AGPL-3.0-or-later), and each commit needs a sign-off certifying the
+[Developer Certificate of Origin](https://developercertificate.org/): commit with
+`git commit -s`, which adds a `Signed-off-by: Your Name <email>` line. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```sh
 uv sync --all-extras
@@ -446,7 +450,22 @@ and Linux with Python 3.12 and 3.13.
 
 ## Licence
 
-[Apache License 2.0](LICENSE).
+Copyright © Albert Canfield and contributors.
+
+D365 Data Tools is free software under the [GNU Affero General Public License v3.0 or
+later](LICENSE) (AGPL-3.0-or-later). In plain words:
+
+- **Use it freely**, at work or at home, for any purpose. Using it unchanged puts no
+  obligations on you.
+- **Change it freely.** If you share a changed version — as a download, or as a service
+  people use over a network — you must share its source code under the same licence.
+- **No closed versions.** It can't be turned into proprietary software.
+
+The licence text is the authority; this summary isn't legal advice. Versions up to and
+including 0.1.0 were released under the Apache License 2.0 and remain available under it.
+
+**Name:** the licence covers the code, not the name. Forks and modified versions should use
+a different name and must not suggest they are the official D365 Data Tools.
 
 ---
 

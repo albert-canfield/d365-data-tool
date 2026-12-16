@@ -3,7 +3,7 @@ name = "d365-data-tool"
 version = "0.1.0"
 description = "D365 Data Tools: open-source data loads, queries and jobs for Microsoft Dynamics 365 & Dataverse, on Mac, Windows and Linux."
 readme = "README.md"
-license = "Apache-2.0"
+license = "AGPL-3.0-or-later"
 requires-python = ">=3.12"
 authors = [{ name = "Albert Canfield" }]
 dependencies = [

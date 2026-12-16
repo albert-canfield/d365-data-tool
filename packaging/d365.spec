@@ -143,7 +143,7 @@ if IS_MAC:
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "12.0",
             "LSApplicationCategoryType": "public.app-category.developer-tools",
-            "NSHumanReadableCopyright": "Copyright Albert Canfield. Apache License 2.0.",
+            "NSHumanReadableCopyright": "Copyright Albert Canfield. GNU AGPL v3 or later.",
             "NSRequiresAquaSystemAppearance": False,
         },
     )

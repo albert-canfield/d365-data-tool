@@ -44,4 +44,14 @@ Form fields have a short line of help under the label. Fields that take a format
 
 ## About {#about}
 
-D365 Data Tools is open source under the Apache-2.0 licence. It is an independent open-source project. It is not affiliated with, sponsored or endorsed by Microsoft. Microsoft, Dynamics 365, Dataverse and Power Platform are trademarks of the Microsoft group of companies. The settings and data folders in use are listed under [Cheat sheets and shortcuts](/help/reference#about).
+D365 Data Tools is free software under the AGPL-3.0-or-later licence (see [Licence](#licence) below); its source code is at https://github.com/albert-canfield/d365-data-tool. It is an independent open-source project. It is not affiliated with, sponsored or endorsed by Microsoft. Microsoft, Dynamics 365, Dataverse and Power Platform are trademarks of the Microsoft group of companies. The settings and data folders in use are listed under [Cheat sheets and shortcuts](/help/reference#about).
+
+## Licence {#licence}
+
+D365 Data Tools is free software under the GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
+
+- **Use it freely**, at work or at home, for any purpose. Using it unchanged puts no obligations on you.
+- **Change it freely.** If you share a changed version, as a download or as a service people use over a network, you must share its source code under the same licence.
+- **No closed versions.** It can't be turned into proprietary software.
+
+The licence text (the LICENSE file in the source code) is the authority; this summary isn't legal advice. Versions up to and including 0.1.0 were released under the Apache License 2.0. Forks should use a different name.

@@ -18,6 +18,7 @@ from d365tool.desktop import (
     APP_NAME,
     DOCS_URL,
     ISSUES_URL,
+    REPO_URL,
     TAGLINE,
     TRADEMARK_NOTE,
     default_jobs_dir,
@@ -293,7 +294,8 @@ class DesktopApp:
         native.show_message(
             APP_NAME,
             f"Version {__version__}\n{TAGLINE}\n"
-            f"Open source under the Apache License 2.0.\n\n{TRADEMARK_NOTE}",
+            f"Free software under the GNU AGPL v3 or later.\n"
+            f"Source code: {REPO_URL}\n\n{TRADEMARK_NOTE}",
             self.window,
         )
 
