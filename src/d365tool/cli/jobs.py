@@ -57,7 +57,30 @@ def _profile(job: Job, name: str | None) -> tuple[str, Profile]:
         name = job.profile
     if name is None and job.profile and job.profile.strip() == PLACEHOLDER_PROFILE:
         raise fail("the job's profile is '<set me>'; pass --profile NAME")
+    if name is None and not needs_environment(job):
+        # Local files only: any environment will do, so don't make the user pick one.
+        from d365tool.config import ConfigError, load_profiles
+        from d365tool.ui.shell import pick_default_env
+
+        try:
+            name = pick_default_env(load_profiles())
+        except ConfigError:
+            name = None
     return load_profile(name)
+
+
+def needs_environment(job: Job) -> bool:
+    """Whether the job reads from or writes to Dataverse, F&O or Business Central."""
+    from d365tool.jobs.models import (
+        DATAVERSE_SOURCES,
+        DataverseDestination,
+        ODataDestination,
+        ODataSource,
+    )
+
+    if any(isinstance(s, (*DATAVERSE_SOURCES, ODataSource)) for s in job.sources.values()):
+        return True
+    return any(isinstance(d, DataverseDestination | ODataDestination) for d in job.destinations)
 
 
 async def _run(
