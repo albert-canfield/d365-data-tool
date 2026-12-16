@@ -111,13 +111,33 @@ sections:
             <link-entity name="${other}" from="${otherid}" to="${otherid}" alias="${o}" />
           </link-entity>
       - title: link-type
-        text: inner (default) keeps parents with a match; outer keeps all parents. Newer types filter without returning rows - any, not any, all, not all, exists, in.
+        text: inner (default) keeps parents with a match; outer keeps all parents. exists and in are like inner but return each parent once and no columns; matchfirstrowusingcrossapply returns each parent once with the first match's columns.
         snippet: link-type="${outer}"
       - title: Filter inside a link
         text: A <filter> inside the link-entity restricts the related rows; with an outer link it only limits what joins.
         snippet: |
           <filter>
             <condition attribute="statecode" operator="eq" value="0" />
+          </filter>
+      - title: Rows with (or without) related rows
+        text: A link-entity inside a filter keeps parents with any related row matching its filter (EXISTS); not any keeps those with none (NOT EXISTS). They return no columns and can sit in an or-group or be nested.
+        snippet: |
+          <filter>
+            <link-entity name="contact" from="parentcustomerid" to="accountid" link-type="${any}">
+              <filter>
+                <condition attribute="statecode" operator="eq" value="0" />
+              </filter>
+            </link-entity>
+          </filter>
+      - title: all / not all
+        text: all keeps parents that have related rows, none of which match its filter - invert the filter to ask "every related row ...". not all means the same as any.
+        snippet: |
+          <filter>
+            <link-entity name="contact" from="parentcustomerid" to="accountid" link-type="all">
+              <filter>
+                <condition attribute="statecode" operator="ne" value="0" />
+              </filter>
+            </link-entity>
           </filter>
   - title: Aggregates
     items:

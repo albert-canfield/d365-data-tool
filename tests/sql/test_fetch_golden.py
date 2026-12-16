@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from fetchxml_compare import pretty
+from fetchxml_compare import canonical, pretty
 from snapshots import check, load
 
 from d365tool.sql import SqlTranslationError, fetchxml_entities, fetchxml_to_query, translate
@@ -46,6 +46,20 @@ def snapshot(xml: str, metadata) -> dict:
 
 def test_fetch_golden_suite_has_the_worked_example():
     assert any("surcharge" in load(p)["fetchxml"] for p in CASES)
+
+
+def test_the_guides_worked_example_matches_and_runs_on_the_server(metadata):
+    guide = (Path(__file__).parents[2] / "src/d365tool/ui/help/pages/queries.md").read_text(
+        encoding="utf-8"
+    )
+    section = guide.split("{#fetchxml-example}", 1)[1]
+    xml = section.split("```xml", 1)[1].split("```", 1)[0]
+    sql = section.split("```sql", 1)[1].split("```", 1)[0]
+    case = load(GOLDEN / "001_subscription_surcharge.yaml")
+    assert canonical(xml) == canonical(case["fetchxml"])
+    q = translate(sql, metadata)
+    assert q.local_remainder is None
+    assert canonical(q.fetchxml) == canonical(case["refetch"])
 
 
 @pytest.mark.parametrize("path", CASES, ids=[p.stem for p in CASES])

@@ -160,6 +160,13 @@ ol.chosen { margin: 0; padding: 0; list-style: none; }
 .condgroup > span { flex: 1 1 auto; }
 pre.kept { font-size: .75rem; }
 details.pick { margin: 0; }
+.trow .tbadge { height: 16px; font-size: 10.5px; padding: 0 5px; }
+ul.nodechecks { margin: 0 0 .6rem; }
+.cval .combo { flex: 1 1 7rem; }
+.cval .cmpcol { font-size: .75rem; }
+details.fbopts { margin: .2rem 0 .6rem; }
+details.fbopts > summary { cursor: pointer; color: var(--muted); font-size: .85rem; margin-bottom: .35rem; }
+nav.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem; margin: -.3rem 0 .5rem; }
 
 @media (max-width: 1023.98px) {
   .fetchb { grid-template-columns: minmax(0, 1fr);
