@@ -165,7 +165,8 @@ html.nav-collapsed .sidebar, .sidebar { --rail: 1; }
 .crumbs a:hover { color: var(--fg); }
 .crumbs [aria-current] { color: var(--fg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .crumbs li:has(> span:empty) { display: none; }
-.topbar-tools { display: flex; align-items: center; gap: var(--s2); flex: 0 0 auto; }
+.topbar-tools { display: flex; align-items: center; gap: var(--s2); flex: 0 1 auto; min-width: 0; }
+.topbar-tools > *, .envmenu { min-width: 0; }
 .topbar .search-btn { width: clamp(12rem, 22vw, 18rem); justify-content: flex-start; background: var(--surface-2);
   color: var(--muted); border: 1px solid var(--line); font-weight: 400; }
 .topbar .search-btn:hover { background: var(--surface-3); color: var(--fg-2); border-color: var(--line-strong); }
@@ -883,7 +884,7 @@ ol.wsteps li.cur::before { background: var(--accent); border-color: var(--accent
 ol.wsteps li.done { color: var(--fg-2); }
 ol.wsteps li.done::before { content: "\2713"; background: var(--ok-bg); border-color: transparent; color: var(--ok-fg); }
 ol.wsteps li.done::after { background: var(--ok-fg); }
-.step-card { max-width: 56rem; padding: 0; }
+.step-card { padding: 0; }
 .step-card > .fsec:first-child { border-radius: var(--r-l) var(--r-l) 0 0; }
 .preview-mini { margin: 0 0 var(--s4); }
 .choice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r);
@@ -1617,3 +1618,12 @@ dl.paths-kv > div { display: flex; gap: 8px; padding: 2px 0; }
 dl.paths-kv dt { color: var(--muted); min-width: 4.5rem; }
 dl.paths-kv dd { margin: 0; overflow-wrap: anywhere; }
 label.check.small { font-size: 12px; }
+
+/* small screens: the top bar shrinks instead of pushing the page wider than the screen */
+@media (max-width: 600px) {
+  .envbtn { max-width: 46vw; }
+  .env-meta { display: none; }
+  ol.wsteps li:not(.cur) { flex: 0 0 auto; font-size: 0; gap: 0; }
+  ol.wsteps li:not(.cur)::before { font-size: 12px; }
+  ol.wsteps li::after { min-width: .6rem; }
+}

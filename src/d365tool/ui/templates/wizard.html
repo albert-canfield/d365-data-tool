@@ -6,7 +6,7 @@
 {% block body %}
 {% set pq = ('&profile=' ~ (profile | urlencode)) if profile else '' %}
 {% set jq = 'job=' ~ (ref | urlencode) ~ pq if ref else '' %}
-<div class="page form">
+<div class="page">
 {% call page_header('Load a file into Dataverse', 'Six short steps: pick a file, choose the table, map the columns, decide how rows match, try it, save it as a job.') %}{% endcall %}
 {% include "_wizard_steps.html" %}
 {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
