@@ -1,4 +1,5 @@
-"""Fixture metadata: contact, account, systemuser, opportunity with realistic lookups."""
+"""Fixture metadata: contact, account, systemuser, opportunity, lead and incident with
+realistic lookups."""
 
 from __future__ import annotations
 
@@ -158,7 +159,63 @@ def build_metadata() -> InMemoryMetadata:
             ),
         ],
     )
-    entities = {e.logical_name: e for e in (contact, account, systemuser, opportunity)}
+    lead = _entity(
+        "lead",
+        "leads",
+        "fullname",
+        [
+            _a("subject", "String"),
+            _a("firstname", "String"),
+            _a("lastname", "String"),
+            _a("companyname", "String"),
+            _a("emailaddress1", "String"),
+            _a("estimatedamount", "Money"),
+            _a("parentaccountid", "Lookup", targets=["account"]),
+            _a("parentcontactid", "Lookup", targets=["contact"]),
+            _a(
+                "leadsourcecode",
+                "Picklist",
+                options=_opts((1, "Advertisement"), (4, "Partner"), (8, "Web")),
+            ),
+            _a(
+                "statecode",
+                "State",
+                options=_opts((0, "Open"), (1, "Qualified"), (2, "Disqualified")),
+            ),
+            _a(
+                "statuscode",
+                "Status",
+                options=_opts((1, "New"), (2, "Contacted"), (3, "Qualified")),
+            ),
+        ],
+    )
+    incident = _entity(
+        "incident",
+        "incidents",
+        "title",
+        [
+            _a("ticketnumber", "String"),
+            _a("customerid", "Customer", targets=["account", "contact"]),
+            _a("primarycontactid", "Lookup", targets=["contact"]),
+            _a("prioritycode", "Picklist", options=_opts((1, "High"), (2, "Normal"), (3, "Low"))),
+            _a(
+                "casetypecode",
+                "Picklist",
+                options=_opts((1, "Question"), (2, "Problem"), (3, "Request")),
+            ),
+            _a("escalatedon", "DateTime", datetime_behavior="UserLocal"),
+            _a("isescalated", "Boolean", options=_opts((0, "No"), (1, "Yes"))),
+            _a(
+                "statecode",
+                "State",
+                options=_opts((0, "Active"), (1, "Resolved"), (2, "Cancelled")),
+            ),
+            _a("statuscode", "Status", options=_opts((1, "In Progress"), (5, "Problem Solved"))),
+        ],
+    )
+    entities = {
+        e.logical_name: e for e in (contact, account, systemuser, opportunity, lead, incident)
+    }
     relationships = [
         _rel(
             "contact_customer_accounts",
@@ -225,7 +282,49 @@ def build_metadata() -> InMemoryMetadata:
             "opportunity_parent_contact",
         ),
     ]
-    for entity in ("contact", "account", "opportunity"):
+    relationships += [
+        _rel(
+            "lead_parent_account",
+            "account",
+            "lead",
+            "parentaccountid",
+            "parentaccountid",
+            "lead_parent_account",
+        ),
+        _rel(
+            "lead_parent_contact",
+            "contact",
+            "lead",
+            "parentcontactid",
+            "parentcontactid",
+            "lead_parent_contact",
+        ),
+        _rel(
+            "incident_customer_accounts",
+            "account",
+            "incident",
+            "customerid",
+            "customerid_account",
+            "incident_customer_accounts",
+        ),
+        _rel(
+            "incident_customer_contacts",
+            "contact",
+            "incident",
+            "customerid",
+            "customerid_contact",
+            "incident_customer_contacts",
+        ),
+        _rel(
+            "contact_as_primary_contact",
+            "contact",
+            "incident",
+            "primarycontactid",
+            "primarycontactid",
+            "incident_customer_contacts_primary",
+        ),
+    ]
+    for entity in ("contact", "account", "opportunity", "lead", "incident"):
         relationships += [
             _rel(
                 f"lk_{entity}_createdby",

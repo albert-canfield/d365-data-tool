@@ -1,0 +1,24 @@
+sql: SELECT title, DATEDIFF(day, createdon, escalatedon) AS days FROM incident WHERE DATEDIFF(day, createdon,
+  escalatedon) > 7
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - title
+  - escalatedon
+  - createdon
+  fetchxml: |
+    <fetch>
+      <entity name="incident">
+        <attribute name="title" />
+        <attribute name="escalatedon" />
+        <attribute name="createdon" />
+      </entity>
+    </fetch>
+local: SELECT incident.title AS title, DATEDIFF(DAY, CAST(incident.createdon AS DATETIME2), CAST(incident.escalatedon
+  AS DATETIME2)) AS days FROM __t1 AS incident WHERE DATEDIFF(DAY, CAST(incident.createdon AS DATETIME2),
+  CAST(incident.escalatedon AS DATETIME2)) > 7
+columns:
+- title
+- days
+warnings: []

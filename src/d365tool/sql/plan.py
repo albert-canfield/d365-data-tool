@@ -9,6 +9,9 @@ from dataclasses import dataclass, field
 from d365tool.metadata.models import AttributeMeta, EntityMeta, RelationshipMeta
 from d365tool.sql.values import Value
 
+# Web API annotation holding a column's display text (choice label, lookup record name).
+FORMATTED = "@OData.Community.Display.V1.FormattedValue"
+
 
 @dataclass(eq=False)
 class Condition:
@@ -103,6 +106,7 @@ class OutputItem:
     attribute: AttributeMeta | None
     aggregate: str | None = None
     fetch_alias: str | None = None
+    label: bool = False  # the display text of `attribute` (a `<column>name` column)
 
 
 @dataclass
@@ -116,6 +120,10 @@ class QueryPlan:
     page_size: int | None = None
     # ORDER BY in SQL sequence: (node, attribute, descending) or (None, alias, descending)
     sql_orders: list[tuple[EntityNode | None, str, bool]] = field(default_factory=list)
+    # Dataverse sorts choice columns on their labels: `raw_order` (useraworderby) sorts
+    # them on their values, as SQL does; `label_order` marks a sort on a `<column>name`.
+    raw_order: bool = False
+    label_order: bool = False
 
 
 @dataclass

@@ -1,0 +1,14 @@
+sql: SELECT name FROM account WHERE industrycode <> 1
+fetchxml: |
+  <fetch>
+    <entity name="account">
+      <attribute name="name" />
+      <filter>
+        <condition attribute="industrycode" operator="ne" value="1" />
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$filter=industrycode ne 1
+columns:
+- name: name
+warnings: []

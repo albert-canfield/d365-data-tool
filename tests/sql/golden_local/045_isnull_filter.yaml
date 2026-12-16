@@ -1,0 +1,18 @@
+sql: SELECT name FROM account WHERE ISNULL(numberofemployees, 0) = 0
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - name
+  - numberofemployees
+  fetchxml: |
+    <fetch>
+      <entity name="account">
+        <attribute name="name" />
+        <attribute name="numberofemployees" />
+      </entity>
+    </fetch>
+local: SELECT account.name AS name FROM __t1 AS account WHERE ISNULL(account.numberofemployees, 0) = 0
+columns:
+- name
+warnings: []

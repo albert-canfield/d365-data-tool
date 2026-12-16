@@ -1,0 +1,16 @@
+sql: SELECT name, creditonholdname FROM account WHERE creditonholdname <> 'Yes'
+fetchxml: |
+  <fetch>
+    <entity name="account">
+      <attribute name="name" />
+      <attribute name="creditonhold" />
+      <filter>
+        <condition attribute="creditonhold" operator="ne" value="1" />
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name,creditonhold&$filter=creditonhold ne true
+columns:
+- name: name
+- creditonholdname: creditonhold@OData.Community.Display.V1.FormattedValue
+warnings: []

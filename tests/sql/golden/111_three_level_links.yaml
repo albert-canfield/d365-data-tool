@@ -1,0 +1,24 @@
+sql: SELECT o.name, c.fullname, a.name FROM opportunity o JOIN contact c ON o.parentcontactid = c.contactid
+  JOIN account a ON c.parentcustomerid = a.accountid WHERE a.statecode = 0
+fetchxml: |
+  <fetch>
+    <entity name="opportunity">
+      <attribute name="name" />
+      <link-entity name="contact" from="contactid" to="parentcontactid" link-type="inner" alias="c">
+        <attribute name="fullname" />
+        <link-entity name="account" from="accountid" to="parentcustomerid" link-type="inner" alias="a">
+          <attribute name="name" />
+          <filter>
+            <condition attribute="statecode" operator="eq" value="0" />
+          </filter>
+        </link-entity>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: opportunities?$select=name&$expand=parentcontactid($select=fullname;$expand=parentcustomerid_account($select=name))&$filter=parentcontactid/parentcustomerid_account/statecode
+  eq 0 and _parentcontactid_value ne null and parentcontactid/parentcustomerid_account/accountid ne null
+columns:
+- name: name
+- fullname: c.fullname
+- a.name: a.name
+warnings: []

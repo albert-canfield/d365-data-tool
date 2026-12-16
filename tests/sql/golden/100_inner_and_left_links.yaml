@@ -1,0 +1,21 @@
+sql: SELECT i.title, a.name, c.fullname FROM incident i JOIN account a ON i.customerid = a.accountid LEFT
+  JOIN contact c ON i.primarycontactid = c.contactid
+fetchxml: |
+  <fetch>
+    <entity name="incident">
+      <attribute name="title" />
+      <link-entity name="account" from="accountid" to="customerid" link-type="inner" alias="a">
+        <attribute name="name" />
+      </link-entity>
+      <link-entity name="contact" from="contactid" to="primarycontactid" link-type="outer" alias="c">
+        <attribute name="fullname" />
+      </link-entity>
+    </entity>
+  </fetch>
+odata: incidents?$select=title&$expand=customerid_account($select=name),primarycontactid($select=fullname)&$filter=customerid_account/accountid
+  ne null
+columns:
+- title: title
+- name: a.name
+- fullname: c.fullname
+warnings: []

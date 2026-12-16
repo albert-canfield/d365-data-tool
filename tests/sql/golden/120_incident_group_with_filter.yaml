@@ -1,0 +1,16 @@
+sql: SELECT prioritycode, COUNT(*) AS n FROM incident WHERE statecode = 0 GROUP BY prioritycode
+fetchxml: |
+  <fetch aggregate="true">
+    <entity name="incident">
+      <attribute name="prioritycode" alias="prioritycode" groupby="true" />
+      <attribute name="incidentid" alias="n" aggregate="count" />
+      <filter>
+        <condition attribute="statecode" operator="eq" value="0" />
+      </filter>
+    </entity>
+  </fetch>
+odata: incidents?$apply=filter(statecode eq 0)/groupby((prioritycode),aggregate($count as n))
+columns:
+- prioritycode: prioritycode
+- n: n
+warnings: []

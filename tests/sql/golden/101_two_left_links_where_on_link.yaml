@@ -1,0 +1,23 @@
+sql: SELECT l.fullname, a.name, c.fullname AS contactname FROM lead l LEFT JOIN account a ON l.parentaccountid
+  = a.accountid LEFT JOIN contact c ON l.parentcontactid = c.contactid WHERE a.name LIKE 'Con%'
+fetchxml: |
+  <fetch>
+    <entity name="lead">
+      <attribute name="fullname" />
+      <filter>
+        <condition entityname="a" attribute="name" operator="like" value="Con%" />
+      </filter>
+      <link-entity name="account" from="accountid" to="parentaccountid" link-type="outer" alias="a">
+        <attribute name="name" />
+      </link-entity>
+      <link-entity name="contact" from="contactid" to="parentcontactid" link-type="outer" alias="c">
+        <attribute name="fullname" />
+      </link-entity>
+    </entity>
+  </fetch>
+odata: leads?$select=fullname&$expand=parentaccountid($select=name),parentcontactid($select=fullname)&$filter=startswith(parentaccountid/name,'Con')
+columns:
+- fullname: fullname
+- name: a.name
+- contactname: c.fullname
+warnings: []

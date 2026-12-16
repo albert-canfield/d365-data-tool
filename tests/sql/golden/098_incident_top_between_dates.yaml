@@ -1,0 +1,18 @@
+sql: SELECT TOP 10 title FROM incident WHERE escalatedon BETWEEN '2024-01-01' AND '2024-12-31'
+fetchxml: |
+  <fetch top="10">
+    <entity name="incident">
+      <attribute name="title" />
+      <filter>
+        <condition attribute="escalatedon" operator="between">
+          <value>2024-01-01</value>
+          <value>2024-12-31</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: incidents?$select=title&$filter=escalatedon ge 2024-01-01T00:00:00Z and escalatedon le 2024-12-31T00:00:00Z&$top=10
+columns:
+- title: title
+warnings:
+- OData compares date/time values without an offset as UTC; FetchXML uses the caller's time zone

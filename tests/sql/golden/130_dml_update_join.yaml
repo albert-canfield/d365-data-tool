@@ -1,0 +1,31 @@
+sql: UPDATE c SET c.jobtitle = 'Buyer' FROM contact c JOIN account a ON c.parentcustomerid = a.accountid
+  WHERE a.name = 'Contoso'
+dml:
+  action: update
+  entity: contact
+  columns:
+  - contactid
+  - jobtitle
+  read_sql: SELECT c.contactid AS contactid, 'Buyer' AS jobtitle FROM contact AS c JOIN account AS a ON
+    c.parentcustomerid = a.accountid WHERE a.name = 'Contoso'
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - c__contactid
+  fetchxml: |
+    <fetch>
+      <entity name="contact">
+        <attribute name="contactid" />
+        <link-entity name="account" from="accountid" to="parentcustomerid" link-type="inner" alias="a">
+          <filter>
+            <condition attribute="name" operator="eq" value="Contoso" />
+          </filter>
+        </link-entity>
+      </entity>
+    </fetch>
+local: SELECT __s1.c__contactid AS contactid, 'Buyer' AS jobtitle FROM __t1 AS __s1
+columns:
+- contactid
+- jobtitle
+warnings: []

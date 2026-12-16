@@ -1,0 +1,22 @@
+sql: SELECT title, ticketnumber FROM incident WHERE prioritycode IN ('High', 'Normal') ORDER BY createdon
+  DESC
+fetchxml: |
+  <fetch>
+    <entity name="incident">
+      <attribute name="title" />
+      <attribute name="ticketnumber" />
+      <order attribute="createdon" descending="true" />
+      <filter>
+        <condition attribute="prioritycode" operator="in">
+          <value>1</value>
+          <value>2</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: incidents?$select=title,ticketnumber&$filter=(prioritycode eq 1 or prioritycode eq 2)&$orderby=createdon
+  desc
+columns:
+- title: title
+- ticketnumber: ticketnumber
+warnings: []

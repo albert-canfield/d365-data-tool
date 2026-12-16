@@ -1,0 +1,18 @@
+sql: SELECT fullname, companyname FROM lead WHERE leadsourcecode = 'Web' AND createdon >= '2024-01-01'
+fetchxml: |
+  <fetch>
+    <entity name="lead">
+      <attribute name="fullname" />
+      <attribute name="companyname" />
+      <filter>
+        <condition attribute="leadsourcecode" operator="eq" value="8" />
+        <condition attribute="createdon" operator="ge" value="2024-01-01" />
+      </filter>
+    </entity>
+  </fetch>
+odata: leads?$select=fullname,companyname&$filter=leadsourcecode eq 8 and createdon ge 2024-01-01T00:00:00Z
+columns:
+- fullname: fullname
+- companyname: companyname
+warnings:
+- OData compares date/time values without an offset as UTC; FetchXML uses the caller's time zone

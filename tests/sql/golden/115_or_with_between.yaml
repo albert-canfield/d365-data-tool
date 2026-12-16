@@ -1,0 +1,19 @@
+sql: SELECT name FROM account WHERE revenue > 1000000 OR numberofemployees BETWEEN 10 AND 50
+fetchxml: |
+  <fetch>
+    <entity name="account">
+      <attribute name="name" />
+      <filter type="or">
+        <condition attribute="revenue" operator="gt" value="1000000" />
+        <condition attribute="numberofemployees" operator="between">
+          <value>10</value>
+          <value>50</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$filter=(revenue gt 1000000 or numberofemployees ge 10 and numberofemployees
+  le 50)
+columns:
+- name: name
+warnings: []

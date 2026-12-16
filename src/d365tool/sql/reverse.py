@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 from d365tool.metadata.models import AttributeMeta, EntityMeta, MetadataProvider
+from d365tool.sql.binder import CHOICE_TYPES
 from d365tool.sql.errors import SqlParseError, UnsupportedSqlError
 from d365tool.sql.values import INT_TYPES, NUMBER_TYPES, OPTION_TYPES
 
@@ -167,7 +168,12 @@ class _Writer:
         target = node
         if o.get("entityname"):
             target = self._named(o.get("entityname", ""))
-        return self._col(target, (o.get("attribute") or "").lower()) + desc
+        name = (o.get("attribute") or "").lower()
+        attr = target.meta.attribute(name)
+        raw = self.fetch.get("useraworderby", "").lower() in ("true", "1")
+        if attr is not None and attr.attribute_type in CHOICE_TYPES and not raw:
+            name += "name"  # Dataverse sorts choices on their labels
+        return self._col(target, name) + desc
 
     def _named(self, name: str) -> _Node:
         node = self.nodes.get(name.lower())

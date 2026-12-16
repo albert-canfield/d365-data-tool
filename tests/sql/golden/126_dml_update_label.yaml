@@ -1,0 +1,28 @@
+sql: UPDATE incident SET prioritycode = 'Low' WHERE statecode = 'Resolved'
+dml:
+  action: update
+  entity: incident
+  columns:
+  - incidentid
+  - prioritycode
+  read_sql: SELECT incident.incidentid AS incidentid, 'Low' AS prioritycode FROM incident WHERE statecode
+    = 'Resolved'
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - incidentid
+  fetchxml: |
+    <fetch>
+      <entity name="incident">
+        <attribute name="incidentid" />
+        <filter>
+          <condition attribute="statecode" operator="eq" value="1" />
+        </filter>
+      </entity>
+    </fetch>
+local: SELECT incident.incidentid AS incidentid, 'Low' AS prioritycode FROM __t1 AS incident
+columns:
+- incidentid
+- prioritycode
+warnings: []

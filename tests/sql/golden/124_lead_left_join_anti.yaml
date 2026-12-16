@@ -1,0 +1,16 @@
+sql: SELECT l.fullname FROM lead l LEFT JOIN account a ON l.parentaccountid = a.accountid WHERE a.accountid
+  IS NULL
+fetchxml: |
+  <fetch>
+    <entity name="lead">
+      <attribute name="fullname" />
+      <filter>
+        <condition entityname="a" attribute="accountid" operator="null" />
+      </filter>
+      <link-entity name="account" from="accountid" to="parentaccountid" link-type="outer" alias="a" />
+    </entity>
+  </fetch>
+odata: leads?$select=fullname&$filter=parentaccountid/accountid eq null
+columns:
+- fullname: fullname
+warnings: []

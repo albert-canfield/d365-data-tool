@@ -7,6 +7,8 @@ more. Two defences:
 
 - `make_cookie_pageable` rewrites such a query to sort on the root table's primary id (cookie
   paging, no limit) and returns the original sort so the caller can re-apply it locally;
+- a DISTINCT query is read without `distinct` (the server can't de-duplicate rows it pages
+  by id) and de-duplicated locally before that sort;
 - `stopped_at_legacy_limit` recognises a read that ended exactly at the limit, so callers fail
   loudly instead of returning a silently truncated result.
 
@@ -26,8 +28,10 @@ if TYPE_CHECKING:
 LEGACY_LIMIT = 50_000
 DEFAULT_PAGE = 5_000
 FORMATTED = "@OData.Community.Display.V1.FormattedValue"
-# Dataverse sorts these on their label (lookups on the related record's name).
-_LABEL_SORTED = {"Lookup", "Customer", "Owner", "Picklist", "State", "Status", "Boolean"}
+# Dataverse sorts these on their label (lookups on the related record's name); with
+# useraworderby, choices sort on their values.
+_LOOKUPS = {"Lookup", "Customer", "Owner"}
+_CHOICES = {"Picklist", "State", "Status", "Boolean"}
 
 
 class PagingLimitError(RuntimeError):
@@ -128,6 +132,7 @@ class PagingPlan:
     sort: list[SortKey]
     top: int | None = None
     label_sorted: set[str] = field(default_factory=set)  # SortKey.column values
+    distinct: bool = False  # de-duplicate the rows locally before sorting
 
     @property
     def warning(self) -> str:
@@ -135,6 +140,8 @@ class PagingPlan:
             "the sort on a linked table is applied after reading, so Dataverse can page past "
             f"{LEGACY_LIMIT:,} rows"
         )
+        if self.distinct:
+            text += "; DISTINCT is applied after reading too, so duplicate rows are read first"
         if self.top is not None:
             text += (
                 f"; TOP {self.top:,} is applied after that sort, so every matching row is read "
@@ -155,8 +162,9 @@ def plan_paging(
     `lookup` resolves an entity's metadata by logical name (None when unknown); `top` is the
     query's TOP when it is applied while paging rather than written in the FetchXML."""
     root = ET.fromstring(fetchxml)
-    if not needs_rewrite(root) or root.get("distinct") == "true":
+    if not needs_rewrite(root):
         return None
+    label_sorted = _LOOKUPS if root.get("useraworderby") == "true" else _LOOKUPS | _CHOICES
     top_text = root.get("top", "")
     if top is None and top_text.isdigit():
         top = int(top_text)
@@ -167,6 +175,7 @@ def plan_paging(
     if root_meta is None:
         return None
     root.attrib.pop("top", None)
+    distinct = root.attrib.pop("distinct", "false").lower() == "true"
     keys = make_cookie_pageable(root, root_meta.primary_id_attribute)
     assert entity is not None
     entities: dict[str | None, str] = {None: root_meta.logical_name}
@@ -177,9 +186,9 @@ def plan_paging(
         name = entities.get(key.alias)
         meta = lookup(name) if name else None
         attr = meta.attribute(key.attribute) if meta is not None else None
-        if attr is not None and attr.attribute_type in _LABEL_SORTED:
+        if attr is not None and attr.attribute_type in label_sorted:
             labels.add(key.column)
-    return PagingPlan(ET.tostring(root, encoding="unicode"), keys, top, labels)
+    return PagingPlan(ET.tostring(root, encoding="unicode"), keys, top, labels, distinct)
 
 
 def sort_value(rec: dict[str, Any], key: SortKey, label: bool = False) -> Any:
@@ -202,6 +211,32 @@ def order_key(value: Any) -> tuple[Any, ...]:
     if isinstance(value, str):
         return (2, value.casefold())
     return (3, str(value))
+
+
+def distinct_key(values: list[Any]) -> tuple[Any, ...]:
+    """What DISTINCT compares: text regardless of case (Dataverse's collation)."""
+    out: list[Any] = []
+    for v in values:
+        if isinstance(v, str):
+            v = v.casefold()
+        elif isinstance(v, list | dict):
+            v = repr(v)
+        out.append(v)
+    return tuple(out)
+
+
+class SeenRows:
+    """DISTINCT applied while reading: `first(values)` is True the first time it sees them."""
+
+    def __init__(self) -> None:
+        self._seen: set[tuple[Any, ...]] = set()
+
+    def first(self, values: list[Any]) -> bool:
+        key = distinct_key(values)
+        if key in self._seen:
+            return False
+        self._seen.add(key)
+        return True
 
 
 def sort_rows(rows: list[tuple[list[Any], Any]], keys: list[SortKey]) -> None:

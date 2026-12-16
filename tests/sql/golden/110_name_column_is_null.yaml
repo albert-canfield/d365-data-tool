@@ -1,0 +1,14 @@
+sql: SELECT title FROM incident WHERE prioritycodename IS NULL
+fetchxml: |
+  <fetch>
+    <entity name="incident">
+      <attribute name="title" />
+      <filter>
+        <condition attribute="prioritycode" operator="null" />
+      </filter>
+    </entity>
+  </fetch>
+odata: incidents?$select=title&$filter=prioritycode eq null
+columns:
+- title: title
+warnings: []

@@ -74,20 +74,35 @@ def guid(i: int) -> str:
 
 
 class LinkedSortServer:
-    """`contacts` joined to their account; the account names run opposite to the ids."""
+    """`contacts` joined to their account; the account names run opposite to the ids.
 
-    def __init__(self, n: int):
+    With `group` > 1 that many neighbouring contacts share an account name (odd ones in
+    upper case, which DISTINCT treats as the same name). A `distinct` request returns the
+    selected columns de-duplicated, like the service."""
+
+    def __init__(self, n: int, group: int = 1):
         self.n = n
+        self.group = group
         self.requests: list[ET.Element] = []
 
     def record(self, i: int) -> dict[str, Any]:
+        name = f"Account {(self.n - i) // self.group:06d}"
         return {
             "contactid": guid(i),
             "fullname": f"Contact {i:06d}",
             "_parentcustomerid_value": guid(10_000 + i),
-            "a.name": f"Account {self.n - i:06d}",
+            "a.name": name.upper() if self.group > 1 and i % 2 else name,
             "a.numberofemployees": i % 7,
         }
+
+    @staticmethod
+    def selected(root: ET.Element) -> list[str]:
+        entity = root.find("entity")
+        assert entity is not None
+        keys = [a.get("name", "") for a in entity.findall("attribute")]
+        for link in entity.iter("link-entity"):
+            keys += [f"{link.get('alias')}.{a.get('name')}" for a in link.findall("attribute")]
+        return keys
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         root = ET.fromstring(request.url.params["fetchXml"])
@@ -96,12 +111,22 @@ class LinkedSortServer:
         top = root.get("top")
         size = int(top or root.get("count") or fetchpaging.DEFAULT_PAGE)
         legacy = LEGACY(root)
-        limit = min(self.n, fetchpaging.LEGACY_LIMIT) if legacy else self.n
         rows = [self.record(i) for i in range(self.n)]
+        if root.get("distinct") == "true":
+            keys = self.selected(root)
+            seen: set[tuple[Any, ...]] = set()
+            unique = []
+            for r in rows:
+                k = tuple(str(r.get(c)).casefold() for c in keys)
+                if k not in seen:
+                    seen.add(k)
+                    unique.append({c: r.get(c) for c in keys})
+            rows = unique
         if legacy:
             # The service sorts these itself (here on the account name, descending or not).
             desc = any(o.get("descending") == "true" for o in root.iter("order"))
-            rows.sort(key=lambda r: r["a.name"], reverse=desc)
+            rows.sort(key=lambda r: r["a.name"].casefold(), reverse=desc)
+        limit = min(len(rows), fetchpaging.LEGACY_LIMIT) if legacy else len(rows)
         start = (page - 1) * size
         end = min(start + size, limit)
         body: dict[str, Any] = {"value": rows[start:end]}

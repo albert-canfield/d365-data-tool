@@ -1,0 +1,15 @@
+sql: SELECT fullname FROM contact WHERE fullname NOT LIKE '%test%' AND emailaddress1 IS NOT NULL
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <condition attribute="fullname" operator="not-like" value="%test%" />
+        <condition attribute="emailaddress1" operator="not-null" />
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=not contains(fullname,'test') and emailaddress1 ne null
+columns:
+- fullname: fullname
+warnings: []

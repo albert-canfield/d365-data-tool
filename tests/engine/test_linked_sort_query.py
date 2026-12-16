@@ -165,3 +165,115 @@ async def test_job_sql_source_sorted_on_a_joined_table(server, tmp_path, monkeyp
         con.close()
     assert cols == ["fullname", "account"], "the hidden sort columns are dropped"
     assert names == expected_names(desc=True)[:70]
+
+
+@pytest.fixture
+def grouped():
+    fake = LinkedSortServer(N, group=2)
+    with respx.mock(assert_all_called=False, assert_all_mocked=True) as router:
+        router.get(url__regex=re.escape(BASE) + r"contacts\?.*").mock(side_effect=fake)
+        yield fake
+
+
+def distinct_names(fake: LinkedSortServer, desc: bool = False) -> list[str]:
+    first: dict[str, str] = {}
+    for i in range(fake.n):
+        name = fake.record(i)["a.name"]
+        first.setdefault(name.casefold(), name)
+    return sorted(first.values(), key=str.casefold, reverse=desc)
+
+
+async def test_distinct_sorted_on_a_joined_table_reads_past_the_limit(grouped):
+    expected = distinct_names(grouped)
+    assert len(expected) > fetchpaging.LEGACY_LIMIT
+    res = await run(f"SELECT DISTINCT a.name {JOIN} ORDER BY a.name")
+    assert [r[0] for r in res.rows] == expected
+    assert res.rows_fetched == N
+    assert all(r.get("distinct") is None for r in grouped.requests)
+    assert all(r.find("entity/link-entity/order") is None for r in grouped.requests)
+    assert any("DISTINCT is applied after reading" in w for w in res.warnings)
+
+
+async def test_distinct_top_desc_is_applied_after_the_local_sort(grouped):
+    res = await run(f"SELECT DISTINCT TOP 55 a.name {JOIN} ORDER BY a.name DESC")
+    assert [r[0] for r in res.rows] == distinct_names(grouped, desc=True)[:55]
+    assert all(r.get("top") is None for r in grouped.requests)
+
+
+async def test_distinct_matches_the_server_when_it_can_sort(grouped, monkeypatch):
+    sql = f"SELECT DISTINCT TOP 100 a.name {JOIN} ORDER BY a.name DESC"
+    local = await run(sql)
+    monkeypatch.setattr(fetchpaging, "LEGACY_LIMIT", 1000)
+    grouped.requests.clear()
+    server_side = await run(sql)
+    assert grouped.requests[0].get("distinct") == "true"
+    assert local.rows == server_side.rows and len(local.rows) == len(distinct_names(grouped))
+
+
+async def test_distinct_without_the_rewrite_fails_loudly(grouped, monkeypatch):
+    monkeypatch.setattr(fetchpaging, "needs_rewrite", lambda root: False)
+    with pytest.raises(fetchpaging.PagingLimitError):
+        await run(f"SELECT DISTINCT a.name {JOIN} ORDER BY a.name")
+
+
+def test_seen_rows_compare_text_regardless_of_case():
+    seen = fetchpaging.SeenRows()
+    assert seen.first(["Acme", 1]) and not seen.first(["ACME", 1]) and seen.first(["Acme", 2])
+    assert seen.first([None, ["x"]]) and not seen.first([None, ["x"]])
+
+
+DISTINCT_JOBS = {
+    "fetchxml": """
+job: linked-sort-distinct
+sources:
+  names:
+    type: dataverse
+    fetchxml: |
+      <fetch distinct="true">
+        <entity name="contact">
+          <link-entity name="account" from="accountid" to="parentcustomerid" alias="a">
+            <attribute name="name"/>
+            <order attribute="name" descending="true"/>
+          </link-entity>
+        </entity>
+      </fetch>
+""",
+    "sql": f"""
+job: linked-sort-distinct
+sources:
+  names:
+    type: dataverse
+    sql: SELECT DISTINCT TOP 55 a.name AS "a.name" {JOIN} ORDER BY a.name DESC
+""",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(DISTINCT_JOBS))
+async def test_job_source_distinct_sorted_on_a_joined_table(grouped, tmp_path, kind):
+    store = Store(tmp_path / "store.sqlite")
+    client = DataverseClient(PROFILE, token_provider=FakeTokens(), http2=False)
+    try:
+        rep = await run_job(
+            load_job(DISTINCT_JOBS[kind]),
+            profile_name="dev",
+            profile=PROFILE,
+            store=store,
+            client=client,
+            options=RunOptions(base_dir=tmp_path, log_root=tmp_path / "logs"),
+            metadata=metadata(),
+        )
+    finally:
+        await client.aclose()
+        store.close()
+    assert rep.status == "ok", rep.errors
+    expected = distinct_names(grouped, desc=True)[: 55 if kind == "sql" else None]
+    assert all(r.get("distinct") is None for r in grouped.requests)
+    con = sqlite3.connect(rep.database)
+    try:
+        cols = [d[0] for d in con.execute("SELECT * FROM names LIMIT 0").description]
+        names = [r[0] for r in con.execute('SELECT "a.name" FROM names ORDER BY rowid')]
+    finally:
+        con.close()
+    assert cols == ["a.name"]
+    assert [n.casefold() for n in names] == [n.casefold() for n in expected]
+    assert rep.sources["names"]["rows"] == len(expected)

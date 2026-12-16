@@ -1,0 +1,33 @@
+sql: SELECT title AS name, statecodename AS state FROM incident UNION ALL SELECT fullname, statecodename
+  FROM lead
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - title
+  - statecodename
+  fetchxml: |
+    <fetch>
+      <entity name="incident">
+        <attribute name="title" />
+        <attribute name="statecode" />
+      </entity>
+    </fetch>
+- table: __t2
+  aggregate: false
+  columns:
+  - fullname
+  - statecodename
+  fetchxml: |
+    <fetch>
+      <entity name="lead">
+        <attribute name="fullname" />
+        <attribute name="statecode" />
+      </entity>
+    </fetch>
+local: SELECT incident.title AS name, incident.statecodename AS state FROM __t1 AS incident UNION ALL
+  SELECT lead.fullname AS fullname, lead.statecodename AS statecodename FROM __t2 AS lead
+columns:
+- name
+- state
+warnings: []

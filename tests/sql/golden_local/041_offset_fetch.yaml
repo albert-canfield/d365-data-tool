@@ -1,0 +1,19 @@
+sql: SELECT name FROM account ORDER BY revenue OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - name
+  - revenue
+  fetchxml: |
+    <fetch>
+      <entity name="account">
+        <attribute name="name" />
+        <attribute name="revenue" />
+      </entity>
+    </fetch>
+local: SELECT account.name AS name FROM __t1 AS account ORDER BY account.revenue OFFSET 10 ROWS FETCH
+  NEXT 5 ROWS ONLY
+columns:
+- name
+warnings: []

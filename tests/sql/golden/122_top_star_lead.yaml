@@ -1,0 +1,28 @@
+sql: SELECT TOP 3 * FROM lead
+fetchxml: |
+  <fetch top="3">
+    <entity name="lead">
+      <all-attributes />
+    </entity>
+  </fetch>
+odata: leads?$top=3
+columns:
+- leadid: leadid
+- fullname: fullname
+- createdon: createdon
+- modifiedon: modifiedon
+- createdby: _createdby_value
+- ownerid: _ownerid_value
+- owninguser: _owninguser_value
+- subject: subject
+- firstname: firstname
+- lastname: lastname
+- companyname: companyname
+- emailaddress1: emailaddress1
+- estimatedamount: estimatedamount
+- parentaccountid: _parentaccountid_value
+- parentcontactid: _parentcontactid_value
+- leadsourcecode: leadsourcecode
+- statecode: statecode
+- statuscode: statuscode
+warnings: []

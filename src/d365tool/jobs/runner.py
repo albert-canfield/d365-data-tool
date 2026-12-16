@@ -1888,23 +1888,30 @@ class JobRunner:
         return staged
 
     def _sort_staged(self, table: str, plan: fetchpaging.PagingPlan) -> None:
-        """Rewrite a staged table in the query's original order, keep its TOP rows and drop
-        the hidden sort columns."""
+        """Rewrite a staged table in the query's original order (de-duplicated for DISTINCT),
+        keep its TOP rows and drop the hidden sort columns."""
         assert self.db is not None
         have = self._columns(table)
         hidden = [f"{_SORT_PREFIX}{i}" for i in range(len(plan.sort))]
         if not all(h in have for h in hidden):
             return
         visible = ", ".join(q(c) for c in have if not c.startswith(_SORT_PREFIX))
+        group = ""
+        if plan.distinct:
+            group = " GROUP BY " + ", ".join(f"{q(c)} COLLATE NOCASE" for c in have)
         terms = ", ".join(
             f"{q(h)} COLLATE NOCASE{' DESC' if k.descending else ''}"
             for h, k in zip(hidden, plan.sort, strict=True)
         )
+        if group:
+            terms = f"{terms}, MIN(rowid)" if terms else "MIN(rowid)"
         order = f" ORDER BY {terms}" if terms else ""
         top = f" LIMIT {int(plan.top)}" if plan.top is not None else ""
         tmp = f"{table}__sorted"
         self.db.execute(f"DROP TABLE IF EXISTS {q(tmp)}")
-        self.db.execute(f"CREATE TABLE {q(tmp)} AS SELECT {visible} FROM {q(table)}{order}{top}")
+        self.db.execute(
+            f"CREATE TABLE {q(tmp)} AS SELECT {visible} FROM {q(table)}{group}{order}{top}"
+        )
         self.db.execute(f"DROP TABLE {q(table)}")
         self.db.execute(f"ALTER TABLE {q(tmp)} RENAME TO {q(table)}")
         self.db.commit()

@@ -1,0 +1,14 @@
+sql: SELECT name, industrycodename FROM account ORDER BY industrycodename
+fetchxml: |
+  <fetch>
+    <entity name="account">
+      <attribute name="name" />
+      <attribute name="industrycode" />
+      <order attribute="industrycode" />
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: name
+- industrycodename: industrycode@OData.Community.Display.V1.FormattedValue
+warnings: []

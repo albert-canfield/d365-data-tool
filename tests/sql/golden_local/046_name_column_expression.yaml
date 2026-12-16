@@ -1,0 +1,22 @@
+sql: SELECT UPPER(statecodename) AS state, title FROM incident WHERE prioritycodename = 'High'
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - statecodename
+  - title
+  fetchxml: |
+    <fetch>
+      <entity name="incident">
+        <attribute name="statecode" />
+        <attribute name="title" />
+        <filter>
+          <condition attribute="prioritycode" operator="eq" value="1" />
+        </filter>
+      </entity>
+    </fetch>
+local: SELECT UPPER(incident.statecodename) AS state, incident.title AS title FROM __t1 AS incident
+columns:
+- state
+- title
+warnings: []
