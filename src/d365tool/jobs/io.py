@@ -328,8 +328,13 @@ class JobDocument:
 
 
 def write_text_atomic(path: Path, text: str, *, backup: bool = True) -> None:
+    """Write through a temporary file; the replaced content is kept as `<name>.bak` and as a
+    version in `.d365-history/` (see `d365tool.jobs.history`)."""
+    from d365tool.jobs import history
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    if backup and path.exists():
+    old = history.snapshot(path)
+    if backup and old is not None:
         shutil.copyfile(path, path.with_name(path.name + ".bak"))
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
@@ -341,3 +346,4 @@ def write_text_atomic(path: Path, text: str, *, backup: bool = True) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+    history.record_change(path, old, text.encode("utf-8"))

@@ -70,7 +70,11 @@ def test_save_validates_writes_atomically_and_keeps_backup(tmp_path):
     with pytest.raises(ValidationError):
         doc.save()
     assert load_job(p).description == "Changed"
-    assert sorted(x.name for x in tmp_path.iterdir()) == ["job.yaml", "job.yaml.bak"]
+    assert sorted(x.name for x in tmp_path.iterdir()) == [
+        ".d365-history",
+        "job.yaml",
+        "job.yaml.bak",
+    ]
 
 
 def test_indented_sequences_keep_their_style():

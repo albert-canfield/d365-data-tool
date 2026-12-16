@@ -28,6 +28,30 @@
       <div class="row"><button type="submit" class="small">Create and open</button></div>
     </form>
   </details>
+  <details class="pop" id="bundle-pop">
+    <summary class="btn secondary" title="Export or import a versioned bundle of this folder">{{ icon('package') }} Bundle</summary>
+    <div class="popbody bundle-pop">
+      <form method="post" action="/jobs/bundle/export{{ pq }}" class="popform">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <strong>Export</strong>
+        <label>Version <span class="req" aria-hidden="true">*</span>
+          <input name="version" required placeholder="1.0.0" pattern="[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.\-]+)?" aria-label="Bundle version"></label>
+        <label>Name <input name="name" placeholder="{{ root.replace('\\', '/').rsplit('/', 1)[-1] }}" aria-label="Bundle name"></label>
+        <small class="help">A .zip of the jobs, flows, environment and script files with a manifest of their hashes. Profiles, connections and secrets are never included.</small>
+        <div class="row"><button type="submit" class="small">{{ icon('download') }} Export .zip</button></div>
+      </form>
+      <hr>
+      <form class="popform" hx-post="/jobs/bundle/import" hx-encoding="multipart/form-data" hx-target="#bundle-out">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <strong>Import</strong>
+        <label>Bundle file <input type="file" name="file" accept=".zip,application/zip" required aria-label="Bundle file"></label>
+        <label class="check"><input type="checkbox" name="dry" value="1"> Preview only</label>
+        <small class="help">Unpacks into this folder. Files it replaces keep their previous content as a version.</small>
+        <div class="row"><button type="submit" class="small secondary">{{ icon('upload') }} Import</button></div>
+      </form>
+      <div id="bundle-out" aria-live="polite"></div>
+    </div>
+  </details>
   <a class="btn" href="/wizard{{ pq }}">{{ icon('upload') }} New load from a file</a>
 {% endcall %}
 {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}

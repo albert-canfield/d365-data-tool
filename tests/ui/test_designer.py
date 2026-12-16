@@ -117,7 +117,8 @@ def test_designer_page_and_panels(client, chained):
     r = client.get("/jobs/edit?job=people.yaml")
     assert r.status_code == 200
     assert "<svg" in r.text and 'data-node="dest:0"' in r.text
-    assert "Validate" in r.text and "Dry run" in r.text and "View YAML" in r.text
+    assert "Validate" in r.text and "Dry run" in r.text and "data-code-tab" in r.text
+    assert 'href="/jobs/code?job=people.yaml' in r.text and 'id="hist-dlg"' in r.text
     for node in ("source:people", "source:accounts", "step:1", "dest:0", "dest:1", "job"):
         p = client.get(f"/jobs/edit?job=people.yaml&node={node}&panel=1", headers=HX)
         assert p.status_code == 200, node
@@ -269,8 +270,10 @@ def test_validate_highlights_nodes(client, chained):
 
 
 def test_yaml_view_and_download(client, chained):
+    r = client.get("/jobs/yaml?job=people.yaml", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/jobs/code?job=people.yaml"
     r = client.get("/jobs/yaml?job=people.yaml")
-    assert r.status_code == 200 and "y-c" in r.text and "Contoso nightly" in r.text
+    assert r.status_code == 200 and 'id="cv-text"' in r.text and "Contoso nightly" in r.text
     d = client.get("/jobs/download?job=people.yaml")
     assert d.headers["content-disposition"] == 'attachment; filename="people.yaml"'
     assert d.text == CHAINED

@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from d365tool.config import ConfigError, ProfileKind
 from d365tool.examples import example_names, read_example
+from d365tool.jobs import history
 from d365tool.jobs.io import JobDocument, merge_into, yaml_load
 from d365tool.jobs.validate import PLACEHOLDER_PROFILE
 from d365tool.mcp.access import AccessDenied
@@ -378,7 +379,8 @@ async def _finish(
         "notes": notes,
     }
     path_exists = path.exists()
-    doc.save(path, backup=not created)
+    with history.source("mcp", f"{'create' if created else 'update'}_{kind}"):
+        doc.save(path, backup=not created)
     return {
         **out,
         "saved": True,
@@ -386,6 +388,45 @@ async def _finish(
         "backup": f"{ref}.bak" if path_exists and not created else None,
         "diff": _diff(ref, old, new),
     }
+
+
+def history_of(ctx: ServerContext, name: str, kind: str, limit: int) -> dict[str, Any]:
+    _, ref, path = locate(ctx, name, kind)
+    fh = history.FileHistory(path)
+    versions = fh.versions()
+    cur = fh.current_hash()
+    shown = versions[-max(1, min(limit, 200)) :][::-1]
+    return {
+        "ref": ref,
+        "kind": kind,
+        "total": len(versions),
+        "versions": [
+            {
+                "version": v.label,
+                "time": v.time,
+                "size": v.size,
+                "hash": v.hash[:12],
+                "source": v.source,
+                "tag": v.tag,
+                "note": v.note,
+                "current": v.hash == cur,
+            }
+            for v in shown
+        ],
+    }
+
+
+def diff_of(
+    ctx: ServerContext, name: str, kind: str, a: str | None, b: str | None
+) -> dict[str, Any]:
+    _, ref, path = locate(ctx, name, kind)
+    try:
+        text = history.unified(path, a, b)
+    except history.HistoryError as e:
+        raise ValueError(str(e)) from None
+    if len(text) > MAX_DIFF_CHARS:
+        text = text[:MAX_DIFF_CHARS] + "\n... (diff shortened)\n"
+    return {"ref": ref, "kind": kind, "a": a or "previous", "b": b or "current", "diff": text}
 
 
 def register(server: MCPServer, ctx: ServerContext) -> None:
@@ -487,3 +528,38 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
 
         args = {"name": name, "yaml": yaml, "patch": patch, "profile": profile}
         return await audited(ctx, "update_flow", profile, args, go)
+
+    @server.tool()
+    async def file_history(name: str, kind: str = "job", limit: int = 20) -> dict[str, Any]:
+        """The saved versions of a job or flow file, newest first: version, time, where the
+        change came from (designer, code, mcp, import, restore...), tag and note. `kind` is
+        job or flow. Reads only."""
+
+        async def go() -> dict[str, Any]:
+            return history_of(ctx, name, _kind(kind), limit)
+
+        return await audited(
+            ctx, "file_history", None, {"name": name, "kind": kind, "limit": limit}, go
+        )
+
+    @server.tool()
+    async def file_diff(
+        name: str, a: str | None = None, b: str | None = None, kind: str = "job"
+    ) -> dict[str, Any]:
+        """Unified diff between two versions of a job or flow file. `a` and `b` are version
+        numbers (v3), tags, `previous` or `current` (the file now); by default the previous
+        version against the current file. Reads only."""
+
+        async def go() -> dict[str, Any]:
+            return diff_of(ctx, name, _kind(kind), a, b)
+
+        return await audited(
+            ctx, "file_diff", None, {"name": name, "a": a, "b": b, "kind": kind}, go
+        )
+
+
+def _kind(kind: str) -> str:
+    k = (kind or "job").strip().lower()
+    if k not in ("job", "flow"):
+        raise ValueError("kind is job or flow")
+    return k

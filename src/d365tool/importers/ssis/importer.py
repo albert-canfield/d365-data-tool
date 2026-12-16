@@ -31,6 +31,7 @@ from d365tool.importers.ssis.inventory import (
     load_project,
 )
 from d365tool.importers.ssis.profiling import convert_profiling, is_profiling_task
+from d365tool.jobs import history
 from d365tool.jobs.flow_models import Flow, walk
 from d365tool.jobs.io import dump_job
 from d365tool.jobs.models import FileAction, Job, Todo
@@ -441,7 +442,8 @@ def _control_flows(
             c.findings = validate_flow(c.flow, base_dir=pkg_dir, load_job=load_job)
             text = dump_flow(c.flow, _flow_header(c, len(c.errors)))
             c.file.parent.mkdir(parents=True, exist_ok=True)
-            c.file.write_text(text, encoding="utf-8")
+            with history.tracking(c.file, "import"):
+                c.file.write_text(text, encoding="utf-8")
             result.control_flows.append(c.file)
         result.control.append(c)
 
@@ -511,7 +513,9 @@ def import_ssis(path: Path, out_dir: Path, report_only: bool = False) -> ImportR
             if not report_only:
                 pkg_dir.mkdir(parents=True, exist_ok=True)
                 flow.file = pkg_dir / job_file(flow.job.job)
-                flow.file.write_text(dump_job(flow.job, _header(flow, crm_urls)), encoding="utf-8")
+                with history.tracking(flow.file, "import"):
+                    text = dump_job(flow.job, _header(flow, crm_urls))
+                    flow.file.write_text(text, encoding="utf-8")
                 for rel, code in flow.scripts.items():
                     target = pkg_dir / rel
                     target.parent.mkdir(parents=True, exist_ok=True)

@@ -9,6 +9,7 @@ import typer
 
 from d365tool.examples import HERE as EXAMPLES_DIR
 from d365tool.examples import examples
+from d365tool.jobs import history
 from d365tool.oscompat import user_path
 from d365tool.schema_export import schema_text
 
@@ -111,7 +112,8 @@ def _write(root: Path, rel: str, text: str, force: bool, done: list[str], kept: 
         kept.append(rel)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    with history.tracking(path, "cli"):
+        path.write_text(text, encoding="utf-8", newline="\n")
     done.append(rel)
 
 

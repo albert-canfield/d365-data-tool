@@ -1,0 +1,58 @@
+{% from "_ui.html" import icon, empty %}
+<div class="hist" id="hist-wrap">
+  {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+  {% if kept %}<div class="msg ok" role="status">Keeping the last {{ settings.keep }} versions per file.</div>{% endif %}
+  {% if versions %}
+  <form class="hist-compare" hx-get="/jobs/history/diff" hx-target="#diff-body" data-dialog-open="#diff-dlg" data-open-on="submit">
+    <input type="hidden" name="{{ kind }}" value="{{ ref }}">
+    <label class="small">Compare
+      <select name="a" aria-label="Older version">
+        {% for v in versions %}<option value="{{ v.id }}"{% if loop.index == 2 or (loop.length == 1) %} selected{% endif %}>{{ v.label }}{{ ' · ' ~ v.tag if v.tag }}</option>{% endfor %}
+      </select></label>
+    <label class="small">with
+      <select name="b" aria-label="Newer version">
+        <option value="current" selected>the file now</option>
+        {% for v in versions %}<option value="{{ v.id }}">{{ v.label }}{{ ' · ' ~ v.tag if v.tag }}</option>{% endfor %}
+      </select></label>
+    <button type="submit" class="secondary small">{{ icon('layers') }} Compare</button>
+  </form>
+  {% if outside %}<p class="msg info small">The file changed outside the app since the newest version; the next save keeps that content too.</p>{% endif %}
+  <ol class="hist-list">
+    {% for v in versions %}
+    {% set cur = v.hash == current_hash %}
+    <li class="hv{{ ' hv-cur' if cur }}">
+      <div class="hv-head">
+        <strong>{{ v.label }}</strong>
+        {% if cur %}<span class="badge ok">current</span>{% endif %}
+        {% if v.tag %}<span class="badge tagged" title="Tagged versions are never pruned">{{ icon('flag') }} {{ v.tag }}</span>{% endif %}
+        <span class="spacer"></span>
+        <span class="muted small" title="{{ v.time | ts }}">{{ v.time | ago }}</span>
+      </div>
+      <div class="hv-meta small muted">{{ v.source_label }} &middot; {{ '{:,}'.format(v.size) }} bytes{% if v.note %} &middot; <span class="hv-note">{{ v.note }}</span>{% endif %}</div>
+      <div class="hv-actions">
+        {% if not cur %}<button type="button" class="ghost small" hx-get="/jobs/history/diff?{{ q }}&a={{ v.id }}&b=current" hx-target="#diff-body" data-dialog-open="#diff-dlg" title="Changes from {{ v.label }} to the file now">{{ icon('layers') }} Diff</button>
+        <button type="button" class="ghost small" hx-get="/jobs/history/confirm-restore?{{ q }}&v={{ v.id }}" hx-target="#hist-confirm" title="Write {{ v.label }} back to the file">{{ icon('refresh') }} Restore</button>{% endif %}
+        <details class="pop hv-tag">
+          <summary class="btn ghost small" title="Tag or note">{{ icon('flag') }} {{ 'Edit tag' if v.tag else 'Tag' }}</summary>
+          <form class="popbody popform" hx-post="/jobs/history/tag?{{ q }}&v={{ v.id }}" hx-target="#hist-wrap" hx-swap="outerHTML">
+            <label class="small">Tag <input name="tag" value="{{ v.tag or '' }}" maxlength="60" placeholder="release-1.2" aria-label="Tag of {{ v.label }}"></label>
+            <label class="small">Note <input name="note" value="{{ v.note or '' }}" maxlength="500" placeholder="Why this version matters" aria-label="Note of {{ v.label }}"></label>
+            <small class="help">Tagged versions are never pruned. Clear the tag to remove it.</small>
+            <div class="row"><button type="submit" class="small">Save</button></div>
+          </form>
+        </details>
+        <a class="btn ghost small icon-only" href="/jobs/history/version?{{ q }}&v={{ v.id }}" title="Download {{ v.label }}" aria-label="Download {{ v.label }}">{{ icon('download') }}</a>
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+  <div id="hist-confirm"></div>
+  {% else %}
+    {% call empty('history', 'No versions yet', 'Each save keeps the content it replaces, so you can compare and restore. Saves from the designer, the Code view, MCP clients, SSIS import and bundles all count.') %}{% endcall %}
+  {% endif %}
+  <form class="hist-keep small" hx-post="/jobs/history/keep?{{ q }}" hx-target="#hist-wrap" hx-swap="outerHTML">
+    <label>Keep the last <input type="number" name="keep" min="1" max="10000" value="{{ settings.keep }}" aria-label="Versions to keep per file"> versions per file</label>
+    <button type="submit" class="ghost small">Apply</button>
+    <small class="help">Tagged versions are always kept. Stored in <code>.d365-history/</code> next to the file.</small>
+  </form>
+</div>

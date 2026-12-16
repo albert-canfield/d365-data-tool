@@ -1,0 +1,13 @@
+{% set m = res.manifest %}
+<div class="msg {{ 'info' if res.dry_run else 'ok' }}" role="status">
+  {{ 'Preview of' if res.dry_run else 'Imported' }} <strong>{{ m.name }}</strong> {{ m.version }}{% if m.created %} <span class="small">(made {{ m.created[:10] }})</span>{% endif %}:
+  {{ res.created | length }} new, {{ res.replaced | length }} replaced, {{ res.unchanged | length }} unchanged.
+  {% if res.replaced and not res.dry_run %}The replaced files' previous content is in their history.{% endif %}
+</div>
+{% if res.created or res.replaced %}
+<ul class="bundle-files small">
+  {% for f in res.created %}<li><span class="badge ok">new</span> <code>{{ f }}</code></li>{% endfor %}
+  {% for f in res.replaced %}<li><span class="badge">replaced</span> <code>{{ f }}</code></li>{% endfor %}
+</ul>
+{% endif %}
+{% if not res.dry_run and (res.created or res.replaced) %}<p class="small"><a href="/jobs">Refresh the list</a></p>{% endif %}

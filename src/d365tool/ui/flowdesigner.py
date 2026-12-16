@@ -24,7 +24,7 @@ from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import RedirectResponse, Response
 from starlette.routing import Route
 
 from d365tool.config import (
@@ -287,6 +287,11 @@ class FlowDesigner:
         self.tasks = FlowTasks()
 
     def routes(self) -> list[Route]:
+        from d365tool.ui.codeview import tag_routes
+
+        return tag_routes(self._routes(), "designer")
+
+    def _routes(self) -> list[Route]:
         return [
             Route("/flows/new", self.new_flow, methods=["POST"]),
             Route("/flows/edit", self.edit),
@@ -1106,14 +1111,10 @@ class FlowDesigner:
         return self.task_view(request, t)
 
     async def yaml_view(self, request: Request) -> Response:
-        from d365tool.ui.designer import yaml_highlight
-
+        """The old read-only YAML page: the Code view replaces it."""
         ref = self.ref(request)
-        path = self.ws.resolve(ref)
-        if not path.is_file():
-            raise HTTPException(404, f"No flow {ref}")
-        text = path.read_text(encoding="utf-8")
-        return self.ui.render(request, "yaml.html", ref=ref, code=yaml_highlight(text), flow=True)
+        url = self.url("/flows/code", flow=ref, profile=request.query_params.get("profile"))
+        return RedirectResponse(url, status_code=303)
 
 
 def _job_tasks(flow: Flow) -> list[Any]:

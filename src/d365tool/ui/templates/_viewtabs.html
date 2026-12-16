@@ -1,0 +1,6 @@
+{# Design | Code switch of the job and flow designers. Needs `kind` and `q` (the query string). #}
+{% set vt_code = request.url.path.endswith('/code') %}
+<nav class="seg viewtabs" aria-label="View">
+  <a href="/{{ kind }}s/edit?{{ q }}"{% if not vt_code %} aria-current="page"{% endif %} title="The diagram and the inspector">{{ icon('workflow') }} Design</a>
+  <a href="/{{ kind }}s/code?{{ q }}"{% if vt_code %} aria-current="page"{% endif %} title="The YAML file, with suggestions, validation and history" data-code-tab>{{ icon('code') }} Code</a>
+</nav>

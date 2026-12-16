@@ -1,0 +1,16 @@
+{% from "_ui.html" import icon %}
+{% if error %}<div class="msg err" role="alert">Fix the {{ kind }} first: {{ error }}</div>{% endif %}
+{% for it in items %}
+<section class="cmp">
+  <div class="cmp-head">
+    <strong>{{ it.name }}</strong>
+    <span class="badge">{{ it.kind }}</span>
+    {% if it.lang_label %}<span class="badge">{{ it.lang_label }}</span>{% endif %}
+    {% if it.link %}<a class="small" href="{{ it.link }}">{{ icon('code') }} Open</a>{% endif %}
+  </div>
+  {% if it.note %}<p class="small muted cmp-note">{{ it.note }}</p>{% endif %}
+  {% if it.code %}<pre class="cmp-code cm-s-default"{% if it.lang %} data-mode="{{ it.lang }}"{% endif %}>{{ it.code }}</pre>{% endif %}
+</section>
+{% else %}
+{% if not error %}<p class="muted small">{{ 'This job has no steps yet.' if kind == 'job' else 'No SQL, script or job tasks in this flow yet.' }}</p>{% endif %}
+{% endfor %}

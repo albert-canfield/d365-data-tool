@@ -8,12 +8,14 @@
 {% block body %}
 <script>document.documentElement.classList.add("nav-collapsed");</script>
 <script src="{{ asset('scripteditor.js') }}" defer></script>
+<script src="{{ asset('codeview.js') }}" defer></script>
 <div class="msgs">{% if saved %}<div class="msg ok" role="status">Saved as {{ ref }}. Run it when the dry run looks right.</div>{% endif %}{% if profile_error %}<div class="msg warn">{{ profile_error }}</div>{% endif %}</div>
 
 <div class="card dz-top" role="toolbar" aria-label="Job actions" data-debug-scope="job" data-debug-key="job:{{ ref }}" data-profile="{{ profile or '' }}">
   {% with name = op.data.job or ref %}{% include "_jobname.html" %}{% endwith %}
   {% if op.data.enabled is sameas false %}<span class="badge">disabled</span>{% endif %}
   {% if draft %}<span class="badge on">wizard draft</span>{% endif %}
+  {% if not draft %}{% with kind = 'job', q = jq %}{% include "_viewtabs.html" %}{% endwith %}{% endif %}
   <span class="dz-env" title="Runs against this environment">{{ icon('server') }} {{ profile or 'no environment' }}<span class="lbl">{% if profile %} &middot; {{ 'writes on' if writes else 'read-only' }}{% endif %}</span></span>
   <span class="spacer"></span>
   <button type="button" class="ghost small" data-palette-toggle aria-pressed="true" title="Show or hide the node palette">{{ icon('layers') }} Palette</button>
@@ -43,9 +45,10 @@
   <button type="button" class="small{{ ' danger' if writes }}" hx-post="/jobs/run?{{ jq }}" hx-target="#out"
     title="{{ 'Does a dry run first, then asks before writing to ' ~ profile if writes else 'The environment is read-only; use Dry run' }}">{{ icon('play') }} Run&hellip;</button>
   <span class="sep" aria-hidden="true"></span>
-  <a class="btn ghost small" href="/jobs/yaml?{{ jq }}" title="View YAML">{{ icon('code') }}<span class="lbl"> YAML</span></a>
+  {% if not draft %}<button type="button" class="ghost small" data-dialog-open="#hist-dlg" data-dialog-load="/jobs/history?{{ jq }}" data-dialog-target="#hist-body" title="Saved versions: compare, restore, tag">{{ icon('history') }}<span class="lbl"> History</span></button>{% endif %}
   <a class="btn ghost small" href="/jobs/download?{{ jq }}" title="Download YAML">{{ icon('download') }}<span class="lbl"> Download</span></a>
 </div>
+{% if not draft %}{% with q = jq %}{% include "_history_dialog.html" %}{% endwith %}{% endif %}
 
 {% include "_debugbar.html" %}
 <div class="designer grow">

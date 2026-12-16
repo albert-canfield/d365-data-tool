@@ -317,3 +317,22 @@ async def test_falls_back_to_offline_when_environment_is_not_open(server, jobs):
     out = ok(await call(server, "create_job", {"name": "dv", "yaml": DV_JOB}))
     assert out["checked"] == "offline" and out["notes"]
     assert json.dumps(out)
+
+
+async def test_updates_are_versioned_and_history_tools_read_them(server, jobs):
+    ok(await call(server, "create_job", {"name": "contoso-people", "yaml": JOB}))
+    new = JOB.replace("SELECT lastname FROM people", "SELECT lastname FROM people WHERE 1 = 1")
+    ok(await call(server, "update_job", {"name": "contoso-people", "yaml": new}))
+    hist = ok(await call(server, "file_history", {"name": "contoso-people"}))
+    assert hist["ref"] == "contoso-people.yaml" and hist["total"] == 2
+    newest, oldest = hist["versions"]
+    assert newest["source"] == "mcp" and newest["current"] and newest["note"] == "update_job"
+    assert oldest["version"] == "v1" and not oldest["current"]
+    diff = ok(await call(server, "file_diff", {"name": "contoso-people"}))
+    assert "+    sql: SELECT lastname FROM people WHERE 1 = 1" in diff["diff"]
+    assert diff["a"] == "previous" and diff["b"] == "current"
+    msg = refused(await call(server, "file_diff", {"name": "contoso-people", "a": "v9"}))
+    assert "no version" in msg
+    assert "kind is job or flow" in refused(
+        await call(server, "file_history", {"name": "contoso-people", "kind": "x"})
+    )

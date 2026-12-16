@@ -178,25 +178,6 @@ def validation_messages(e: Exception) -> list[str]:
     return [str(e)]
 
 
-def yaml_highlight(text: str) -> Markup:
-    out = []
-    for line in text.splitlines():
-        m = re.match(r"^(\s*)(- )?([^\s#:'\"][^:#]*?|\"[^\"]*\"|'[^']*')(:)(\s|$)(.*)$", line)
-        if line.lstrip().startswith("#"):
-            out.append(f'<span class="y-c">{escape(line)}</span>')
-        elif m:
-            ind, dash, key, colon, sp, rest = m.groups()
-            val, _, comment = rest.partition(" #")
-            html = f'{escape(ind)}{escape(dash or "")}<span class="y-k">{escape(key)}</span>'
-            html += f'{colon}{escape(sp)}<span class="y-v">{escape(val)}</span>'
-            if comment:
-                html += f'<span class="y-c"> #{escape(comment)}</span>'
-            out.append(html)
-        else:
-            out.append(str(escape(line)))
-    return Markup("\n".join(out))
-
-
 def sniff_csv(path: Path) -> dict[str, Any]:
     """Delimiter and encoding for a new CSV source."""
     raw = path.read_bytes()[:65536]
@@ -1225,12 +1206,10 @@ class Designer:
         return self.task_view(request, t)
 
     async def yaml_view(self, request: Request) -> Response:
+        """The old read-only YAML page: the Code view replaces it."""
         ref = self.ref(request)
-        path = self.ws.resolve(ref)
-        if not path.is_file():
-            raise HTTPException(404, f"No job {ref}")
-        text = path.read_text(encoding="utf-8")
-        return self.render(request, "yaml.html", ref=ref, code=yaml_highlight(text))
+        profile = request.query_params.get("profile")
+        return RedirectResponse(self.url("/jobs/code", job=ref, profile=profile), status_code=303)
 
     async def download(self, request: Request) -> Response:
         ref = self.ref(request)
@@ -1651,6 +1630,12 @@ class Designer:
         return await handler(self, request)
 
     def routes(self) -> list[Route]:
+        from d365tool.ui.codeview import CodeView, tag_routes
+
+        sources = {"/jobs/mapping": "mapping", "/wizard": "wizard"}
+        return tag_routes(self._routes(), "designer", sources) + CodeView(self).routes()
+
+    def _routes(self) -> list[Route]:
         return [
             Route("/jobs", self.workspace),
             Route("/jobs/new", self.new_job, methods=["POST"]),

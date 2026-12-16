@@ -1,0 +1,31 @@
+{% from "_ui.html" import icon %}
+<div class="diffview">
+  <div class="diff-head">
+    <div class="diff-side"><strong>{{ a.label }}</strong>{% if a.tag %} <span class="badge tagged">{{ a.tag }}</span>{% endif %}
+      <span class="muted small">{{ a.source_label }} &middot; {{ a.time | ts }}</span></div>
+    <div class="diff-side"><strong>{{ b.label if b else 'The file now' }}</strong>{% if b and b.tag %} <span class="badge tagged">{{ b.tag }}</span>{% endif %}
+      {% if b %}<span class="muted small">{{ b.source_label }} &middot; {{ b.time | ts }}</span>{% endif %}</div>
+  </div>
+  {% if rows %}
+  <p class="small muted diff-sum"><span class="d-plus">+{{ adds }}</span> <span class="d-minus">&minus;{{ dels }}</span> lines</p>
+  <div class="tablewrap diff-wrap"><table class="diff" aria-label="Differences, {{ a.label }} on the left">
+    <colgroup><col class="dn"><col class="dt"><col class="dn"><col class="dt"></colgroup>
+    <tbody>
+    {% for r in rows %}
+    {% if r.kind == 'gap' %}<tr class="d-gap"><td colspan="4">&hellip; {{ r.left }} &hellip;</td></tr>
+    {% else %}<tr class="d-{{ r.kind }}">
+      <td class="dn">{{ r.left_no or '' }}</td><td class="dt{{ ' d-old' if r.kind in ('del', 'change') }}">{% if r.left_no %}<code>{{ r.left }}</code>{% endif %}</td>
+      <td class="dn">{{ r.right_no or '' }}</td><td class="dt{{ ' d-new' if r.kind in ('add', 'change') }}">{% if r.right_no %}<code>{{ r.right }}</code>{% endif %}</td>
+    </tr>{% endif %}
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No differences.</p>
+  {% endif %}
+  <div class="row diff-actions">
+    {% if b is none and rows %}<button type="button" class="secondary small" hx-get="/jobs/history/confirm-restore?{{ q }}&v={{ a.id }}" hx-target="#diff-confirm">{{ icon('refresh') }} Restore {{ a.label }}</button>{% endif %}
+    <a class="btn ghost small" href="/jobs/history/version?{{ q }}&v={{ a.id }}">{{ icon('download') }} Download {{ a.label }}</a>
+  </div>
+  <div id="diff-confirm"></div>
+</div>

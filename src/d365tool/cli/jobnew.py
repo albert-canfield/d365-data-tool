@@ -10,6 +10,7 @@ import typer
 
 from d365tool.cli._common import ProfileOpt, console, fail, load_profile, make_client
 from d365tool.cli._common import run as arun
+from d365tool.jobs import history
 from d365tool.jobs.io import dump_job
 from d365tool.jobs.models import ColumnMap, DataverseChangesSource, Job
 from d365tool.metadata.models import AttributeMeta, EntityMeta
@@ -245,7 +246,8 @@ def copy(
         f"Copies {entity} from profile '{from_profile}' to '{to_profile}'.\n"
         f"Check it with: d365 validate {path.name}; preview with: d365 run {path.name} --dry-run"
     )
-    path.write_text(dump_job(job, header=header), encoding="utf-8")
+    with history.tracking(path, "cli"):
+        path.write_text(dump_job(job, header=header), encoding="utf-8")
     console.print(f"Wrote {path} ({len(job.destinations[0].columns)} columns).")
     for n in notes:
         console.print(f"- {n}", soft_wrap=True)

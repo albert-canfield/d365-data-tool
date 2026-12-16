@@ -41,6 +41,7 @@ def test_guide_lists_the_expected_pages():
         "queries",
         "jobs",
         "flows",
+        "versions",
         "running-safely",
         "connectors",
         "scheduling",
