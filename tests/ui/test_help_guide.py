@@ -45,6 +45,7 @@ def test_guide_lists_the_expected_pages():
         "connectors",
         "scheduling",
         "ssis",
+        "solutions",
         "mcp",
         "cli",
         "reference",

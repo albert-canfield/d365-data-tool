@@ -10,6 +10,7 @@ pages:
   - {slug: connectors, title: Connectors, icon: plug, summary: Every source and destination, data connections and the optional extras they need.}
   - {slug: scheduling, title: Scheduling, icon: clock, summary: launchd, cron and Task Scheduler, locks and unattended runs.}
   - {slug: ssis, title: SSIS import and export, icon: upload, summary: What imports, script components, and the C# to Python converter.}
+  - {slug: solutions, title: Solutions, icon: package, summary: List and compare solutions across environments, components, export, guarded import and upgrade, and publishing.}
   - {slug: mcp, title: MCP server, icon: plug, summary: Off by default; switches, write approvals and the call log.}
   - {slug: cli, title: CLI reference, icon: terminal, summary: Every d365 command and option, generated from the command line itself.}
   - {slug: reference, title: Cheat sheets and shortcuts, icon: keyboard, special: reference, sections: [{id: keys, title: Keyboard shortcuts}, {id: sql, title: SQL cheat sheet}, {id: fetchxml, title: FetchXML cheat sheet}, {id: about, title: About}], summary: Keyboard shortcuts, the SQL and FetchXML cheat sheets, and about this app.}

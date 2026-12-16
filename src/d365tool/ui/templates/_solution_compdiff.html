@@ -1,0 +1,22 @@
+{% from "_ui.html" import icon %}
+<section class="card sol-compdiff" aria-label="Component differences">
+  <div class="card-head"><h2>{{ unique }}: {{ a }} &rarr; {{ b }}</h2>
+    <small class="muted">{{ count_a }} components in {{ a }}, {{ count_b }} in {{ b }}</small></div>
+  {% if not diff.added and not diff.removed %}
+  <p class="msg ok">{{ icon('check-circle') }} The same components in both environments.</p>
+  {% else %}
+  <div class="sol-diffcols">
+  {% for side, title, cls in [('added', 'Only in ' ~ b, 'v-newer'), ('removed', 'Only in ' ~ a, 'v-missing')] %}
+    <div class="sol-diffcol">
+      <h3>{{ title }} <span class="badge sol-v {{ cls }}">{{ counts[side] }}</span></h3>
+      {% for g in diff[side] %}
+      <p class="sol-dgroup"><strong>{{ g.label }}</strong> <small class="muted">{{ g['items'] | length }}</small></p>
+      <ul class="sol-dlist">{% for c in g['items'] %}<li>{{ c.label }} <small class="muted">{{ c.type_name }}{% if c.parent %} &middot; {{ c.parent }}{% endif %}</small></li>{% endfor %}</ul>
+      {% else %}
+      <p class="muted">None.</p>
+      {% endfor %}
+    </div>
+  {% endfor %}
+  </div>
+  {% endif %}
+</section>

@@ -1,0 +1,16 @@
+{% from "_ui.html" import icon %}
+{% from "_solution_ui.html" import write_confirm %}
+<div id="sol-publish-box">
+<form class="msg warn confirm" role="alertdialog" aria-labelledby="sp-title" hx-post="/solutions/publish" hx-target="#sol-publish-box" hx-swap="outerHTML">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="profile" value="{{ profile }}">
+  <p id="sp-title"><strong>Publish all customizations in {{ env.name }}?</strong></p>
+  <p>Makes every unpublished change to forms, views, site maps and other components live for all users. It can take a few minutes.</p>
+  {{ write_confirm(env, 'Publishing') }}
+  {% if error is defined and error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+  <div class="row">
+    <button class="danger" type="submit">Publish all</button>
+    <button class="secondary" type="button" onclick="this.closest('#sol-publish-box').remove()">Cancel</button>
+  </div>
+</form>
+</div>

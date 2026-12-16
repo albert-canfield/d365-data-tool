@@ -29,6 +29,7 @@ SECTIONS: list[tuple[str, str, str, str, str]] = [
     # (id, label, path, icon, group)
     ("home", "Home", "/", "home", ""),
     ("explorer", "Explorer", "/explorer", "table", "Data"),
+    ("solutions", "Solutions", "/solutions", "package", "Data"),
     ("query", "SQL Query", "/query", "terminal", "Data"),
     ("fetch", "FetchXML Builder", "/fetch", "code", "Data"),
     ("jobs", "Jobs", "/jobs", "workflow", "Automate"),
@@ -40,9 +41,10 @@ SECTIONS: list[tuple[str, str, str, str, str]] = [
     ("environments", "Environments", "/connections", "server", "bottom"),
     ("help", "Help", "/help", "help", "bottom"),
 ]
-PROFILE_SECTIONS = {"explorer", "query", "fetch", "jobs", "wizard", "runs", "home"}
+PROFILE_SECTIONS = {"explorer", "solutions", "query", "fetch", "jobs", "wizard", "runs", "home"}
 SECTION_PREFIXES = [
     ("/explorer", "explorer"),
+    ("/solutions", "solutions"),
     ("/query", "query"),
     ("/fetch", "fetch"),
     ("/jobs", "jobs"),
@@ -59,6 +61,7 @@ SECTION_PREFIXES = [
 # Pages that need a GET-able landing page when the environment is switched after a POST.
 GET_HOMES = {
     "explorer": "/explorer",
+    "solutions": "/solutions",
     "query": "/query",
     "fetch": "/fetch",
     "jobs": "/jobs",

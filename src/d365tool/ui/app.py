@@ -564,6 +564,7 @@ def create_app(
     from d365tool.ui.querytools import QueryTools
     from d365tool.ui.runview import RunActions
     from d365tool.ui.schedules import Schedules
+    from d365tool.ui.solutions import SolutionsPage
     from d365tool.ui.ssisimport import SsisImport
 
     ui = UI(default_profile, client_factory, token)
@@ -578,6 +579,7 @@ def create_app(
     )
     onboarding = Onboarding(ui)
     connections = Connections(ui)
+    solutions = SolutionsPage(ui)
 
     async def http_error(request: Request, exc: Exception) -> Response:
         assert isinstance(exc, HTTPException)
@@ -594,6 +596,7 @@ def create_app(
         Route("/explorer", ui.explorer),
         Route("/explorer/entities", ui.entities, methods=["GET", "POST"]),
         Route("/explorer/entity/{entity}", ui.entity, methods=["GET", "POST"]),
+        *solutions.routes(),
         Route("/query", ui.query_page),
         Route("/query/explain", ui.explain, methods=["POST"]),
         Route("/query/run", ui.run, methods=["POST"]),
@@ -630,6 +633,7 @@ def create_app(
     app.state.run_actions = run_actions
     app.state.onboarding = onboarding
     app.state.connections = connections
+    app.state.solutions = solutions
     return app
 
 

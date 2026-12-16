@@ -1,0 +1,78 @@
+{% from "_ui.html" import icon, empty %}
+{% set groups = d.groups %}
+<div class="tabs" role="tablist" aria-label="Solution contents" data-remember="solcontents">
+  <button type="button" role="tab" id="stab-comp" data-tab="comp" aria-controls="sp-comp" aria-selected="true">Components <span class="badge">{{ d.components | length }}</span></button>
+  <button type="button" role="tab" id="stab-env" data-tab="env" aria-controls="sp-env" aria-selected="false" tabindex="-1">Environment variables <span class="badge">{{ d.env_vars | length }}</span></button>
+  <button type="button" role="tab" id="stab-conn" data-tab="conn" aria-controls="sp-conn" aria-selected="false" tabindex="-1">Connection references <span class="badge">{{ d.conn_refs | length }}</span></button>
+</div>
+<div class="tabbody">
+<div role="tabpanel" id="sp-comp" aria-labelledby="stab-comp">
+  {% if groups %}
+  <div class="toolbar-row sol-comp-tools">
+    <input type="search" placeholder="Filter components" aria-label="Filter components" data-filter="#sol-comp-table" data-count="#sol-comp-count">
+    <span class="muted" id="sol-comp-count"></span>
+    <span class="stats inline">{% for g in groups %}<a class="stat" href="#sg-{{ g.id }}"><span class="v">{{ g['items'] | length }}</span><span class="k">{{ g.label }}</span></a>{% endfor %}</span>
+  </div>
+  <div class="tablewrap limit"><table id="sol-comp-table" class="sol-comp">
+    <thead><tr><th>Name</th><th>Type</th><th>Table</th><th>Id</th></tr></thead>
+    <tbody>
+    {% for g in groups %}
+      <tr class="sol-group-row" id="sg-{{ g.id }}"><th colspan="4" scope="colgroup">{{ g.label }} <small class="muted">{{ g['items'] | length }}</small></th></tr>
+      {% for c in g['items'] %}
+      <tr>
+        <td>{% if c.name %}<strong>{{ c.name }}</strong>{% if c.schema_name and c.schema_name != c.name %} <small class="muted">{{ c.schema_name }}</small>{% endif %}{% else %}<span class="muted">(name not read)</span>{% endif %}</td>
+        <td>{{ c.type_name }}{% if c.managed is not none %} <small class="muted">{{ 'managed' if c.managed else 'unmanaged' }}</small>{% endif %}</td>
+        <td>{{ c.parent }}</td>
+        <td><code class="muted">{{ c.object_id }}</code></td>
+      </tr>
+      {% endfor %}
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <small class="help">Read from {{ 'the solution component summary' if d.source == 'summary' else 'solutioncomponent, with names looked up where it is quick (columns and some types show their id only)' }}.</small>
+  {% else %}
+  {% call empty('package', 'No components', 'This solution is empty.') %}{% endcall %}
+  {% endif %}
+</div>
+<div role="tabpanel" id="sp-env" aria-labelledby="stab-env" hidden>
+  {% if d.env_vars %}
+  <div class="tablewrap"><table class="sol-env">
+    <thead><tr><th>Schema name</th><th>Type</th><th>Current value</th><th>Default value</th></tr></thead>
+    <tbody>
+    {% for v in d.env_vars %}
+    <tr>
+      <td><strong>{{ v.display_name or v.schema_name }}</strong>{% if v.display_name %} <small class="muted">{{ v.schema_name }}</small>{% endif %}</td>
+      <td>{{ v.type }}</td>
+      {% if v.secret %}
+      <td colspan="2"><span class="badge">{{ icon('lock') }} secret</span> <small class="muted">Secret values are never read or shown.</small></td>
+      {% else %}
+      <td>{% if v.has_value %}<code>{{ v.value }}</code>{% else %}<span class="muted">not set (uses the default)</span>{% endif %}</td>
+      <td>{% if v.default is not none %}<code>{{ v.default }}</code>{% endif %}</td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No environment variables in this solution.</p>
+  {% endif %}
+</div>
+<div role="tabpanel" id="sp-conn" aria-labelledby="stab-conn" hidden>
+  {% if d.conn_refs %}
+  <div class="tablewrap"><table class="sol-conn">
+    <thead><tr><th>Connection reference</th><th>Connector</th><th>Connection</th></tr></thead>
+    <tbody>
+    {% for r in d.conn_refs %}
+    <tr>
+      <td><strong>{{ r.display_name or r.logical_name }}</strong>{% if r.display_name %} <small class="muted">{{ r.logical_name }}</small>{% endif %}</td>
+      <td>{{ r.connector }}</td>
+      <td>{% if r.connected %}<span class="badge ok">{{ icon('check') }} set</span>{% else %}<span class="badge on">not set</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No connection references in this solution.</p>
+  {% endif %}
+</div>
+</div>
