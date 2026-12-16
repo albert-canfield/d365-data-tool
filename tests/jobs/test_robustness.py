@@ -659,3 +659,40 @@ def test_workers_can_find_the_package():
     )
     assert r.returncode == 0, r.stderr
     assert os.path.exists(sys.executable)
+
+
+async def test_every_connection_is_closed_when_one_fails_to(store, client, profile, tmp_path):
+    from d365tool.jobs.runner import Conn, JobRunner
+
+    closed: list[str] = []
+
+    class Client:
+        def __init__(self, name: str, fail: bool):
+            self.name, self.fail = name, fail
+
+        async def aclose(self) -> None:
+            closed.append(self.name)
+            if self.fail:
+                raise OSError("connection reset")
+
+    class FakeStore:
+        def __init__(self, name: str):
+            self.name = name
+
+        def close(self) -> None:
+            closed.append(f"store {self.name}")
+
+    runner = JobRunner(
+        load_job(CSV_JOB.replace("MODE", "overwrite")),
+        profile_name="dev",
+        profile=profile,
+        store=store,
+        client=client,
+    )
+    for name, fail in (("a", True), ("b", False)):
+        runner._conns[name] = Conn(
+            name, profile, Client(name, fail), FakeStore(name), None, None, owned=True
+        )
+    with pytest.raises(OSError, match="connection reset"):
+        await runner._close_conns()
+    assert closed == ["a", "store a", "b", "store b"]

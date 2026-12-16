@@ -665,16 +665,28 @@ class JobRunner:
         return conn
 
     async def _close_conns(self) -> None:
+        """Close the connections the run opened; one that fails to close doesn't keep the
+        others open (the first error is raised after)."""
+        errors: list[Exception] = []
+
+        async def close(aclose: Callable[[], Any], store: Store | None) -> None:
+            try:
+                await aclose()
+            except Exception as e:  # noqa: BLE001 - every connection gets closed
+                errors.append(e)
+            finally:
+                if store is not None:
+                    store.close()
+
         for oc in self._odata.values():
-            await oc.client.aclose()
-            if oc.owned_store:
-                oc.store.close()
+            await close(oc.client.aclose, oc.store if oc.owned_store else None)
         self._odata = {}
         for c in self._conns.values():
             if c.owned:
-                await c.client.aclose()
-                c.store.close()
+                await close(c.client.aclose, c.store)
         self._conns = {k: c for k, c in self._conns.items() if not c.owned}
+        if errors:
+            raise errors[0]
 
     def _check_profiles(self) -> None:
         """Refuse a real run that writes through a read-only `profile:` override, and any
