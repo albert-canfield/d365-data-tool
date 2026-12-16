@@ -32,6 +32,8 @@ MS = (
     "Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights "
     "Reserved; http://www.microsoft.com/sql/support"
 )
+# Fuzzy Lookup output ColumnType.
+FL_SIMILARITY, FL_CONFIDENCE, FL_COLUMN_SIMILARITY = 1, 2, 3
 # Fuzzy Grouping output ColumnType.
 KEY_IN, KEY_OUT, SIMILARITY, COLUMN_SIMILARITY, PASS_THROUGH, CANONICAL = 1, 2, 3, 4, 5, 6
 SCD_OUTPUTS = {
@@ -71,14 +73,14 @@ def _component(fb: FlowBuilder, s: Step, class_id: str, label: str, version: int
     )
 
 
-def _connection(fb: FlowBuilder, c: Component) -> None:
+def _connection(fb: FlowBuilder, c: Component, conn_name: str = "OleDbConnection") -> None:
     cm = next((x for x in fb.pkg.connections if x.name == REFERENCE_DB), None)
     if cm is None:
         cm = ConnectionManager(
             REFERENCE_DB, "OLEDB", fb.pkg.ids.guid(f"cm:{fb.pkg.name}:{REFERENCE_DB}"), OLEDB_STRING
         )
         fb.pkg.connections.append(cm)
-    c.connections.append(("OleDbConnection", cm.ref_id, cm.component_id))
+    c.connections.append((conn_name, cm.ref_id, cm.component_id))
 
 
 def _readers(fb: FlowBuilder, tables: set[str]) -> list[str]:
@@ -117,7 +119,7 @@ def fuzzy_lookup(fb: FlowBuilder, s: Step) -> None:
         raise NotMappable("a copied reference column has an input column's name")
     for a in [*t.match, *t.block]:
         src.col(a)
-    c = fb.add(_component(fb, s, "Microsoft.BestMatch", "Fuzzy Lookup", 1))
+    c = fb.add(_component(fb, s, "Microsoft.FuzzyLookup", "Fuzzy Lookup", 5))
     c.props = [
         prop("ReferenceTableName", _sql_table(table_ref(t.reference))),
         prop("MinSimilarity", repr(float(t.threshold)), "System.Double"),
@@ -145,19 +147,35 @@ def fuzzy_lookup(fb: FlowBuilder, s: Step) -> None:
     result: dict[str, OutCol] = {}
     for n, col in src.cols.items():
         oc = _col(o, n, col.kind)
-        oc.props = [prop("SourceInputColumnLineageID", "#{" + col.lineage + "}", containsID="true")]
+        oc.props = [
+            prop("SourceInputColumnLineageID", "#{" + col.lineage + "}", containsID="true"),
+            prop("ColumnType", 0, typeConverter="ColumnType"),
+        ]
         result[n] = oc
     for n, r in copy.items():
         oc = _col(o, n, ANY)
-        oc.props = [prop("CopyFromReferenceColumn", r)]
+        oc.props = [
+            prop("CopyFromReferenceColumn", r),
+            prop("ColumnType", 0, typeConverter="ColumnType"),
+        ]
         result[n] = oc
-    result[t.score_column] = _col(o, t.score_column, NUM)
+
+    def added(name: str, ctype: int, source: Any = None) -> None:
+        oc = _col(o, name, NUM)
+        oc.props = []
+        if source is not None:
+            oc.props.append(
+                prop("SourceInputColumnLineageID", "#{" + source.lineage + "}", containsID="true")
+            )
+        oc.props.append(prop("ColumnType", ctype, typeConverter="ColumnType"))
+        result[name] = oc
+
+    added(t.score_column, FL_SIMILARITY)
     if t.confidence_column:
-        result[t.confidence_column] = _col(o, t.confidence_column, NUM)
+        added(t.confidence_column, FL_CONFIDENCE)
     if t.similarity_prefix:
         for a in t.match:
-            n = f"{t.similarity_prefix}{a}"
-            result[n] = _col(o, n, NUM)
+            added(f"{t.similarity_prefix}{a}", FL_COLUMN_SIMILARITY, src.col(a))
     fb.flow.assign(c)
     fb.connect(src, inp)
     st = Stream(Feed(fb.flow, o), result)
@@ -179,7 +197,7 @@ def fuzzy_group(fb: FlowBuilder, s: Step) -> None:
     if t.weights:
         raise NotMappable("column weights")
     readers = _readers(fb, {s.name.lower()})
-    c = fb.add(_component(fb, s, "Microsoft.Grouping", "Fuzzy Grouping", 1))
+    c = fb.add(_component(fb, s, "Microsoft.FuzzyGrouping", "Fuzzy Grouping", 3))
     c.props = [
         prop("MinSimilarity", repr(float(t.threshold)), "System.Double"),
         prop("Exhaustive", False),
@@ -198,6 +216,7 @@ def fuzzy_group(fb: FlowBuilder, s: Step) -> None:
             props=[
                 prop("ToBeCleaned", cleaned),
                 prop("ExactFuzzy", 1 if n.lower() in exact else 2),
+                prop("LeadingTrailingNumeralsSignificant", 0),
                 prop("MinSimilarity", "0", "System.Double"),
                 prop("FuzzyComparisonFlags", 0),
             ],
@@ -209,9 +228,7 @@ def fuzzy_group(fb: FlowBuilder, s: Step) -> None:
         oc = _col(o, name, kind)
         oc.props = [prop("ColumnType", ctype, typeConverter="ColumnType")]
         if lineage:
-            oc.props.append(
-                prop("SourceInputColumnLineageID", "#{" + lineage + "}", containsID="true")
-            )
+            oc.props.append(prop("InputId", "#{" + lineage + "}", containsID="true"))
         result[name] = oc
 
     for n, col in src.cols.items():
@@ -254,7 +271,7 @@ def scd(fb: FlowBuilder, s: Step) -> None:
     cols = {k.lower(): "key" for k in t.keys} | {k.lower(): v for k, v in t.columns.items()}
     for x in [*t.keys, *t.columns]:
         src.col(x)
-    c = fb.add(_component(fb, s, "Microsoft.SCD", "Slowly Changing Dimension", 1))
+    c = fb.add(_component(fb, s, "Microsoft.SCD", "Slowly Changing Dimension", 3))
     if t.current_column:
         v = t.current_value
         lit = str(int(v)) if isinstance(v, bool | int) else "'" + str(v).replace("'", "''") + "'"
@@ -273,14 +290,14 @@ def scd(fb: FlowBuilder, s: Step) -> None:
         prop("EnableInferredMember", t.inferred_member),
         prop("InferredMemberIndicator", t.inferred_column or ""),
     ]
-    _connection(fb, c)
+    _connection(fb, c, "LookupConnection")
     inp = c.input("Slowly Changing Dimension Input")
     for n, col in src.cols.items():
         role = cols.get(n.lower(), "other")
         code = int(SCD_COLUMN_CODES[role])
         inp.use(col, props=[prop("ColumnType", code, typeConverter="ColumnType")])
     for out, label in SCD_OUTPUTS.items():
-        o = c.output(label, sync=inp)
+        o = c.output(label, sync=inp, **({"exclusionGroup": "2"} if out == "type2" else {}))
         fb.register(s.name + OUTPUT_SEP + out, _sync(Feed(fb.flow, o), src))
     fb.flow.assign(c)
     fb.connect(src, inp)

@@ -170,3 +170,31 @@ def test_data_profiling_task(tmp_path):
     assert "ValueInclusionProfileRequest" in reasons and "sales_db" in reasons
     flow_text = res.control_flows[0].read_text(encoding="utf-8")
     assert "type: job" in flow_text and f"{job.job}.yaml" in flow_text
+
+
+def test_data_profiling_task_designer_shape(tmp_path):
+    xml = PROFILE_XML.replace(
+        '<Column IsWildCard="true" />', '<Column IsWildCard="false" ColumnName="Email" />'
+    )
+    pkg = b.Package("Quality")
+    pkg.cm(
+        "Sales DB",
+        "ADO.NET:System.Data.SqlClient.SqlConnection",
+        "{00000000-0000-0000-0000-0000000000E1}",
+        "Data Source=sql01;Initial Catalog=Sales",
+    )
+    pkg.file_cm(
+        "Profile.xml", "C:\\Profiles\\customer.xml", "{00000000-0000-0000-0000-0000000000E2}"
+    )
+    data = (
+        '<DataProfilingTaskData Destination="Profile.xml" OverwriteDestination="True">'
+        f"<ProfileInput>{xml.replace('&', '&amp;').replace('<', '&lt;')}</ProfileInput>"
+        "</DataProfilingTaskData>"
+    )
+    pkg.add_exec(b.Exec("Profile Customers", "Microsoft.DataProfilingTask", data))
+    res = _import(tmp_path, "Quality2", pkg.xml())
+    (flow,) = res.flows
+    src = flow.job.sources["customer"]
+    assert src.query == "SELECT [Email] FROM [dbo].[Customer]"
+    (step,) = flow.job.steps
+    assert step.transform.file == "./out/customer.json"

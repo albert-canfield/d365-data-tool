@@ -1,6 +1,6 @@
 """SSIS Data Profiling Task -> a job that reads each profiled table and profiles it.
 
-The task's profile requests (ProfileInputXml) name tables of ADO.NET connections; each
+The task's profile requests (the ProfileInput element) name tables of ADO.NET connections; each
 table becomes a `sqlserver` source and a `profile` step. Candidate key and functional
 dependency thresholds carry over; the XML output file becomes a JSON profile next to it.
 Value inclusion has no equivalent and becomes a TODO.
@@ -79,10 +79,11 @@ def _requests(xml: str) -> tuple[list[_Table], list[str]]:
         t = tables.setdefault(key, _Table(ds, key[1], key[2]))
         t.kinds.add(kind)
         for col in (x for x in req.iter() if _local(x.tag) == "Column"):
+            name = col.get("ColumnName") or col.get("Name")
             if (col.get("IsWildCard") or "").lower() == "true":
                 t.wildcard = True
-            elif col.get("Name") and col.get("Name") not in t.columns:
-                t.columns.append(col.get("Name") or "")
+            elif name and name not in t.columns:
+                t.columns.append(name)
         for x in req.iter():
             tag = _local(x.tag)
             if tag == "KeyStrengthThreshold":

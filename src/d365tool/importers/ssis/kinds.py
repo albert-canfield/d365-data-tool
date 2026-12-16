@@ -37,6 +37,8 @@ _BY_SUFFIX = {
     "CopyMap": "copy_column",
     "CharacterMap": "character_map",
     "Lineage": "audit",
+    "FuzzyLookup": "fuzzy_lookup",
+    "FuzzyGrouping": "fuzzy_grouping",
     "BestMatch": "fuzzy_lookup",
     "Grouping": "fuzzy_grouping",
     "SCD": "scd",

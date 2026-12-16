@@ -421,6 +421,10 @@ def _parse_executable(el: ET.Element) -> Executable:
                         ex.task_data[_local(x.tag)] = (x.text or "").strip()
             elif tag in TASK_DATA_TAGS:
                 ex.task_data = _safe_attrs(child)
+                if tag == "DataProfilingTaskData":
+                    for x in child:
+                        if _local(x.tag) == "ProfileInput" and (x.text or "").strip():
+                            ex.task_data["ProfileInputXml"] = x.text or ""
                 if tag == "ScriptProject":
                     code = _script_code(child)
                     if code:

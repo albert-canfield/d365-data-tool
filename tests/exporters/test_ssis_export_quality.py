@@ -86,7 +86,7 @@ def test_quality_components_are_native_and_round_trip(tmp_path):
     root = ET.fromstring(pkg)
     comps = {c.get("componentClassID"): c for c in root.iter("component")}
 
-    fl = comps["Microsoft.BestMatch"]
+    fl = comps["Microsoft.FuzzyLookup"]
     assert _props(fl)["ReferenceTableName"] == "[dbo].[accounts]"
     assert _props(fl)["MinSimilarity"] == "0.85"
     outs = [c.get("name") for c in fl.iter("outputColumn")]
@@ -101,7 +101,7 @@ def test_quality_components_are_native_and_round_trip(tmp_path):
         "Package.ConnectionManagers[Reference database]"
     )
 
-    fg = comps["Microsoft.Grouping"]
+    fg = comps["Microsoft.FuzzyGrouping"]
     types = {c.get("name"): _props(c).get("ColumnType") for c in fg.iter("outputColumn")}
     assert (types["_key_in"], types["_key_out"], types["_score"]) == ("1", "2", "3")
     assert (types["company_clean"], types["_Similarity_company"], types["id"]) == ("6", "4", "5")
