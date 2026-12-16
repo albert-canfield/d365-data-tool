@@ -6,6 +6,7 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import re
 import secrets
 from collections.abc import Callable
@@ -57,6 +58,7 @@ BAD_STATUSES = ("failed", "interrupted", "completed_with_errors")
 LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]", "::1", "testserver"]
 
 ClientFactory = Callable[[Profile], DataverseClient]
+log = logging.getLogger("d365tool.ui")
 
 
 def describe_error(e: BaseException) -> str:
@@ -65,8 +67,28 @@ def describe_error(e: BaseException) -> str:
     if isinstance(e, SqlTranslationError | DataverseError | ConfigError | ValueError):
         return str(e)
     if type(e).__module__.startswith("azure"):
-        return f"Sign-in failed: {e}"
+        detail = _auth_detail(e)
+        log.warning("sign-in failed: %s", detail, exc_info=e)
+        return (
+            f"Sign-in failed: {detail}. Sign in again from Connections (Sign in with "
+            "Microsoft); if it keeps failing, restart the app."
+        )
     return f"{type(e).__name__}: {e}"
+
+
+def _auth_detail(e: BaseException) -> str:
+    """The most specific message in an azure-identity error chain (the outer one is often
+    just 'Authentication failed:')."""
+    seen: list[str] = []
+    cur: BaseException | None = e
+    while cur is not None and len(seen) < 5:
+        for text in (getattr(cur, "message", None), str(cur)):
+            text = (text or "").strip().rstrip(":").strip()
+            if text and text not in seen:
+                seen.append(text)
+        cur = cur.__cause__ or cur.__context__
+    specific = [t for t in seen if not t.endswith("Authentication failed")]
+    return (specific or seen or [type(e).__name__])[-1]
 
 
 class UI:
