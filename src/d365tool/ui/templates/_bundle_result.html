@@ -1,4 +1,5 @@
 {% set m = res.manifest %}
+{% set ndata = (res.data_created + res.data_replaced + res.data_unchanged + res.data_kept) | length %}
 <div class="msg {{ 'info' if res.dry_run else 'ok' }}" role="status">
   {{ 'Preview of' if res.dry_run else 'Imported' }} <strong>{{ m.name }}</strong> {{ m.version }}{% if m.created %} <span class="small">(made {{ m.created[:10] }})</span>{% endif %}:
   {{ res.created | length }} new, {{ res.replaced | length }} replaced, {{ res.unchanged | length }} unchanged.
@@ -9,5 +10,16 @@
   {% for f in res.created %}<li><span class="badge ok">new</span> <code>{{ f }}</code></li>{% endfor %}
   {% for f in res.replaced %}<li><span class="badge">replaced</span> <code>{{ f }}</code></li>{% endfor %}
 </ul>
+{% endif %}
+{% if ndata %}
+<p class="small"><strong>Data files and docs</strong>: {{ res.data_created | length }} new, {{ res.data_replaced | length }} replaced, {{ res.data_unchanged | length }} unchanged{% if res.data_kept %}, {{ res.data_kept | length }} kept{% endif %}.</p>
+{% if res.data_created or res.data_replaced or res.data_kept %}
+<ul class="bundle-files small">
+  {% for f in res.data_created %}<li><span class="badge ok">new</span> <code>{{ f }}</code></li>{% endfor %}
+  {% for f in res.data_replaced %}<li><span class="badge">replaced</span> <code>{{ f }}</code></li>{% endfor %}
+  {% for f in res.data_kept %}<li><span class="badge warn">kept</span> <code>{{ f }}</code></li>{% endfor %}
+</ul>
+{% endif %}
+{% if res.data_kept %}<p class="small">Kept files are already here with other content{{ ' and are left as they are' if not res.dry_run }}. Tick <em>Replace data files that differ</em> to replace them.</p>{% endif %}
 {% endif %}
 {% if not res.dry_run and (res.created or res.replaced) %}<p class="small"><a href="/jobs">Refresh the list</a></p>{% endif %}

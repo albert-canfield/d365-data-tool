@@ -1560,6 +1560,11 @@ table.diff tr.d-gap td { text-align: center; color: var(--muted); background: va
 .bundle-pop hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
 .bundle-pop .popform { min-width: 0; }
 ul.bundle-files { margin: 4px 0; padding-left: 18px; max-height: 12rem; overflow: auto; }
+.bundle-data legend { font-size: 12px; font-weight: 600; color: var(--fg-2); margin-bottom: 4px; }
+ul.bundle-data-list { list-style: none; margin: 0 0 4px; padding: 0; max-height: 12rem; overflow: auto; }
+ul.bundle-data-list li { padding: 2px 0; }
+ul.bundle-data-list label.check { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+ul.bundle-data-list code { overflow-wrap: anywhere; }
 @media (max-width: 1023.98px) {
   .codeview { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(14rem, 1fr) auto clamp(10rem, var(--cv-side-h, 40%), 70%); }
   .codeview > .handle { width: auto; height: 12px; cursor: row-resize; }

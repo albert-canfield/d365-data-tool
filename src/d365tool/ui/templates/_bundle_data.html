@@ -1,0 +1,19 @@
+{% if files %}
+<ul class="bundle-data-list">
+  {% for f in files %}
+  <li>
+    <label class="check"{% if f.refused %} title="{{ f.refused }}"{% endif %}>
+      <input type="checkbox" name="data" value="{{ f.path }}"{{ ' disabled' if f.refused }}>
+      <code>{{ f.path }}</code>
+      <span class="small muted">{{ f.size_label }}</span>
+      {% if f.role == 'doc' %}<span class="badge">doc</span>{% endif %}
+      {% if f.refused %}<span class="badge warn">left out</span>{% endif %}
+    </label>
+    {% if f.refused %}<small class="help">{{ f.refused }}</small>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+<small class="help">CSV, Excel, JSON, XML, Parquet, text and Markdown files in this folder. Ticked files go in the bundle as data files or docs. Hidden files, logs and files over 100 MB are always left out (<code>d365 bundle export --max-file-size</code> raises the limit). <a href="/help/versions#bundle-data">More about data files</a></small>
+{% else %}
+<small class="muted">No CSV, Excel, JSON, XML, Parquet, text or Markdown files in this folder.</small>
+{% endif %}

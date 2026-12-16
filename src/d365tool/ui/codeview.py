@@ -9,6 +9,7 @@ from `d365tool.jobs.history`; every save path records them there.
 from __future__ import annotations
 
 import asyncio
+import glob
 import hashlib
 import re
 from dataclasses import asdict, dataclass
@@ -27,7 +28,16 @@ from starlette.routing import Route
 
 from d365tool.config import ConfigError, load_data_connections, load_profiles
 from d365tool.jobs import history
-from d365tool.jobs.bundle import BundleError, bundle_name, export_bundle, import_bundle
+from d365tool.jobs.bundle import (
+    MAX_FILES,
+    MAX_TOTAL_BYTES,
+    BundleError,
+    bundle_name,
+    data_files,
+    export_bundle,
+    import_bundle,
+    size_text,
+)
 from d365tool.jobs.io import _yaml, write_text_atomic, yaml_load
 from d365tool.oscompat import user_path
 from d365tool.ui import yamlcomplete as yc
@@ -39,7 +49,7 @@ if TYPE_CHECKING:
 
 KINDS = ("job", "flow")
 MAX_TEXT = 2 * 1024 * 1024
-MAX_BUNDLE = 200 * 1024 * 1024
+MAX_BUNDLE = MAX_TOTAL_BYTES + 16 * 1024 * 1024
 SCRIPT_MODES = {"python": "python", "csharp": "text/x-csharp", "vb": "text/x-vb"}
 SCRIPT_LABELS = {"python": "Python", "csharp": "C#", "vb": "VB.NET"}
 _schemas: dict[str, yc.SchemaNav] = {}
@@ -390,6 +400,7 @@ class CodeView:
             Route("/jobs/history/confirm-restore", self.confirm_restore),
             Route("/jobs/history/tag", self.tag, methods=["POST"]),
             Route("/jobs/history/keep", self.keep, methods=["POST"]),
+            Route("/jobs/bundle/files", self.bundle_files),
             Route("/jobs/bundle/export", self.bundle_export, methods=["POST"]),
             Route("/jobs/bundle/import", self.bundle_import, methods=["POST"]),
         ]
@@ -851,14 +862,24 @@ class CodeView:
 
     # bundles
 
+    async def bundle_files(self, request: Request) -> Response:
+        """The export dialog's list of data files and docs it can add."""
+        root = self.ws.project_root(self.designer.project_param(request))
+        files = await off_loop(lambda: data_files(root), timeout=60)
+        return self.ui.render(request, "_bundle_data.html", files=files)
+
     async def bundle_export(self, request: Request) -> Response:
         await self.ui.check_csrf(request)
-        form = await request.form()
+        form = await request.form(max_fields=MAX_FILES + 50)
         version = str(form.get("version") or "").strip()
         name = str(form.get("name") or "").strip() or None
+        # Ticked paths, taken literally (a path may hold glob characters).
+        data = [glob.escape(str(v)) for v in form.getlist("data") if str(v).strip()]
         try:
             root = self.ws.project_root(self.designer.project_param(request))
-            res = await off_loop(lambda: export_bundle(root, version, name=name), timeout=600)
+            res = await off_loop(
+                lambda: export_bundle(root, version, name=name, data=data), timeout=600
+            )
         except BundleError as e:
             return await self.designer.workspace(request, error=f"Bundle: {e}")
         headers = {"Content-Disposition": f'attachment; filename="{bundle_name(res.manifest)}"'}
@@ -877,12 +898,18 @@ class CodeView:
         data = await f.read(MAX_BUNDLE + 1)
         if len(data) > MAX_BUNDLE:
             return self.ui.render(
-                request, "_error.html", message="The bundle is larger than 200 MB."
+                request,
+                "_error.html",
+                message=f"The bundle is larger than {size_text(MAX_TOTAL_BYTES)}.",
             )
         dry = str(form.get("dry") or "") == "1"
+        overwrite = str(form.get("overwrite_data") or "") == "1"
         try:
             root = self.ws.project_root(self.designer.project_param(request))
-            res = await off_loop(lambda: import_bundle(data, root, dry_run=dry), timeout=600)
+            res = await off_loop(
+                lambda: import_bundle(data, root, dry_run=dry, overwrite_data=overwrite),
+                timeout=600,
+            )
         except BundleError as e:
             return self.ui.render(request, "_error.html", message=str(e))
         return self.ui.render(request, "_bundle_result.html", res=res)
