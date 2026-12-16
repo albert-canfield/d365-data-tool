@@ -1,0 +1,31 @@
+sql: SELECT fullname FROM contact c WHERE EXISTS (SELECT 1 FROM incident i JOIN account a ON i.customerid
+  = a.accountid WHERE i.primarycontactid = c.contactid)
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - i__primarycontactid
+  fetchxml: |
+    <fetch>
+      <entity name="incident">
+        <attribute name="primarycontactid" />
+        <link-entity name="account" from="accountid" to="customerid" link-type="inner" alias="a" />
+      </entity>
+    </fetch>
+- table: __t2
+  aggregate: false
+  columns:
+  - contactid
+  - fullname
+  fetchxml: |
+    <fetch>
+      <entity name="contact">
+        <attribute name="contactid" />
+        <attribute name="fullname" />
+      </entity>
+    </fetch>
+local: SELECT c.fullname AS fullname FROM __t2 AS c WHERE EXISTS(SELECT 1 AS [1] FROM __t1 AS __s1 WHERE
+  __s1.i__primarycontactid = c.contactid)
+columns:
+- fullname
+warnings: []

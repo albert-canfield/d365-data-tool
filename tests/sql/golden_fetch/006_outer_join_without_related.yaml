@@ -1,0 +1,24 @@
+sql: SELECT contoso_subscription.contoso_name FROM contoso_subscription LEFT JOIN account AS acct ON acct.accountid
+  = contoso_subscription.contoso_accountid WHERE acct.accountid IS NULL
+fetchxml: |
+  <fetch>
+    <entity name="contoso_subscription">
+      <attribute name="contoso_name" />
+      <filter>
+        <condition entityname="acct" attribute="accountid" operator="null" />
+      </filter>
+      <link-entity name="account" from="accountid" to="contoso_accountid" link-type="outer" alias="acct" />
+    </entity>
+  </fetch>
+checks: []
+warnings: []
+refetch: |
+  <fetch>
+    <entity name="contoso_subscription">
+      <attribute name="contoso_name" />
+      <filter>
+        <condition entityname="acct" attribute="accountid" operator="null" />
+      </filter>
+      <link-entity name="account" from="accountid" to="contoso_accountid" link-type="outer" alias="acct" />
+    </entity>
+  </fetch>

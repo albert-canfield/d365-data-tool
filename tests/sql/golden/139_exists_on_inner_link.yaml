@@ -1,0 +1,23 @@
+sql: SELECT o.name, a.name AS account FROM opportunity o JOIN account a ON o.parentaccountid = a.accountid
+  WHERE EXISTS (SELECT 1 FROM incident i WHERE i.customerid = a.accountid AND i.prioritycode = 1)
+fetchxml: |
+  <fetch>
+    <entity name="opportunity">
+      <attribute name="name" />
+      <link-entity name="account" from="accountid" to="parentaccountid" link-type="inner" alias="a">
+        <attribute name="name" />
+        <filter>
+          <link-entity name="incident" from="customerid" to="accountid" link-type="any">
+            <filter>
+              <condition attribute="prioritycode" operator="eq" value="1" />
+            </filter>
+          </link-entity>
+        </filter>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: name
+- account: a.name
+warnings: []

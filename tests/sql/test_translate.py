@@ -73,9 +73,40 @@ GUID = "11111111-2222-3333-4444-555555555555"
         ),
         (
             "SELECT fullname FROM contact "
-            "WHERE parentcustomerid IN (SELECT accountid FROM account)",
+            "WHERE parentcustomerid IN (SELECT MAX(accountid) FROM account)",
             UnsupportedSqlError,
-            "Subqueries",
+            "Aggregates in the subquery",
+        ),
+        (
+            "SELECT fullname FROM contact "
+            "WHERE parentcustomerid NOT IN (SELECT accountid FROM account)",
+            UnsupportedSqlError,
+            "may be NULL",
+        ),
+        (
+            "SELECT fullname FROM contact c "
+            "WHERE EXISTS (SELECT 1 FROM account a WHERE a.statecode = 0)",
+            UnsupportedSqlError,
+            "EXISTS without",
+        ),
+        (
+            "SELECT fullname FROM contact c WHERE EXISTS (SELECT 1 FROM account a "
+            "WHERE a.primarycontactid = c.contactid AND a.name = c.lastname)",
+            UnsupportedSqlError,
+            "outer reference",
+        ),
+        (
+            "SELECT fullname FROM contact c WHERE EXISTS (SELECT 1 FROM account a WHERE "
+            "a.primarycontactid = c.contactid AND EXISTS (SELECT 1 FROM incident i WHERE "
+            "i.customerid = a.accountid AND i.primarycontactid = c.contactid))",
+            UnsupportedSqlError,
+            "outer reference",
+        ),
+        (
+            "SELECT o.name FROM opportunity o LEFT JOIN account a ON o.parentaccountid = "
+            "a.accountid WHERE EXISTS (SELECT 1 FROM incident i WHERE i.customerid = a.accountid)",
+            UnsupportedSqlError,
+            "correlated with 'a'",
         ),
         (
             "SELECT name FROM account UNION SELECT fullname FROM contact",

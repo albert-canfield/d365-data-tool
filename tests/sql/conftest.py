@@ -61,6 +61,83 @@ STATE = _opts((0, "Active"), (1, "Inactive"))
 STATUS = _opts((1, "Active"), (2, "Inactive"))
 
 
+def contoso_entities() -> tuple[EntityMeta, EntityMeta, EntityMeta]:
+    """Subscriptions, their lines and products (the FetchXML builder's worked example)."""
+    subscription = _entity(
+        "contoso_subscription",
+        "contoso_subscriptions",
+        "contoso_name",
+        [
+            _a("contoso_accountid", "Lookup", targets=["account"]),
+            _a("contoso_startdate", "DateTime", datetime_behavior="DateOnly"),
+            _a("statecode", "State", options=STATE),
+            _a("statuscode", "Status", options=STATUS),
+        ],
+    )
+    line = _entity(
+        "contoso_subscriptionline",
+        "contoso_subscriptionlines",
+        "contoso_name",
+        [
+            _a("contoso_subscription", "Lookup", targets=["contoso_subscription"]),
+            _a("contoso_product", "Lookup", targets=["product"]),
+            _a("contoso_unitprice", "Money"),
+            _a("contoso_quantity", "Decimal"),
+            _a("statecode", "State", options=STATE),
+        ],
+    )
+    product = _entity(
+        "product",
+        "products",
+        "name",
+        [
+            _a("productnumber", "String"),
+            _a("parentproductid", "Lookup", targets=["product"]),
+            _a("statecode", "State", options=STATE),
+        ],
+    )
+    return subscription, line, product
+
+
+def contoso_relationships() -> list[RelationshipMeta]:
+    return [
+        RelationshipMeta(
+            schema_name="contoso_subscription_lines",
+            referenced_entity="contoso_subscription",
+            referenced_attribute="contoso_subscriptionid",
+            referencing_entity="contoso_subscriptionline",
+            referencing_attribute="contoso_subscription",
+            referencing_navigation_property="contoso_subscription",
+            referenced_navigation_property="contoso_subscription_lines",
+        ),
+        RelationshipMeta(
+            schema_name="contoso_product_lines",
+            referenced_entity="product",
+            referenced_attribute="productid",
+            referencing_entity="contoso_subscriptionline",
+            referencing_attribute="contoso_product",
+            referencing_navigation_property="contoso_product",
+            referenced_navigation_property="contoso_product_lines",
+        ),
+        _rel(
+            "contoso_subscription_account",
+            "account",
+            "contoso_subscription",
+            "contoso_accountid",
+            "contoso_accountid",
+            "contoso_subscription_account",
+        ),
+        _rel(
+            "product_parent_product",
+            "product",
+            "product",
+            "parentproductid",
+            "parentproductid",
+            "product_parent_product",
+        ),
+    ]
+
+
 def build_metadata() -> InMemoryMetadata:
     contact = _entity(
         "contact",
@@ -213,8 +290,20 @@ def build_metadata() -> InMemoryMetadata:
             _a("statuscode", "Status", options=_opts((1, "In Progress"), (5, "Problem Solved"))),
         ],
     )
+    subscription, line, product = contoso_entities()
     entities = {
-        e.logical_name: e for e in (contact, account, systemuser, opportunity, lead, incident)
+        e.logical_name: e
+        for e in (
+            contact,
+            account,
+            systemuser,
+            opportunity,
+            lead,
+            incident,
+            subscription,
+            line,
+            product,
+        )
     }
     relationships = [
         _rel(
@@ -324,6 +413,7 @@ def build_metadata() -> InMemoryMetadata:
             "incident_customer_contacts_primary",
         ),
     ]
+    relationships += contoso_relationships()
     for entity in ("contact", "account", "opportunity", "lead", "incident"):
         relationships += [
             _rel(

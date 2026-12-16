@@ -28,15 +28,44 @@ class Filter:
     items: list[Condition | Filter] = field(default_factory=list)
 
 
-Predicate = Condition | Filter
+@dataclass(eq=False)
+class LinkFilter:
+    """A link-entity inside a filter (`any` / `not any`): EXISTS / NOT EXISTS on a related
+    table. `node.parent` is the entity the link correlates with; `node.filter_items` hold the
+    conditions on the related rows."""
+
+    node: EntityNode
+
+
+Predicate = Condition | Filter | LinkFilter
 
 
 def iter_conditions(pred: Predicate) -> Iterator[Condition]:
+    """Conditions on the query's own tables (not those inside a link-entity filter)."""
     if isinstance(pred, Condition):
         yield pred
-    else:
+    elif isinstance(pred, Filter):
         for item in pred.items:
             yield from iter_conditions(item)
+
+
+def iter_links(pred: Predicate) -> Iterator[LinkFilter]:
+    """Link-entity filters directly in `pred` (not nested inside another link filter)."""
+    if isinstance(pred, LinkFilter):
+        yield pred
+    elif isinstance(pred, Filter):
+        for item in pred.items:
+            yield from iter_links(item)
+
+
+def predicate_nodes(pred: Predicate) -> list[EntityNode]:
+    """The query's tables a predicate refers to (a link filter refers to its parent)."""
+    out: dict[int, EntityNode] = {id(c.node): c.node for c in iter_conditions(pred)}
+    for link in iter_links(pred):
+        parent = link.node.parent
+        if parent is not None:
+            out[id(parent)] = parent
+    return list(out.values())
 
 
 @dataclass
@@ -46,6 +75,7 @@ class FetchAttribute:
     aggregate: str | None = None  # count, countcolumn, sum, avg, min, max
     groupby: bool = False
     distinct: bool = False
+    dategrouping: str | None = None  # day, month, year (grouped in UTC)
 
 
 @dataclass
@@ -62,7 +92,7 @@ class EntityNode:
     sql_name: str  # how SQL refers to it (table alias or table name)
     alias: str | None = None  # FetchXML link-entity alias; None for the root
     parent: EntityNode | None = None
-    link_type: str | None = None  # inner | outer
+    link_type: str | None = None  # inner | outer; any | not any inside a filter
     from_attr: str | None = None  # attribute on this (linked) entity
     to_attr: str | None = None  # attribute on the parent entity
     relationship: RelationshipMeta | None = None

@@ -1,0 +1,15 @@
+sql: SELECT c.fullname FROM contact c WHERE EXISTS (SELECT 1 FROM account a WHERE a.primarycontactid =
+  c.contactid)
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <link-entity name="account" from="primarycontactid" to="contactid" link-type="any" />
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- fullname: fullname
+warnings: []

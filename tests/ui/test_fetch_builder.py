@@ -88,7 +88,7 @@ def test_validate_ok_and_csrf(client):
     mock_world(respx)
     assert client.post("/api/fetch/validate", data={"fetchxml": CONTACTS}).status_code == 403
     j = post(client, "/api/fetch/validate", fetchxml=CONTACTS).json()
-    assert j == {"ok": True, "errors": [], "warnings": []}
+    assert j == {"ok": True, "errors": [], "warnings": [], "findings": []}
 
 
 @respx.mock

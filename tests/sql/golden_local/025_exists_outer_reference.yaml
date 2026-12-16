@@ -1,0 +1,34 @@
+sql: SELECT name FROM account a WHERE EXISTS (SELECT 1 FROM opportunity o WHERE o.parentaccountid = a.accountid
+  AND o.estimatedvalue > a.revenue)
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - parentaccountid
+  - estimatedvalue
+  fetchxml: |
+    <fetch>
+      <entity name="opportunity">
+        <attribute name="parentaccountid" />
+        <attribute name="estimatedvalue" />
+      </entity>
+    </fetch>
+- table: __t2
+  aggregate: false
+  columns:
+  - accountid
+  - revenue
+  - name
+  fetchxml: |
+    <fetch>
+      <entity name="account">
+        <attribute name="accountid" />
+        <attribute name="revenue" />
+        <attribute name="name" />
+      </entity>
+    </fetch>
+local: SELECT a.name AS name FROM __t2 AS a WHERE EXISTS(SELECT 1 AS [1] FROM __t1 AS o WHERE o.parentaccountid
+  = a.accountid AND o.estimatedvalue > a.revenue)
+columns:
+- name
+warnings: []

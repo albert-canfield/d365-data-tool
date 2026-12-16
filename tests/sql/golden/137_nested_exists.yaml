@@ -1,0 +1,21 @@
+sql: SELECT c.fullname FROM contact c WHERE EXISTS (SELECT 1 FROM account a WHERE a.primarycontactid =
+  c.contactid AND a.statecode = 0 AND NOT EXISTS (SELECT 1 FROM opportunity o WHERE o.parentaccountid
+  = a.accountid))
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <link-entity name="account" from="primarycontactid" to="contactid" link-type="any">
+          <filter>
+            <condition attribute="statecode" operator="eq" value="0" />
+            <link-entity name="opportunity" from="parentaccountid" to="accountid" link-type="not any" />
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- fullname: fullname
+warnings: []

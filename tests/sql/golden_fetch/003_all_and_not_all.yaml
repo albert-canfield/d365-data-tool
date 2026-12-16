@@ -1,0 +1,39 @@
+sql: SELECT contact.fullname FROM contact WHERE (EXISTS (SELECT 1 FROM account AS account1 WHERE account1.primarycontactid
+  = contact.contactid) AND NOT EXISTS (SELECT 1 FROM account AS account1 WHERE account1.primarycontactid
+  = contact.contactid AND account1.name = 'Contoso')) AND EXISTS (SELECT 1 FROM incident AS incident2
+  WHERE incident2.primarycontactid = contact.contactid AND incident2.prioritycode = 1)
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <link-entity name="account" from="primarycontactid" to="contactid" link-type="all">
+          <filter><condition attribute="name" operator="eq" value="Contoso" /></filter>
+        </link-entity>
+        <link-entity name="incident" from="primarycontactid" to="contactid" link-type="not all">
+          <filter><condition attribute="prioritycode" operator="eq" value="1" /></filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>
+checks: []
+warnings: []
+refetch: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <link-entity name="account" from="primarycontactid" to="contactid" link-type="any" />
+        <link-entity name="account" from="primarycontactid" to="contactid" link-type="not any">
+          <filter>
+            <condition attribute="name" operator="eq" value="Contoso" />
+          </filter>
+        </link-entity>
+        <link-entity name="incident" from="primarycontactid" to="contactid" link-type="any">
+          <filter>
+            <condition attribute="prioritycode" operator="eq" value="1" />
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>

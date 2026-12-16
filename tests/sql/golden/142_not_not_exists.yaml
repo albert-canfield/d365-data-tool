@@ -1,0 +1,15 @@
+sql: SELECT name FROM account a WHERE NOT (NOT EXISTS (SELECT 1 FROM contoso_subscription s WHERE s.contoso_accountid
+  = a.accountid))
+fetchxml: |
+  <fetch>
+    <entity name="account">
+      <attribute name="name" />
+      <filter>
+        <link-entity name="contoso_subscription" from="contoso_accountid" to="accountid" link-type="any" />
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: name
+warnings: []

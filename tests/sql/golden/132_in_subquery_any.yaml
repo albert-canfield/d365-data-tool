@@ -1,0 +1,19 @@
+sql: SELECT fullname FROM contact WHERE parentcustomerid IN (SELECT accountid FROM account WHERE statecode
+  = 0)
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <link-entity name="account" from="accountid" to="parentcustomerid" link-type="any">
+          <filter>
+            <condition attribute="statecode" operator="eq" value="0" />
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- fullname: fullname
+warnings: []

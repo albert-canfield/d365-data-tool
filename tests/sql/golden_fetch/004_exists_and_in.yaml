@@ -1,0 +1,35 @@
+sql: SELECT contact.fullname FROM contact WHERE EXISTS (SELECT 1 FROM account AS account1 WHERE account1.primarycontactid
+  = contact.contactid AND account1.statecode = 1) AND contact.contactid IN (SELECT incident2.primarycontactid
+  FROM incident AS incident2 WHERE incident2.prioritycode = 1)
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <link-entity name="account" from="primarycontactid" to="contactid" link-type="exists">
+        <filter><condition attribute="statecode" operator="eq" value="1" /></filter>
+      </link-entity>
+      <link-entity name="incident" from="primarycontactid" to="contactid" link-type="in">
+        <filter><condition attribute="prioritycode" operator="eq" value="1" /></filter>
+      </link-entity>
+    </entity>
+  </fetch>
+checks: []
+warnings: []
+refetch: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <link-entity name="account" from="primarycontactid" to="contactid" link-type="any">
+          <filter>
+            <condition attribute="statecode" operator="eq" value="1" />
+          </filter>
+        </link-entity>
+        <link-entity name="incident" from="primarycontactid" to="contactid" link-type="any">
+          <filter>
+            <condition attribute="prioritycode" operator="eq" value="1" />
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>

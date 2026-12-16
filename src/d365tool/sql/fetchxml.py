@@ -5,7 +5,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 
 from d365tool.sql.binder import FETCH_TOP_LIMIT
-from d365tool.sql.plan import Condition, EntityNode, Predicate, QueryPlan
+from d365tool.sql.plan import Condition, EntityNode, Filter, LinkFilter, Predicate, QueryPlan
 
 
 def render_fetchxml(plan: QueryPlan) -> str:
@@ -32,7 +32,8 @@ def _entity(parent: ET.Element, node: EntityNode, root_filter: list[Predicate]) 
         el.set("from", node.from_attr or "")
         el.set("to", node.to_attr or "")
         el.set("link-type", node.link_type or "inner")
-        el.set("alias", node.alias or "")
+        if node.alias:
+            el.set("alias", node.alias)
     if node.all_attributes:
         ET.SubElement(el, "all-attributes")
     for attr in node.attributes:
@@ -47,6 +48,9 @@ def _entity(parent: ET.Element, node: EntityNode, root_filter: list[Predicate]) 
             a.set("aggregate", attr.aggregate)
         if attr.distinct:
             a.set("distinct", "true")
+        if attr.dategrouping:
+            a.set("dategrouping", attr.dategrouping)
+            a.set("usertimezone", "false")
     for order in node.orders:
         o = ET.SubElement(el, "order")
         if order.entityname:
@@ -60,7 +64,7 @@ def _entity(parent: ET.Element, node: EntityNode, root_filter: list[Predicate]) 
     items = root_filter if node.is_root else node.filter_items
     if node.is_root:
         items = node.filter_items + items
-    if len(items) == 1 and not isinstance(items[0], Condition):
+    if len(items) == 1 and isinstance(items[0], Filter):
         _filter(el, items[0].type, items[0].items, node)
     elif items:
         _filter(el, "and", items, node)
@@ -75,6 +79,8 @@ def _filter(parent: ET.Element, kind: str, items: list[Predicate], owner: Entity
     for item in items:
         if isinstance(item, Condition):
             _condition(el, item, owner)
+        elif isinstance(item, LinkFilter):
+            _entity(el, item.node, [])
         else:
             _filter(el, item.type, item.items, owner)
 

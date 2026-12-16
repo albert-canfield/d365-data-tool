@@ -22,11 +22,13 @@ from d365tool.sql.plan import (
     EntityNode,
     FetchAttribute,
     Filter,
+    LinkFilter,
     Order,
     OutputItem,
     Predicate,
     QueryPlan,
-    iter_conditions,
+    iter_links,
+    predicate_nodes,
 )
 from d365tool.sql.values import (
     INT_TYPES,
@@ -70,6 +72,13 @@ _AGGREGATES: dict[type[exp.Expression], str] = {
     exp.Avg: "avg",
     exp.Min: "min",
     exp.Max: "max",
+}
+# FetchXML dategrouping that matches SQL exactly when grouped in UTC (usertimezone="false").
+# week and quarter differ (first day of week, fiscal quarters), so they stay local.
+_DATE_PARTS: dict[type[exp.Expression], str] = {
+    exp.Year: "year",
+    exp.Month: "month",
+    exp.Day: "day",
 }
 _UNSUPPORTED_CLAUSES = {
     "with": "WITH (common table expressions)",
@@ -160,6 +169,7 @@ class Binder:
         self.warnings = warnings
         self.nodes: list[EntityNode] = []
         self._aliases: set[str] = set()
+        self._outer: list[list[EntityNode]] = []  # enclosing scopes while binding a subquery
 
     def bind(self, select: exp.Select, page_size: int | None = None) -> QueryPlan:
         for key, label in _UNSUPPORTED_CLAUSES.items():
@@ -277,7 +287,9 @@ class Binder:
 
         for conjunct in extra:
             pred = self._predicate(conjunct)
-            if any(c.node is not node for c in iter_conditions(pred)):
+            if any(n is not node for n in predicate_nodes(pred)) or any(
+                link.node.parent is not node for link in iter_links(pred)
+            ):
                 raise UnsupportedSqlError(
                     f"JOIN ON conditions may only reference the joined table '{sql_name}' "
                     f"besides the join columns: {conjunct.sql('tsql')}"
@@ -308,6 +320,10 @@ class Binder:
         qualifier = col.table
         if qualifier:
             node = next((n for n in self.nodes if n.sql_name == qualifier.lower()), None)
+            if node is None and self._in_outer_scope(col):
+                raise UnsupportedSqlError(
+                    f"The outer reference '{col.sql('tsql')}' in a subquery {_LOCAL}"
+                )
             if node is None:
                 known = ", ".join(n.sql_name for n in self.nodes)
                 raise BindError(
@@ -324,6 +340,10 @@ class Binder:
                 )
         else:
             matches = [(n, a) for n in self.nodes if (a := n.meta.attribute(name)) is not None]
+            if not matches and self._in_outer_scope(col):
+                raise UnsupportedSqlError(
+                    f"The outer reference '{col.sql('tsql')}' in a subquery {_LOCAL}"
+                )
             if not matches:
                 candidates = [a for n in self.nodes for a in n.meta.attributes]
                 tables = ", ".join(n.meta.logical_name for n in self.nodes)
@@ -391,31 +411,47 @@ class Binder:
             aliases.add(alias)
             return alias
 
-        grouped: dict[tuple[int, str], str] = {}
+        grouped: dict[tuple[int, str, str | None], str] = {}
         group_exprs = list(group.expressions) if group else []
-        group_keys: list[tuple[EntityNode, AttributeMeta]] = []
+        group_keys: list[tuple[EntityNode, AttributeMeta, str | None]] = []
         for g in group_exprs:
+            part = self._date_part(g)
+            if part is not None:
+                group_keys.append(part)
+                continue
             if not isinstance(g, exp.Column):
                 raise UnsupportedSqlError(f"GROUP BY '{g.sql('tsql')}' {_LOCAL}")
-            group_keys.append(self._column(g))
+            group_keys.append((*self._column(g), None))
 
-        def group_alias(node: EntityNode, attr: AttributeMeta, sql_alias: str | None) -> str:
-            key = (id(node), attr.logical_name)
+        def group_alias(
+            node: EntityNode, attr: AttributeMeta, sql_alias: str | None, part: str | None = None
+        ) -> str:
+            key = (id(node), attr.logical_name, part)
             if key not in grouped:
-                base = sql_alias or (
-                    attr.logical_name if node.is_root else f"{node.alias}_{attr.logical_name}"
-                )
-                alias = unique(base)
+                base = attr.logical_name if node.is_root else f"{node.alias}_{attr.logical_name}"
+                alias = unique(sql_alias or (f"{part}_{base}" if part else base))
                 grouped[key] = alias
-                node.attributes.append(FetchAttribute(attr.logical_name, alias=alias, groupby=True))
+                node.attributes.append(
+                    FetchAttribute(attr.logical_name, alias=alias, groupby=True, dategrouping=part)
+                )
             return grouped[key]
 
         for item in select.expressions:
             expr, sql_alias = _unwrap_alias(item)
-            if isinstance(expr, exp.Column) and not isinstance(expr.this, exp.Star):
+            part_key = self._date_part(expr)
+            if part_key is not None:
+                node, attr, part = part_key
+                if part_key not in group_keys:
+                    raise BindError(
+                        f"'{expr.sql('tsql')}' must appear in GROUP BY or be aggregated"
+                    )
+                alias = group_alias(node, attr, sql_alias, part)
+                plan.outputs.append(OutputItem(sql_alias or alias, node, None, fetch_alias=alias))
+            elif isinstance(expr, exp.Column) and not isinstance(expr.this, exp.Star):
                 node, attr = self._column(expr)
                 if not any(
-                    n is node and a.logical_name == attr.logical_name for n, a in group_keys
+                    n is node and a.logical_name == attr.logical_name and p is None
+                    for n, a, p in group_keys
                 ):
                     raise BindError(
                         f"Column '{expr.sql('tsql')}' must appear in GROUP BY or be aggregated"
@@ -453,8 +489,23 @@ class Binder:
                 raise BindError("SELECT * cannot be combined with GROUP BY or aggregates")
             else:
                 raise UnsupportedSqlError(f"'{expr.sql('tsql')}' in SELECT {_LOCAL}")
-        for node, attr in group_keys:
-            group_alias(node, attr, None)
+        for node, attr, part in group_keys:
+            group_alias(node, attr, None, part)
+
+    def _date_part(self, e: exp.Expression) -> tuple[EntityNode, AttributeMeta, str] | None:
+        """YEAR / MONTH / DAY of a date column: FetchXML dategrouping (in UTC)."""
+        part = _DATE_PARTS.get(type(e))
+        if part is None:
+            return None
+        arg = e.this
+        if isinstance(arg, exp.TsOrDsToDate):
+            arg = arg.this
+        if not isinstance(arg, exp.Column):
+            return None
+        node, attr = self._column(arg)
+        if attr.attribute_type != "DateTime":
+            return None
+        return node, attr, part
 
     def _aggregate(self, expr: exp.Expression) -> tuple[str, EntityNode, AttributeMeta, bool]:
         arg = expr.this
@@ -493,16 +544,25 @@ class Binder:
         pred = self._predicate(where)
         conjuncts = pred.items if isinstance(pred, Filter) and pred.type == "and" else [pred]
         for conjunct in conjuncts:
-            nodes = {id(c.node): c.node for c in iter_conditions(conjunct)}
-            target = next(iter(nodes.values())) if len(nodes) == 1 else None
+            nodes = predicate_nodes(conjunct)
+            target = nodes[0] if len(nodes) == 1 else None
             if (
                 target is not None
                 and not target.is_root
                 and all(n.link_type == "inner" for n in target.chain())
             ):
+                owner = target
                 target.filter_items.append(conjunct)
             else:
+                owner = plan.root
                 plan.filter_items.append(conjunct)
+            for link in iter_links(conjunct):
+                parent = link.node.parent
+                if parent is not owner:
+                    name = parent.sql_name if parent is not None else "?"
+                    raise UnsupportedSqlError(
+                        f"A subquery correlated with '{name}' inside this condition {_LOCAL}"
+                    )
 
     def _predicate(self, e: exp.Expression, negate: bool = False) -> Predicate:
         if isinstance(e, exp.Paren):
@@ -519,6 +579,11 @@ class Binder:
                 else:
                     items.append(sub)
             return Filter(kind, items)
+        if isinstance(e, exp.Exists):
+            return self._exists(e.this, "not any" if negate else "any", e)
+        if isinstance(e, exp.In) and e.args.get("query") is not None:
+            negated = negate != bool(e.args.get("is_not") or e.args.get("negate"))
+            return self._in_subquery(e, negated)
         if _is_aggregate(e) or e.find(exp.AggFunc):
             raise UnsupportedSqlError("Aggregates in WHERE are not allowed; HAVING " + _LOCAL)
         if e.find(exp.Subquery, exp.Exists, exp.Select):
@@ -568,6 +633,175 @@ class Binder:
         if isinstance(right, exp.Null):
             raise BindError(f"'{e.sql('tsql')}' is never true in SQL; use IS NULL or IS NOT NULL")
         return Condition(node, attr, _NEGATE[op] if negate else op, [self._value(attr, right, e)])
+
+    # EXISTS / IN (subquery) become a FetchXML link-entity inside a filter.
+
+    def _outer_column(self, col: exp.Column) -> tuple[EntityNode, AttributeMeta] | None:
+        """The column of the immediately enclosing query that `col` refers to, if any."""
+        if not self._outer or isinstance(col.this, exp.Star):
+            return None
+        scope = self._outer[-1]
+        if col.table:
+            if any(n.sql_name == col.table.lower() for n in self.nodes):
+                return None
+            node = next((n for n in scope if n.sql_name == col.table.lower()), None)
+            attr = node.meta.attribute(col.name) if node else None
+            return (node, attr) if node is not None and attr is not None else None
+        if any(n.meta.attribute(col.name) is not None for n in self.nodes):
+            return None
+        found = [(n, a) for n in scope if (a := n.meta.attribute(col.name)) is not None]
+        return found[0] if len(found) == 1 else None
+
+    def _in_outer_scope(self, col: exp.Column) -> bool:
+        """`col` names a table or column of any enclosing query."""
+        for scope in self._outer:
+            if col.table and any(n.sql_name == col.table.lower() for n in scope):
+                return True
+            if not col.table and any(n.meta.attribute(col.name) for n in scope):
+                return True
+        return False
+
+    def _inner_column(self, col: exp.Column) -> tuple[EntityNode, AttributeMeta] | None:
+        if isinstance(col.this, exp.Star):
+            return None
+        node = self.nodes[0]
+        if col.table and col.table.lower() != node.sql_name:
+            return None
+        attr = node.meta.attribute(col.name)
+        return (node, attr) if attr is not None and attr.is_valid_for_read else None
+
+    def _sub_select(self, sub: exp.Expression, text: str) -> exp.Select:
+        if isinstance(sub, exp.Subquery):
+            sub = sub.this
+        if not isinstance(sub, exp.Select):
+            raise UnsupportedSqlError(f"The subquery in '{text}' {_LOCAL}")
+        for key in (*_UNSUPPORTED_CLAUSES, "group", "order", "limit", "joins"):
+            if sub.args.get(key):
+                raise UnsupportedSqlError(f"The subquery in '{text}' {_LOCAL}")
+        if any(e.find(exp.AggFunc, exp.Window) for e in sub.expressions):
+            raise UnsupportedSqlError(f"Aggregates in the subquery of '{text}' {_LOCAL}")
+        if (sub.args.get("from_") or sub.args.get("from")) is None:
+            raise UnsupportedSqlError(f"The subquery in '{text}' {_LOCAL}")
+        return sub
+
+    def _enter(
+        self, sub: exp.Select, link_type: str
+    ) -> tuple[EntityNode, tuple[list[EntityNode], set[str]]]:
+        from_ = sub.args.get("from_") or sub.args.get("from")
+        table = from_.this
+        meta = self._entity(table)
+        node = EntityNode(meta=meta, sql_name=(table.alias or table.name).lower())
+        node.link_type = link_type
+        saved = (self.nodes, self._aliases)
+        self._outer.append(self.nodes)
+        self.nodes, self._aliases = [node], {node.sql_name}
+        return node, saved
+
+    def _leave(self, saved: tuple[list[EntityNode], set[str]]) -> None:
+        self.nodes, self._aliases = saved
+        self._outer.pop()
+
+    def _link(
+        self,
+        node: EntityNode,
+        parent: tuple[EntityNode, AttributeMeta],
+        child_attr: AttributeMeta,
+        conjuncts: list[exp.Expression],
+    ) -> LinkFilter:
+        pnode, pattr = parent
+        if _type_family(pattr) != _type_family(child_attr) or _type_family(pattr) is None:
+            raise UnsupportedSqlError(
+                f"Correlating {child_attr.attribute_type} with {pattr.attribute_type} {_LOCAL}"
+            )
+        node.parent = pnode
+        node.to_attr = pattr.logical_name
+        node.from_attr = child_attr.logical_name
+        node.relationship, node.many_to_one = _find_relationship(
+            pnode.meta, pattr, node.meta, child_attr
+        )
+        for conjunct in conjuncts:
+            pred = self._predicate(conjunct)
+            if isinstance(pred, Filter) and pred.type == "and":
+                node.filter_items.extend(pred.items)
+            else:
+                node.filter_items.append(pred)
+        return LinkFilter(node)
+
+    def _exists(self, sub: exp.Expression, link_type: str, e: exp.Expression) -> LinkFilter:
+        """EXISTS (SELECT ... FROM t WHERE t.col = outer.col AND ...) -> link-type any."""
+        text = e.sql("tsql")
+        select = self._sub_select(sub, text)
+        node, saved = self._enter(select, link_type)
+        try:
+            where = select.args.get("where")
+            conjuncts = _conjuncts(where.this) if where is not None else []
+            correlation: tuple[AttributeMeta, tuple[EntityNode, AttributeMeta]] | None = None
+            rest: list[exp.Expression] = []
+            for conjunct in conjuncts:
+                if (
+                    correlation is None
+                    and isinstance(conjunct, exp.EQ)
+                    and isinstance(conjunct.this, exp.Column)
+                    and isinstance(conjunct.expression, exp.Column)
+                ):
+                    left, right = conjunct.this, conjunct.expression
+                    for a, b in ((left, right), (right, left)):
+                        inner, outer = self._inner_column(a), self._outer_column(b)
+                        if inner is not None and outer is not None:
+                            correlation = (inner[1], outer)
+                            break
+                    if correlation is not None:
+                        continue
+                rest.append(conjunct)
+            if correlation is None:
+                raise UnsupportedSqlError(
+                    f"EXISTS without 'inner.column = outer.column' in its WHERE ('{text}') {_LOCAL}"
+                )
+            return self._link(node, correlation[1], correlation[0], rest)
+        finally:
+            self._leave(saved)
+
+    def _in_subquery(self, e: exp.In, negated: bool) -> LinkFilter:
+        """x IN (SELECT t.col FROM t WHERE ...) -> link-type any (NOT IN -> not any)."""
+        text = e.sql("tsql")
+        outer = self._operand_column(e.this, e)
+        select = self._sub_select(e.args["query"], text)
+        if len(select.expressions) != 1:
+            raise UnsupportedSqlError(f"IN (subquery) needs one column ('{text}') {_LOCAL}")
+        node, saved = self._enter(select, "not any" if negated else "any")
+        try:
+            picked = _unwrap_alias(select.expressions[0])[0]
+            inner = self._inner_column(picked) if isinstance(picked, exp.Column) else None
+            if inner is None:
+                raise UnsupportedSqlError(f"The column of the IN subquery in '{text}' {_LOCAL}")
+            where = select.args.get("where")
+            conjuncts = _conjuncts(where.this) if where is not None else []
+            if negated and not (
+                self._never_null_inner(inner[1], conjuncts) and _never_null(*outer)
+            ):
+                # NOT IN is unknown when either side is NULL; `not any` would keep the row.
+                raise UnsupportedSqlError(
+                    f"'{e.this.sql('tsql')} NOT IN (subquery)' on columns that may be NULL "
+                    + _LOCAL
+                )
+            return self._link(node, outer, inner[1], conjuncts)
+        finally:
+            self._leave(saved)
+
+    def _never_null_inner(self, attr: AttributeMeta, conjuncts: list[exp.Expression]) -> bool:
+        if attr.is_primary_id:
+            return True
+        for c in conjuncts:
+            if (
+                isinstance(c, exp.Not)
+                and isinstance(c.this, exp.Is)
+                and isinstance(c.this.expression, exp.Null)
+                and isinstance(c.this.this, exp.Column)
+            ):
+                found = self._inner_column(c.this.this)
+                if found is not None and found[1] is attr:
+                    return True
+        return False
 
     def _label_condition(self, e: exp.Expression, negate: bool) -> Condition | None:
         """`<choice>name = 'label'` (also <>, IN, IS NULL) as a condition on the choice value."""
@@ -750,6 +984,11 @@ class Binder:
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise BindError("TOP needs a non-negative integer")
         return value
+
+
+def _never_null(node: EntityNode, attr: AttributeMeta) -> bool:
+    """A primary key read through inner joins only."""
+    return attr.is_primary_id and all(n.link_type == "inner" for n in node.chain())
 
 
 def _type_family(attr: AttributeMeta) -> str | None:

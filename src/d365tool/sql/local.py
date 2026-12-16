@@ -109,6 +109,10 @@ class _Planner:
     # --- setup -------------------------------------------------------------------------
 
     def run(self, tree: exp.Query, reason: str) -> TranslatedQuery:
+        if tree.find(exp.Lateral):
+            raise UnsupportedSqlError(
+                "CROSS APPLY / OUTER APPLY is not supported; run the FetchXML instead"
+            )
         for limit in tree.find_all(exp.Limit):
             options = limit.args.get("limit_options")
             if options is not None and (

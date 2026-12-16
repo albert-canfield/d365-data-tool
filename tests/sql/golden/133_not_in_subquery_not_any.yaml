@@ -1,0 +1,19 @@
+sql: SELECT name FROM account WHERE accountid NOT IN (SELECT parentcustomerid FROM contact WHERE parentcustomerid
+  IS NOT NULL)
+fetchxml: |
+  <fetch>
+    <entity name="account">
+      <attribute name="name" />
+      <filter>
+        <link-entity name="contact" from="parentcustomerid" to="accountid" link-type="not any">
+          <filter>
+            <condition attribute="parentcustomerid" operator="not-null" />
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: name
+warnings: []

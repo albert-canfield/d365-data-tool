@@ -1,0 +1,29 @@
+sql: SELECT c.fullname FROM contact c WHERE EXISTS (SELECT 1 FROM account a WHERE a.statecode = 1)
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - accountid
+  fetchxml: |
+    <fetch>
+      <entity name="account">
+        <attribute name="accountid" />
+        <filter>
+          <condition attribute="statecode" operator="eq" value="1" />
+        </filter>
+      </entity>
+    </fetch>
+- table: __t2
+  aggregate: false
+  columns:
+  - fullname
+  fetchxml: |
+    <fetch>
+      <entity name="contact">
+        <attribute name="fullname" />
+      </entity>
+    </fetch>
+local: SELECT c.fullname AS fullname FROM __t2 AS c WHERE EXISTS(SELECT 1 AS [1] FROM __t1 AS a)
+columns:
+- fullname
+warnings: []
