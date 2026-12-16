@@ -339,17 +339,22 @@ async def _sorted_server_rows(
     max_local_rows: int | None,
     progress: QueryProgress | None = None,
 ) -> tuple[list[list[Any]], bool, int]:
-    """Read every row with cookie paging, then sort and apply TOP locally."""
+    """Read every row with cookie paging, then apply DISTINCT, sort and apply TOP locally."""
     if progress is not None:
         progress.local = True
         progress.columns = list(q.columns)
     held: list[tuple[list[Any], list[Any]]] = []
+    seen = fetchpaging.SeenRows() if plan.distinct else None
+    fetched = 0
     async for page in client.fetchxml(q.entity_set, plan.fetchxml):
-        held.extend((plan.values(rec), [rec.get(c.fetch_key) for c in q.columns]) for rec in page)
-        _local_cap(len(held), max_local_rows, f"sorting {q.entity} on a linked table")
+        for rec in page:
+            pair = (plan.values(rec), [rec.get(c.fetch_key) for c in q.columns])
+            if seen is None or seen.first(pair[0] + pair[1]):
+                held.append(pair)
+        fetched += len(page)
+        _local_cap(fetched, max_local_rows, f"sorting {q.entity} on a linked table")
         if progress is not None:
-            progress.fetched = len(held)
-    fetched = len(held)
+            progress.fetched = fetched
     fetchpaging.sort_rows(held, plan.sort)
     rows = [r for _, r in held[: plan.top]]
     truncated = max_rows is not None and len(rows) > max_rows
@@ -414,6 +419,7 @@ async def _local_rows(
             if plan is not None:
                 warnings.append(f"Scan of {scan.source}: {plan.warning}")
             held: list[tuple[list[Any], list[Any]]] = []
+            seen = fetchpaging.SeenRows() if plan is not None and plan.distinct else None
             taken = 0
             async for page in client.fetchxml(
                 sq.entity_set, plan.fetchxml if plan else sq.fetchxml
@@ -433,7 +439,9 @@ async def _local_rows(
                     )
                 values = ([sqlite_value(rec.get(c.fetch_key)) for c in sq.columns] for rec in page)
                 if plan is not None:
-                    held.extend(zip((plan.values(rec) for rec in page), values, strict=True))
+                    for pair in zip((plan.values(rec) for rec in page), values, strict=True):
+                        if seen is None or seen.first(pair[0] + pair[1]):
+                            held.append(pair)
                     continue
                 con.executemany(insert, values)
                 if sq.top is not None and taken >= sq.top:

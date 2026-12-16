@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import deque
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TextIO
@@ -60,8 +61,8 @@ def iter_json_records(
 
     Read incrementally: JSON Lines one line at a time, and a document by following the
     `records` path through the text, so the array it selects is decoded one element at a
-    time (values beside the path are skipped without being decoded). Only a path with a
-    negative index makes the document be parsed whole."""
+    time (values beside the path are skipped without being decoded). A negative index
+    keeps the records of only the last few elements of its array while reading on."""
     if not path.exists():
         raise JsonFileError(f"{path}: no such file")
     is_lines = path.suffix.lower() in LINES_SUFFIXES if lines is None else lines
@@ -83,13 +84,6 @@ def iter_json_records(
         yield out
         return
     parts = jsonpath.parse_path(records) if records else []
-    if any(isinstance(p, int) and p < 0 for p in parts):
-        recs = read_json_records(path, lines=False, records=records, encoding=encoding)
-        for start in range(0, len(recs), max(1, size)):
-            yield recs[start : start + size]
-        if not recs:
-            yield []
-        return
     with path.open(encoding=enc) as fh:
         reader = _Reader(fh, path)
         out = []
@@ -254,7 +248,13 @@ class _Reader:
                 yield value
             return
         part, rest = parts[0], parts[1:]
-        if part == "*" and ch == "[":
+        if isinstance(part, int) and part < 0 and ch == "[":
+            last: deque[list[Any]] = deque(maxlen=-part)
+            for _ in self.items():
+                last.append(list(self.select(rest)))
+            if len(last) == -part:
+                yield from last[0]
+        elif part == "*" and ch == "[":
             for _ in self.items():
                 yield from self.select(rest)
         elif isinstance(part, int) and ch == "[":
