@@ -19,7 +19,7 @@ you can watch, pause, debug and prove correct — in a desktop app, a local web 
 single command line. It talks to Dynamics 365 through its public APIs, so it runs the same
 on macOS, Windows and Linux with nothing to install on the server.
 
-> **Status:** v0.3.0, early release. [Download the desktop app](https://github.com/albert-canfield/d365-data-tool/releases/latest)
+> **Status:** v0.4.0, early release. [Download the desktop app](https://github.com/albert-canfield/d365-data-tool/releases/latest)
 > for macOS (Apple Silicon or Intel) or Windows, or install from source in a minute with [uv](https://docs.astral.sh/uv/).
 
 ## Highlights
@@ -30,8 +30,10 @@ on macOS, Windows and Linux with nothing to install on the server.
 
 ### SQL and FetchXML, together
 Write T-SQL with table- and column-aware autocomplete. The parts FetchXML can do run on
-the server; joins, `CASE`, window functions, CTEs and the rest finish locally. A visual
-FetchXML builder keeps FetchXML and SQL in sync as you click.
+the server — joins, `EXISTS` / `NOT EXISTS`, `IN (SELECT …)` and `LEFT JOIN … IS NULL`
+included; `CASE`, window functions, CTEs and the rest finish locally. The visual FetchXML
+builder covers every link type (inner, outer, any, not any, all, …), related-row filters at
+any depth and aggregates, and converts to and from SQL.
 
 </td>
 <td width="50%" valign="top">
@@ -240,6 +242,10 @@ More in [`assets/readme/`](assets/readme/). Screenshots use made-up Contoso data
   Keychain, Windows Credential Manager or the Linux Secret Service — never in files.
 - **Local only.** The UI and MCP server listen on `127.0.0.1` and protect every form with a
   per-session token. Nothing is sent anywhere except to your own environments.
+- **Built not to lose work.** Outputs are written whole or not at all, two runs of the same
+  job can't collide, a pause, stop, crash or service outage leaves a run you can resume,
+  and plug-ins or auditing switched off for a load are always switched back on. Files kept
+  only in iCloud are downloaded on demand instead of freezing the app.
 - **Audit trail.** Every write run keeps `operations.csv` (one row per record),
   `rejected.csv` (ready to fix and re-run), `summary.csv` and a readable `run.log`; every
   MCP call is logged.
