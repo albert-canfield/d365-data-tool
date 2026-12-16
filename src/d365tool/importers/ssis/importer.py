@@ -30,6 +30,7 @@ from d365tool.importers.ssis.inventory import (
     Project,
     load_project,
 )
+from d365tool.importers.ssis.profiling import convert_profiling, is_profiling_task
 from d365tool.jobs.flow_models import Flow, walk
 from d365tool.jobs.io import dump_job
 from d365tool.jobs.models import FileAction, Job, Todo
@@ -187,7 +188,9 @@ def _plan_package(
             by_job[j].job.todo.append(item.model_copy())
 
     for e in pkg.executables():
-        if e.data_flow is not None or e.is_container:
+        if e.data_flow is not None or e.is_container or e.ref_id in flows:
+            if e.ref_id in flows and e.data_flow is None:
+                tasks.append(PackageTask(pkg, e, f"job {flows[e.ref_id].job.job}"))
             if e.is_container:
                 tasks.append(PackageTask(pkg, e, f"container ({e.short_type})"))
             continue
@@ -475,6 +478,25 @@ def import_ssis(path: Path, out_dir: Path, report_only: bool = False) -> ImportR
                 features=conv.features,
                 problems=[],
                 scripts=conv.scripts,
+            )
+        for ex in pkg.executables():
+            if not is_profiling_task(ex):
+                continue
+            name, i = slug(ex.name, "-"), 2
+            while name in used:
+                name, i = f"{slug(ex.name, '-')}-{i}", i + 1
+            used.add(name)
+            pjob, pconns = convert_profiling(pkg, ex, name)
+            flows[ex.ref_id] = FlowResult(
+                package=pkg,
+                executable=ex,
+                job=pjob,
+                file=None,
+                components=[],
+                mappings=[],
+                connections=pconns,
+                features=["data_profiling"],
+                problems=[],
             )
         tasks, after = _plan_package(pkg, flows)
         result.tasks += tasks

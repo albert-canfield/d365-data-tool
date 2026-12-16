@@ -492,6 +492,7 @@ def _parse_executable(el: ET.Element) -> Executable:
 
 
 TASK_DATA_TAGS = (
+    "DataProfilingTaskData",
     "ExecuteProcessData",
     "SendMailTaskData",
     "ScriptProject",

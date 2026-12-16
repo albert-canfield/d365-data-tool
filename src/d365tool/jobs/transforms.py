@@ -941,6 +941,17 @@ class FuzzyLookup(_Model):
     prefix: str = Field("ref_", description="Put before copied reference column names.")
     score_column: str = Field("_score", description="Column with the similarity (0 to 1).")
     rank_column: str = Field("_rank", description="Column with the match's rank, when top > 1.")
+    confidence_column: str | None = Field(
+        None,
+        description="Column with the confidence (0 to 1) that the match is the right one: "
+        "its similarity times its share of the scores of every reference row at or above "
+        "the threshold (SSIS _Confidence); empty: not added.",
+    )
+    similarity_prefix: str | None = Field(
+        None,
+        description="Add each compared column's own similarity as <prefix><input column> "
+        "(SSIS _Similarity_<column>); empty: not added.",
+    )
     method: FuzzyMethod = Field(
         "combined",
         description="Similarity: combined (token set and token sort), token_set, token_sort or "
@@ -998,6 +1009,11 @@ class FuzzyGroup(_Model):
         description="Add each compared column's canonical value as <column><suffix>; "
         "empty: not added.",
     )
+    similarity_prefix: str | None = Field(
+        None,
+        description="Add each compared column's similarity to the canonical row as "
+        "<prefix><column> (SSIS _Similarity_<column>); empty: not added.",
+    )
     method: FuzzyMethod = Field(
         "combined",
         description="Similarity: combined (token set and token sort), token_set, token_sort or "
@@ -1030,6 +1046,217 @@ class FuzzyGroup(_Model):
         return v
 
 
+SCD_OUTPUTS = ("new", "type1", "expire", "type2", "inferred", "fixed", "unchanged")
+SCD_CHANGE_TYPES = ("fixed", "changing", "historical")
+ScdChange = Literal["fixed", "changing", "historical"]
+
+
+class Scd(_Model):
+    """Slowly changing dimension (SSIS Slowly Changing Dimension): compare incoming rows
+    with a dimension table by business key and sort them into what to write.
+
+    Per attribute column: `fixed` must not change, `changing` is overwritten in place
+    (type 1), `historical` keeps history (type 2: the current dimension row is expired and
+    a new version inserted). Outputs, all made every run:
+
+    - `<step>__new`: rows whose key isn't in the dimension (insert, as a current version);
+    - `<step>__type1`: rows with changed changing attributes (update in place);
+    - `<step>__expire`: current dimension rows to close (current flag / end date set);
+    - `<step>__type2`: new versions of rows with changed historical attributes (insert);
+    - `<step>__inferred`: rows whose dimension row is an inferred member (update it fully);
+    - `<step>__fixed`: rows that change a fixed attribute (fixed_change: error);
+    - `<step>__unchanged`.
+
+    The step's own table holds every input row with the action column and the changed
+    columns."""
+
+    type: Literal["scd"] = Field(description="Slowly changing dimension.")
+    input: Input
+    dimension: str = Field(
+        description="The dimension's current contents (a source or step), e.g. the table "
+        "read from the target."
+    )
+    keys: list[str] = Field(description="Business key columns; both tables have them.")
+    columns: dict[str, ScdChange] = Field(
+        description="Attribute column -> fixed, changing (type 1, overwrite) or historical "
+        "(type 2, new version). Columns not listed are copied but never compared."
+    )
+    current_column: str | None = Field(
+        None, description="Dimension column flagging the current version (type 2)."
+    )
+    current_value: str | int | bool = Field(1, description="Value of the current flag.")
+    expired_value: str | int | bool = Field(0, description="Value of an expired version's flag.")
+    start_column: str | None = Field(
+        None, description="Dimension column with the date a version starts (type 2)."
+    )
+    end_column: str | None = Field(
+        None,
+        description="Dimension column with the date a version ends (type 2); empty in the "
+        "current version.",
+    )
+    effective_date: str | None = Field(
+        None,
+        description="Expression giving the start / end date written (e.g. @load_date or "
+        "[changed_on]); empty: the run's start time.",
+    )
+    surrogate_key: str | None = Field(
+        None,
+        description="Dimension column copied to the type1, expire and inferred outputs, so "
+        "writes can address the dimension row (e.g. its id).",
+    )
+    fixed_change: Literal["fail", "error", "ignore"] = Field(
+        "fail",
+        description="A fixed attribute changed: fail the step, send the row to the fixed "
+        "output (error rows), or ignore the change.",
+    )
+    update_all_history: bool = Field(
+        False,
+        description="Changing attributes also update expired versions (SSIS "
+        "UpdateChangingAttributeHistory).",
+    )
+    inferred_member: bool = Field(
+        False,
+        description="Treat inferred members (placeholder dimension rows) specially: overwrite "
+        "every attribute in place instead of making a new version.",
+    )
+    inferred_column: str | None = Field(
+        None,
+        description="Dimension column that is true for an inferred member; empty: a row "
+        "whose changing and historical columns are all empty.",
+    )
+    action_column: str = Field("_scd_action", description="Column with each row's action.")
+    changes_column: str | None = Field(
+        "_changes", description="Column listing the changed columns; empty: not added."
+    )
+    ignore_case: bool = Field(False, description="Compare text, keys included, ignoring case.")
+    ignore_whitespace: bool = Field(
+        False, description="Ignore leading, trailing and repeated spaces in text."
+    )
+    empty_as_null: bool = Field(True, description="Treat empty text as empty (NULL).")
+
+    @field_validator("keys")
+    @classmethod
+    def _keys(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("scd needs at least one business key column")
+        return v
+
+    @model_validator(mode="after")
+    def _check(self) -> Scd:
+        if not self.columns:
+            raise ValueError("scd needs at least one attribute column")
+        klow = {k.lower() for k in self.keys}
+        both = [c for c in self.columns if c.lower() in klow]
+        if both:
+            raise ValueError(f"'{both[0]}' is both a key and an attribute")
+        hist = any(v == "historical" for v in self.columns.values())
+        if hist and not (self.current_column or self.end_column):
+            raise ValueError(
+                "historical (type 2) columns need current_column or end_column to tell the "
+                "current version"
+            )
+        if self.inferred_column and not self.inferred_member:
+            raise ValueError("inferred_column needs inferred_member: true")
+        return self
+
+
+PROFILE_OUTPUTS = ("columns", "keys", "dependencies")
+
+
+class Profile(_Model):
+    """Profile the rows passing through (SSIS Data Profiling Task): per column the row
+    count, empty values, distinct values, minimum and maximum, lengths, the most common
+    values, the inferred type, value shapes (e-mail, phone, date, GUID, ...) and patterns;
+    candidate keys; and dependencies between columns (A decides B).
+
+    The step's own table is the input, unchanged. `<step>__columns` holds a row per column,
+    `<step>__keys` the candidate keys and `<step>__dependencies` the dependencies. A run puts
+    the profile in its report (report.json and the run page) and, with `file`, in a JSON or
+    CSV file."""
+
+    type: Literal["profile"] = Field(description="Profile (data profiling).")
+    input: Input
+    columns: list[str] = Field(
+        default_factory=list, description="Columns to profile; empty: every column."
+    )
+    top: int = Field(10, ge=0, le=1000, description="Most common values kept per column.")
+    patterns: int = Field(
+        5, ge=0, le=100, description="Most common patterns kept per column (A = letter, 9 = digit)."
+    )
+    keys: bool = Field(True, description="Look for candidate keys (single and pairs of columns).")
+    key_threshold: float = Field(
+        1.0, ge=0, le=1, description="Lowest key strength (distinct / rows) reported."
+    )
+    dependencies: bool = Field(True, description="Look for dependencies between column pairs.")
+    dependency_threshold: float = Field(
+        0.95, ge=0, le=1, description="Lowest dependency strength reported."
+    )
+    max_pair_columns: int = Field(
+        12,
+        ge=2,
+        le=50,
+        description="Columns considered for key pairs and dependencies (the pairs grow with "
+        "the square).",
+    )
+    file: str | None = Field(
+        None,
+        description="Also write the profile to this file (.json, or .csv for the per-column "
+        "rows), relative to the job file; not written by dry runs.",
+    )
+
+
+NET_CHANGE_OUTPUTS = ("inserted", "updated", "deleted", "unchanged", "snapshot")
+
+
+class NetChanges(_Model):
+    """Net changes since the last successful run, for sources without change tracking (a
+    file, a database table): each row's key and a hash of its values are kept in the local
+    store; the next run compares with them.
+
+    Outputs `<step>__inserted`, `__updated` and `__unchanged` (input rows),
+    `<step>__deleted` (the key columns of rows gone since the last run) and
+    `<step>__snapshot` (the new snapshot, saved when the run succeeds). The step's own table
+    holds the input rows and the deleted keys with a `_change` column. The first run
+    finds every row inserted."""
+
+    type: Literal["net_changes"] = Field(description="Net changes (since the last run).")
+    input: Input
+    keys: list[str] = Field(description="Columns that identify a row (unique in the input).")
+    columns: list[str] = Field(
+        default_factory=list,
+        description="Columns whose change counts; empty: every non-key column.",
+    )
+    snapshot: str | None = Field(
+        None,
+        description="Name the snapshot is stored under; empty: the step name. Steps of "
+        "different jobs never share one.",
+    )
+    detect_deletes: bool = Field(
+        True,
+        description="Rows missing from the input are deleted; turn off when the input holds "
+        "only part of the data (then the snapshot keeps them).",
+    )
+    change_column: str = Field("_change", description="Column with the row's change.")
+    trim: bool = Field(True, description="Ignore leading and trailing spaces in text.")
+    ignore_case: bool = Field(False, description="Ignore case in text (keys included).")
+    normalize_numbers: bool = Field(True, description="Numeric text compares like the number.")
+    empty_as_null: bool = Field(True, description="Empty text is like an empty value.")
+
+    @field_validator("keys")
+    @classmethod
+    def _keys(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("net_changes needs at least one key column")
+        return v
+
+    @field_validator("snapshot")
+    @classmethod
+    def _snap(cls, v: str | None) -> str | None:
+        if v is not None and not NAME_RE.match(v):
+            raise ValueError(f"'{v}' is not a valid snapshot name (letters, digits, underscore)")
+        return v
+
+
 Transform = Annotated[
     DerivedColumn
     | ConditionalSplit
@@ -1058,7 +1285,10 @@ Transform = Annotated[
     | XmlExtract
     | AuditColumns
     | FuzzyLookup
-    | FuzzyGroup,
+    | FuzzyGroup
+    | Scd
+    | Profile
+    | NetChanges,
     Field(discriminator="type"),
 ]
 
@@ -1091,6 +1321,9 @@ TRANSFORM_MODELS: dict[str, type[BaseModel]] = {
     "audit_columns": AuditColumns,
     "fuzzy_lookup": FuzzyLookup,
     "fuzzy_group": FuzzyGroup,
+    "scd": Scd,
+    "profile": Profile,
+    "net_changes": NetChanges,
 }
 
 TRANSFORM_LABELS = {
@@ -1122,6 +1355,9 @@ TRANSFORM_LABELS = {
     "audit_columns": "Audit columns",
     "fuzzy_lookup": "Fuzzy lookup",
     "fuzzy_group": "Fuzzy group",
+    "scd": "Slowly changing dimension",
+    "profile": "Profile",
+    "net_changes": "Net changes",
 }
 
 
@@ -1135,6 +1371,8 @@ def transform_inputs(t: BaseModel) -> list[str]:
         refs = [t.input, t.reference]
     elif isinstance(t, Compare):
         refs = [t.input, t.compare_to]
+    elif isinstance(t, Scd):
+        refs = [t.input, t.dimension]
     else:
         refs = [t.input]  # type: ignore[attr-defined]
     return [table_ref(r) for r in refs]
@@ -1154,6 +1392,12 @@ def transform_outputs(name: str, t: BaseModel) -> list[str]:
         outs = ["duplicates"]
     elif isinstance(t, FuzzyLookup):
         outs = ["matched", "unmatched"]
+    elif isinstance(t, Scd):
+        outs = list(SCD_OUTPUTS)
+    elif isinstance(t, Profile):
+        outs = list(PROFILE_OUTPUTS)
+    elif isinstance(t, NetChanges):
+        outs = list(NET_CHANGE_OUTPUTS)
     else:
         outs = []
     return [name + OUTPUT_SEP + o for o in outs]

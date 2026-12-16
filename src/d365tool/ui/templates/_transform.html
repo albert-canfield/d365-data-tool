@@ -350,6 +350,8 @@
   <div class="grid">
   <label>Prefix for copied columns<input name="t.prefix" value="{{ t.prefix if t.prefix is not none else 'ref_' }}"></label>
   <label>Score column<input name="t.score_column" value="{{ t.score_column or '_score' }}"></label>
+  <label>Confidence column (blank: none){{ field_help('step.transform.fuzzy_lookup.confidence_column', title='Confidence') }}<input name="t.confidence_column" value="{{ t.confidence_column or '' }}" placeholder="_Confidence"></label>
+  <label>Per-column similarity prefix (blank: none){{ field_help('step.transform.fuzzy_lookup.similarity_prefix', title='Per-column similarity') }}<input name="t.similarity_prefix" value="{{ t.similarity_prefix or '' }}" placeholder="_Similarity_"></label>
   </div>
 
 {% elif p.ttype == 'fuzzy_group' %}
@@ -366,7 +368,73 @@
   <div class="grid">
   <label>Row number column (blank: none)<input name="t.row_column" value="{{ t.row_column or '' }}" placeholder="_row"></label>
   <label>Canonical value suffix (blank: none)<input name="t.clean_suffix" value="{{ t.clean_suffix or '' }}" placeholder="_clean"></label>
+  <label>Per-column similarity prefix (blank: none){{ field_help('step.transform.fuzzy_group.similarity_prefix', title='Per-column similarity') }}<input name="t.similarity_prefix" value="{{ t.similarity_prefix or '' }}" placeholder="_Similarity_"></label>
   </div>
+
+{% elif p.ttype == 'scd' %}
+  {{ tablepick('t.dimension', t.dimension, 'Dimension table (its current contents)') }}
+  {% set dcols = p.cols.get(t.dimension) or [] %}
+  <p class="muted">Outputs: <code>{{ p.step_name }}.new</code>, <code>.type1</code> (overwrite), <code>.expire</code> and <code>.type2</code> (new versions), <code>.inferred</code>, <code>.fixed</code> and <code>.unchanged</code>; the step's own table has every row with its action.</p>
+  {{ colmulti('t.keys', t['keys'], incols, 'Business key columns') }}
+  <fieldset class="sub"><legend>Attribute columns (column, change type){{ field_help('step.transform.scd.columns', title='Change types') }}</legend>
+  <div data-rows class="rows">
+  {% for c, k in (t.scd_rows or [('', 'changing')]) %}
+    <div class="rowedit">{{ colpick('t.sc.col', c, incols, True, 'column') }}
+      <select name="t.sc.kind" aria-label="change type">{% for v, l in [('fixed', 'fixed (must not change)'), ('changing', 'changing (type 1: overwrite)'), ('historical', 'historical (type 2: new version)')] %}<option value="{{ v }}" {{ 'selected' if k == v }}>{{ l }}</option>{% endfor %}</select>{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}</fieldset>
+  <fieldset class="sub"><legend>History (type 2){{ field_help('step.transform.scd.history', title='Current version') }}</legend>
+  <div class="grid">
+  <label>Current flag column{{ colpick('t.current_column', t.current_column, dcols, True, 'current flag column') }}</label>
+  <label>Current value<input name="t.current_value" value="{{ t.current_value if t.current_value is not none else 1 }}" class="narrow"></label>
+  <label>Expired value<input name="t.expired_value" value="{{ t.expired_value if t.expired_value is not none else 0 }}" class="narrow"></label>
+  <label>Start date column{{ colpick('t.start_column', t.start_column, dcols, True, 'start date column') }}</label>
+  <label>End date column{{ colpick('t.end_column', t.end_column, dcols, True, 'end date column') }}</label>
+  <label>Effective date (expression; blank: run start){{ field_help('step.transform.scd.effective_date', title='Effective date') }}<input name="t.effective_date" value="{{ t.effective_date or '' }}" placeholder="@load_date" spellcheck="false"></label>
+  </div>
+  {{ check('t.update_all_history', t.update_all_history, 'Changing attributes also update expired versions') }}
+  </fieldset>
+  <div class="grid">
+  <label>Surrogate key (copied to updates){{ colpick('t.surrogate_key', t.surrogate_key, dcols, True, 'surrogate key') }}</label>
+  <label>A fixed attribute changes<select name="t.fixed_change">{% for v, l in [('fail', 'fail the step'), ('error', 'send the row to the fixed output'), ('ignore', 'ignore the change')] %}<option value="{{ v }}" {{ 'selected' if (t.fixed_change or 'fail') == v }}>{{ l }}</option>{% endfor %}</select></label>
+  </div>
+  {{ check('t.inferred_member', t.inferred_member, 'Support inferred members (overwrite placeholder dimension rows)') }}
+  <label>Inferred member flag column (blank: every changing and historical column empty){{ colpick('t.inferred_column', t.inferred_column, dcols, True, 'inferred flag column') }}</label>
+  <div class="grid">
+  <label>Action column<input name="t.action_column" value="{{ t.action_column or '_scd_action' }}"></label>
+  <label>Changed columns column (blank: none)<input name="t.changes_column" value="{{ t.changes_column if 'changes_column' in t else '_changes' }}"></label>
+  </div>
+  {{ check('t.ignore_case', t.ignore_case, 'Ignore case in text') }}
+  {{ check('t.ignore_whitespace', t.ignore_whitespace, 'Ignore leading, trailing and repeated spaces') }}
+  {{ check('t.empty_as_null', t.empty_as_null is not sameas false, 'Treat empty text as empty') }}
+
+{% elif p.ttype == 'profile' %}
+  <p class="muted">Rows pass through unchanged. <code>{{ p.step_name }}.columns</code> holds a row per column, <code>.keys</code> the candidate keys and <code>.dependencies</code> the dependencies; a run shows the profile in its report.</p>
+  {{ colmulti('t.columns', t.columns, incols, 'Columns to profile (none ticked: all)') }}
+  <div class="grid">
+  <label>Most common values per column<input name="t.top" value="{{ t.top if t.top is not none else 10 }}" inputmode="numeric" class="narrow"></label>
+  <label>Patterns per column{{ field_help('step.transform.profile.patterns', title='Patterns') }}<input name="t.patterns" value="{{ t.patterns if t.patterns is not none else 5 }}" inputmode="numeric" class="narrow"></label>
+  <label>Lowest key strength (0 to 1){{ field_help('step.transform.profile.key_threshold', title='Key strength') }}<input name="t.key_threshold" value="{{ t.key_threshold if t.key_threshold is not none else 1.0 }}" inputmode="decimal" class="narrow"></label>
+  <label>Lowest dependency strength (0 to 1){{ field_help('step.transform.profile.dependency_threshold', title='Dependency strength') }}<input name="t.dependency_threshold" value="{{ t.dependency_threshold if t.dependency_threshold is not none else 0.95 }}" inputmode="decimal" class="narrow"></label>
+  <label>Columns paired for keys and dependencies<input name="t.max_pair_columns" value="{{ t.max_pair_columns or 12 }}" inputmode="numeric" class="narrow"></label>
+  </div>
+  {{ check('t.keys', t['keys'] is not sameas false, 'Look for candidate keys') }}
+  {{ check('t.dependencies', t.dependencies is not sameas false, 'Look for dependencies between columns') }}
+  <label>Also write to a file (.json or .csv; blank: none){{ field_help('step.transform.profile.file', title='Profile file') }}<input name="t.file" value="{{ t.file or '' }}" placeholder="./out/profile.json" spellcheck="false"></label>
+
+{% elif p.ttype == 'net_changes' %}
+  <p class="muted">Compares with the rows of the last successful run (kept in the local store). Outputs: <code>{{ p.step_name }}.inserted</code>, <code>.updated</code>, <code>.deleted</code> (keys only), <code>.unchanged</code> and <code>.snapshot</code>. The first run finds every row inserted.</p>
+  {{ colmulti('t.keys', t['keys'], incols, 'Key columns (unique in the input)') }}
+  {{ colmulti('t.columns', t.columns, incols, 'Columns whose change counts (none ticked: every other column)') }}
+  <div class="grid">
+  <label>Snapshot name (blank: the step name){{ field_help('step.transform.net_changes.snapshot', title='Snapshot') }}<input name="t.snapshot" value="{{ t.snapshot or '' }}"></label>
+  <label>Change column<input name="t.change_column" value="{{ t.change_column or '_change' }}"></label>
+  </div>
+  {{ check('t.detect_deletes', t.detect_deletes is not sameas false, 'Rows missing from the input are deleted (turn off for partial extracts)') }}
+  {{ check('t.trim', t.trim is not sameas false, 'Ignore leading and trailing spaces') }}
+  {{ check('t.ignore_case', t.ignore_case, 'Ignore case') }}
+  {{ check('t.normalize_numbers', t.normalize_numbers is not sameas false, "Numeric text compares like the number ('5.00' like 5)") }}
+  {{ check('t.empty_as_null', t.empty_as_null is not sameas false, 'Empty text is like an empty value') }}
 {% endif %}
 </fieldset>
 

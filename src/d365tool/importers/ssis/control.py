@@ -108,6 +108,7 @@ def task_label(ex: Executable) -> str:
         ("executepackage", "Execute Package Task"),
         ("scripttask", "Script Task"),
         ("expressiontask", "Expression Task"),
+        ("dataprofiling", "Data Profiling Task"),
     ):
         if key in t:
             return label
@@ -553,6 +554,12 @@ class ControlFlowConverter:
                 row(f"job {job}")
                 return {"type": "job", "job": job}
             return self.placeholder(ex, where, todo, "the data flow was not imported as a job")
+        if "dataprofiling" in t:
+            job = self.job_files.get(ex.ref_id)
+            if job:
+                row(f"job {job}")
+                return {"type": "job", "job": job}
+            return self.placeholder(ex, where, todo, "the profile requests were not converted")
         if ex.short_type == "sequence":
             row("sequence")
             return {"type": "sequence", "tasks": self.tasks(ex, where + "/")}

@@ -56,6 +56,24 @@
 </div>
 {% endif %}
 
+{% if report and report.profiles %}{% for step, pr in report.profiles | dictsort %}
+<div class="card">
+  <h2 class="flush">Profile: {{ step }} <small class="muted">{{ pr.rows }} rows of {{ pr.table }}</small></h2>
+  <div class="tablewrap"><table data-sortable>
+    <thead><tr><th>Column</th><th>Type</th><th class="num">Empty %</th><th class="num">Distinct</th><th>Min</th><th>Max</th><th>Length</th><th>Top values</th><th>Patterns</th></tr></thead>
+    <tbody>{% for c in pr.columns %}<tr>
+      <td>{{ c.column }}</td><td>{{ c.inferred_type or '' }}</td><td class="num">{{ c.null_pct }}</td><td class="num">{{ c.distinct }}</td>
+      <td>{{ c.min if c.min is not none }}</td><td>{{ c.max if c.max is not none }}</td>
+      <td class="nowrap">{% if c.min_length is not none %}{{ c.min_length }}-{{ c.max_length }}{% endif %}</td>
+      <td>{% for t in (c.top_values or [])[:3] %}{{ t.value }} <small class="muted">({{ t.count }})</small>{{ ', ' if not loop.last }}{% endfor %}</td>
+      <td>{% for x in (c.patterns or [])[:2] %}<code>{{ x.pattern }}</code>{{ ', ' if not loop.last }}{% endfor %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% if pr['keys'] %}<p class="muted">Candidate keys: {% for k in pr['keys'] %}<code>{{ k.columns | join(', ') }}</code> ({{ k.strength }}){{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
+  {% if pr.dependencies %}<p class="muted">Dependencies: {% for d in pr.dependencies %}<code>{{ d.determinant }}</code> &rarr; <code>{{ d.dependent }}</code> ({{ d.strength }}){{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
+</div>
+{% endfor %}{% endif %}
+
 {% if flow_tasks %}
 <div class="card">
   <h2 class="flush">Tasks</h2>

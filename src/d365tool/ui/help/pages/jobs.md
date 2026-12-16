@@ -98,6 +98,9 @@ Each transform has `type` and an `input` (a table name; `step.output` reads one 
 | `audit_columns` | Add run id, start time, job, step, profile, user, host or source file to every row. |
 | `fuzzy_lookup` | Match each row to the most similar reference rows on text columns. |
 | `fuzzy_group` | Cluster near-duplicate rows of one table. |
+| `scd` | Compare rows with a dimension table: new, overwrite (type 1), new version (type 2), fixed-column violations, unchanged. |
+| `profile` | Pass rows through and record column statistics, candidate keys and dependencies. |
+| `net_changes` | Inserted, updated and deleted rows since the last successful run, from a stored snapshot. |
 
 #### derived_column {#t-derived-column}
 
@@ -408,7 +411,12 @@ Matches text columns by similarity (`method`: `combined`, `token_set`, `token_so
     match: {company: name}
     block: {postcode: address1_postalcode}
     threshold: 0.85
+    score_column: _Similarity
+    confidence_column: _Confidence
+    similarity_prefix: _Similarity_
 ```
+
+`score_column` holds the similarity (0 to 1). `confidence_column` adds how likely the match is the right one: the similarity times its share of the scores of every candidate above the threshold, so two equally close candidates get half each. `similarity_prefix` adds each compared column's own similarity.
 
 #### fuzzy_group {#t-fuzzy-group}
 
@@ -417,6 +425,47 @@ Clusters near-duplicates in one table, for example duplicate contacts.
 ```yaml
 - name: clusters
   transform: {type: fuzzy_group, input: contacts, columns: [fullname], threshold: 0.9}
+```
+
+Each row gets `_group_id`, `_group_size`, `_is_canonical` and `_score`; `row_column` adds the row's own number and `similarity_prefix` the per-column similarity.
+
+#### scd {#t-scd}
+
+Slowly changing dimension. Compares incoming rows with a dimension table on business `keys`, and sets for each column how a change is handled: `fixed` (must not change), `changing` (type 1, overwrite) or `historical` (type 2, expire the current version and insert a new one). Mark the current version with `current_column` or with `start_column` / `end_column` dates. Outputs: `<step>.new`, `.type1`, `.expire`, `.type2`, `.inferred`, `.fixed` and `.unchanged`; the step's own table holds every row with `_scd_action` and `_changes`. Business keys must be unique in the input.
+
+```yaml
+- name: customer_changes
+  transform:
+    type: scd
+    input: customers
+    dimension: dim_customer
+    keys: [number]
+    columns: {name: changing, city: historical, segment: fixed}
+    current_column: current
+    start_column: valid_from
+    end_column: valid_to
+    effective_date: '@load_date'
+    fixed_change: fail        # fail, error (route to .fixed) or ignore
+    inferred_member: true
+    inferred_column: is_stub
+```
+
+#### profile {#t-profile}
+
+Passes rows through unchanged and records, per column: rows, empty %, distinct values, minimum and maximum, lengths, top values, inferred type and value shapes (email, phone, date, GUID, postcode...). It also looks for candidate keys (single columns and pairs) and dependencies between columns. The profile appears in the run report and run page; `file` also writes it as JSON or CSV (not on dry runs). `d365 data-profile` profiles a file or a SQLite table from the command line.
+
+```yaml
+- name: check_input
+  transform: {type: profile, input: incoming, file: out/incoming-profile.json}
+```
+
+#### net_changes {#t-net-changes}
+
+Change detection for sources without change tracking. Hashes each row by its `keys`, compares with the snapshot saved by the last successful run of this job, and outputs `<step>.inserted`, `.updated`, `.deleted` (key columns only) and `.unchanged`. The snapshot is saved only when the run succeeds; dry runs and failed runs leave it as it was. Turn `detect_deletes` off when the input holds only part of the data.
+
+```yaml
+- name: product_changes
+  transform: {type: net_changes, input: products, keys: [sku], detect_deletes: true}
 ```
 
 ### Script steps {#scripts}

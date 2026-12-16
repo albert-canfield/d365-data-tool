@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -160,6 +160,22 @@ MIGRATIONS: list[str] = [
         error TEXT
     );
     CREATE INDEX mcp_plans_status ON mcp_plans(status);
+    """,
+    # net_changes snapshots: per scope (job:step) the key, key values and hash of each row.
+    """
+    CREATE TABLE snapshots (
+        scope TEXT PRIMARY KEY,
+        saved_at REAL NOT NULL,
+        rows INTEGER NOT NULL,
+        run_id INTEGER
+    );
+    CREATE TABLE snapshot_rows (
+        scope TEXT NOT NULL,
+        key TEXT NOT NULL,
+        vals TEXT,
+        hash TEXT NOT NULL,
+        PRIMARY KEY (scope, key)
+    ) WITHOUT ROWID;
     """,
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -721,6 +737,52 @@ class Store:
     def kv_delete(self, key: str) -> None:
         with self.tx() as c:
             c.execute("DELETE FROM kv WHERE key=?", (key,))
+
+    # net_changes snapshots
+
+    def snapshot_info(self, scope: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM snapshots WHERE scope=?", (scope,)).fetchone()
+        return dict(row) if row else None
+
+    def iter_snapshot(
+        self, scope: str, batch: int = 10_000
+    ) -> Iterator[list[tuple[str, str | None, str]]]:
+        """The rows of a snapshot as (key, vals, hash), in batches."""
+        cur = self.conn.execute(
+            "SELECT key, vals, hash FROM snapshot_rows WHERE scope=? ORDER BY key", (scope,)
+        )
+        while True:
+            rows = cur.fetchmany(batch)
+            if not rows:
+                return
+            yield [tuple(r) for r in rows]  # type: ignore[misc]
+
+    def save_snapshot(
+        self,
+        scope: str,
+        batches: Iterable[Sequence[tuple[Any, Any, Any]]],
+        run_id: int | None = None,
+    ) -> int:
+        """Replace a snapshot with the given (key, vals, hash) rows; returns the row count."""
+        n = 0
+        with self.tx() as c:
+            c.execute("DELETE FROM snapshot_rows WHERE scope=?", (scope,))
+            for rows in batches:
+                c.executemany(
+                    "INSERT OR REPLACE INTO snapshot_rows VALUES (?,?,?,?)",
+                    ((scope, k, v, h) for k, v, h in rows),
+                )
+                n += len(rows)
+            c.execute(
+                "INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?)",
+                (scope, time.time(), n, run_id),
+            )
+        return n
+
+    def delete_snapshot(self, scope: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM snapshot_rows WHERE scope=?", (scope,))
+            c.execute("DELETE FROM snapshots WHERE scope=?", (scope,))
 
 
 def _split(script: str) -> list[str]:

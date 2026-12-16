@@ -204,6 +204,14 @@ def score(a: Record, b: Record, weights: Sequence[float], method: str) -> float:
     return got / total if total else 0.0
 
 
+def column_scores(a: Record, b: Record, method: str) -> list[float | None]:
+    """Similarity per match column (None where both sides are empty)."""
+    return [
+        None if not ta.norm and not tb.norm else similarity(ta, tb, method)
+        for ta, tb in zip(a.texts, b.texts, strict=True)
+    ]
+
+
 def _grams(token: str) -> set[str]:
     t = f"^{token}$"
     return {t[i : i + 3] for i in range(len(t) - 2)}
@@ -325,13 +333,44 @@ def best_matches(
 ) -> list[tuple[float, int]]:
     """Up to `top` (score, record) pairs at or above the threshold, best first (ties: the
     earlier record)."""
+    return scored_matches(index, rec, weights, method, threshold, skip)[:top]
+
+
+def scored_matches(
+    index: Index,
+    rec: Record,
+    weights: Sequence[float],
+    method: str,
+    threshold: float,
+    skip: int | None = None,
+) -> list[tuple[float, int]]:
+    """Every candidate at or above the threshold as (score, record), best first."""
     scored = []
     for i in index.candidates(rec, skip):
         s = score(rec, index.records[i], weights, method)
         if s >= threshold:
             scored.append((s, i))
     scored.sort(key=lambda p: (-p[0], p[1]))
-    return scored[:top]
+    return scored
+
+
+@dataclass
+class Match:
+    """One reference row matched to an input row."""
+
+    score: float
+    ref: int
+    confidence: float
+    columns: list[float | None]
+
+
+def confidence(scores: Sequence[float], k: int) -> float:
+    """How sure the k-th match is the right one: its similarity times its share of the
+    scores of every candidate at or above the threshold. One clear match keeps its
+    similarity; two equally close candidates get half each (as SSIS _Confidence, it falls
+    when other reference rows are nearly as similar)."""
+    total = sum(scores)
+    return scores[k] * scores[k] / total if total else 0.0
 
 
 def make_record(values: Sequence[object], block: Sequence[object], opts: Normalize) -> Record:
@@ -363,6 +402,37 @@ def lookup(
     return out
 
 
+def lookup_matches(
+    inputs: Sequence[tuple[Sequence[object], Sequence[object]]],
+    refs: Sequence[tuple[Sequence[object], Sequence[object]]],
+    *,
+    opts: Normalize,
+    weights: Sequence[float],
+    method: str = "combined",
+    threshold: float = 0.8,
+    top: int = 1,
+    max_candidates: int = 12,
+) -> list[list[Match]]:
+    """As `lookup`, with each match's confidence and per-column similarities."""
+    index = Index(max_candidates=max(max_candidates, top * 3))
+    for vals, block in refs:
+        rec = make_record(vals, block, opts)
+        index.add_vocab(rec.tokens)
+        index.add(rec)
+    out = []
+    for vals, block in inputs:
+        rec = make_record(vals, block, opts)
+        hits = scored_matches(index, rec, weights, method, threshold)
+        scores = [s for s, _ in hits]
+        out.append(
+            [
+                Match(s, i, confidence(scores, k), column_scores(rec, index.records[i], method))
+                for k, (s, i) in enumerate(hits[:top])
+            ]
+        )
+    return out
+
+
 def group(
     rows: Sequence[tuple[Sequence[object], Sequence[object]]],
     *,
@@ -376,19 +446,45 @@ def group(
     similarity to it). Each row joins the best earlier canonical row at or above the
     threshold, else starts a group of its own; comparing with canonical rows only keeps
     chains of near matches (A~B~C) from merging unlike rows."""
+    got = _group(rows, opts, weights, method, threshold, max_candidates)
+    return [(lead, s) for lead, s, _ in got]
+
+
+def group_columns(
+    rows: Sequence[tuple[Sequence[object], Sequence[object]]],
+    *,
+    opts: Normalize,
+    weights: Sequence[float],
+    method: str = "combined",
+    threshold: float = 0.85,
+    max_candidates: int = 12,
+) -> list[tuple[int, float, list[float | None]]]:
+    """As `group`, with each row's per-column similarity to its canonical row."""
+    return _group(rows, opts, weights, method, threshold, max_candidates)
+
+
+def _group(
+    rows: Sequence[tuple[Sequence[object], Sequence[object]]],
+    opts: Normalize,
+    weights: Sequence[float],
+    method: str,
+    threshold: float,
+    max_candidates: int,
+) -> list[tuple[int, float, list[float | None]]]:
     recs = [make_record(v, b, opts) for v, b in rows]
     index = Index(max_candidates=max_candidates)
     for r in recs:
         index.add_vocab(r.tokens)
     leaders: list[int] = []
-    out: list[tuple[int, float]] = []
+    out: list[tuple[int, float, list[float | None]]] = []
     for n, rec in enumerate(recs):
         hit = best_matches(index, rec, weights, method, threshold, 1)
         if hit:
             s, li = hit[0]
-            out.append((leaders[li], s))
+            lead = leaders[li]
+            out.append((lead, s, column_scores(rec, recs[lead], method)))
         else:
             index.add(rec)
             leaders.append(n)
-            out.append((n, 1.0))
+            out.append((n, 1.0, [None if not t.norm else 1.0 for t in rec.texts]))
     return out

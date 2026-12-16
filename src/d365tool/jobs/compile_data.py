@@ -529,9 +529,18 @@ def _fuzzy_lookup(cx: _Ctx, t: FuzzyLookup) -> Compiled:
     else:
         copy = [(t.prefix + c, c) for c in rcols]
     rank = t.rank_column if t.top > 1 else None
-    _free(cx, t.input, icols, [o for o, _ in copy] + [t.score_column, rank])
+    sims = [(f"{t.similarity_prefix}{a}", i) for i, (a, _) in enumerate(match)]
+    if not t.similarity_prefix:
+        sims = []
+    _free(
+        cx,
+        t.input,
+        icols,
+        [o for o, _ in copy] + [t.score_column, rank, t.confidence_column] + [n for n, _ in sims],
+    )
     tmp = _tmp(cx)
     opts = _normalize(t)
+    ncols = len(match)
 
     def run(con: sqlite3.Connection, params: Mapping[str, Any]) -> None:
         from d365tool.jobs import fuzzy
@@ -543,7 +552,7 @@ def _fuzzy_lookup(cx: _Ctx, t: FuzzyLookup) -> Compiled:
         n = len(match)
         ins = read(t.input, [a for a, _ in match] + [a for a, _ in block])
         refs = read(t.reference, [b for _, b in match] + [b for _, b in block])
-        found = fuzzy.lookup(
+        found = fuzzy.lookup_matches(
             [(r[1 : 1 + n], r[1 + n :]) for r in ins],
             [(r[1 : 1 + n], r[1 + n :]) for r in refs],
             opts=opts,
@@ -553,15 +562,25 @@ def _fuzzy_lookup(cx: _Ctx, t: FuzzyLookup) -> Compiled:
             top=t.top,
         )
         con.execute(f"DROP TABLE IF EXISTS temp.{q(tmp)}")
+        extra = "".join(f", _s{i} REAL" for i in range(ncols))
         con.execute(
-            f"CREATE TEMP TABLE {q(tmp)} (_u INTEGER, _r INTEGER, _score REAL, _rank INTEGER)"
+            f"CREATE TEMP TABLE {q(tmp)} (_u INTEGER, _r INTEGER, _score REAL, _rank INTEGER, "
+            f"_conf REAL{extra})"
         )
+        marks = ", ".join(["?"] * (5 + ncols))
         con.executemany(
-            f"INSERT INTO {q(tmp)} VALUES (?, ?, ?, ?)",
+            f"INSERT INTO {q(tmp)} VALUES ({marks})",
             (
-                (row[0], refs[ri][0], round(s, 4), k + 1)
+                (
+                    row[0],
+                    refs[m.ref][0],
+                    round(m.score, 4),
+                    k + 1,
+                    round(m.confidence, 4),
+                    *(None if c is None else round(c, 4) for c in m.columns),
+                )
                 for row, hits in zip(ins, found, strict=True)
-                for k, (s, ri) in enumerate(hits)
+                for k, m in enumerate(hits)
             ),
         )
         con.execute(f"CREATE INDEX {q(tmp + '_ix')} ON {q(tmp)} (_u)")
@@ -571,6 +590,9 @@ def _fuzzy_lookup(cx: _Ctx, t: FuzzyLookup) -> Compiled:
     )
     if rank:
         items.append(f"p._rank AS {q(rank)}")
+    if t.confidence_column:
+        items.append(f"p._conf AS {q(t.confidence_column)}")
+    items += [f"p._s{i} AS {q(name)}" for name, i in sims]
     src, ref, p = _t(t.input), _t(t.reference), q(tmp)
     body = (
         f"SELECT {SEP.join(items)}\nFROM {src} u\n{{j}} {p} p ON p._u = u.rowid"
@@ -606,7 +628,8 @@ def _fuzzy_group(cx: _Ctx, t: FuzzyGroup) -> Compiled:
     order = _order(cx, t.input, cols, t.order_by) + ["rowid"]
     clean = [(c, f"{c}{t.clean_suffix}") for c in match] if t.clean_suffix else []
     names = [t.group_column, t.size_column, t.canonical_column, t.score_column, t.row_column]
-    _free(cx, t.input, cols, names + [n for _, n in clean])
+    sims = [f"{t.similarity_prefix}{c}" for c in match] if t.similarity_prefix else []
+    _free(cx, t.input, cols, names + [n for _, n in clean] + sims)
     tmp = _tmp(cx)
     opts = _normalize(t)
 
@@ -618,7 +641,7 @@ def _fuzzy_group(cx: _Ctx, t: FuzzyGroup) -> Compiled:
             f"SELECT {sel} FROM {_t(t.input)} ORDER BY {', '.join(order)}"
         ).fetchall()
         n = len(match)
-        res = fuzzy.group(
+        res = fuzzy.group_columns(
             [(r[1 : 1 + n], r[1 + n :]) for r in rows],
             opts=opts,
             weights=weights,
@@ -626,18 +649,29 @@ def _fuzzy_group(cx: _Ctx, t: FuzzyGroup) -> Compiled:
             threshold=t.threshold,
         )
         number = {rid: i + 1 for i, rid in enumerate(sorted(r[0] for r in rows))}
-        gid = [number[rows[lead][0]] for lead, _ in res]
+        gid = [number[rows[lead][0]] for lead, _, _ in res]
         size = Counter(gid)
         con.execute(f"DROP TABLE IF EXISTS temp.{q(tmp)}")
+        extra = "".join(f", _s{i} REAL" for i in range(n))
         con.execute(
             f"CREATE TEMP TABLE {q(tmp)} (_rid INTEGER PRIMARY KEY, _g INTEGER, _size INTEGER, "
-            "_canon INTEGER, _score REAL, _n INTEGER, _lead INTEGER)"
+            f"_canon INTEGER, _score REAL, _n INTEGER, _lead INTEGER{extra})"
         )
+        marks = ", ".join(["?"] * (7 + n))
         con.executemany(
-            f"INSERT INTO {q(tmp)} VALUES (?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT INTO {q(tmp)} VALUES ({marks})",
             (
-                (r[0], g, size[g], int(lead == i), round(s, 4), number[r[0]], rows[lead][0])
-                for i, (r, (lead, s), g) in enumerate(zip(rows, res, gid, strict=True))
+                (
+                    r[0],
+                    g,
+                    size[g],
+                    int(lead == i),
+                    round(s, 4),
+                    number[r[0]],
+                    rows[lead][0],
+                    *(None if c is None else round(c, 4) for c in cs),
+                )
+                for i, (r, (lead, s, cs), g) in enumerate(zip(rows, res, gid, strict=True))
             ),
         )
 
@@ -651,6 +685,7 @@ def _fuzzy_group(cx: _Ctx, t: FuzzyGroup) -> Compiled:
     if t.row_column:
         items.append(f"p._n AS {q(t.row_column)}")
     items += [f"c.{q(c)} AS {q(n)}" for c, n in clean]
+    items += [f"p._s{i} AS {q(name)}" for i, name in enumerate(sims)]
     src = _t(t.input)
     sql = f"SELECT {SEP.join(items)}\nFROM {src} u\nJOIN {q(tmp)} p ON p._rid = u.rowid"
     if clean:
