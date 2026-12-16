@@ -179,4 +179,4 @@ def test_imported_package_scripts_run_end_to_end(tmp_path):
     assert params["vCount"] == 3
     assert con.execute("SELECT * FROM split_rows").fetchall() == [(" a ", 2), ("c", 6)]
     assert con.execute("SELECT * FROM split_rows__bad_rows").fetchall() == [("negative",)]
-    assert (tmp_path / "jobs" / "seen.txt").read_text() == " a \nc\n"
+    assert (tmp_path / "jobs" / "files" / "seen.txt").read_text() == " a \nc\n"

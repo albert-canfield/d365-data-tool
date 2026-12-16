@@ -27,7 +27,7 @@ def cycle(jobs_in: list[Job], tmp: Path, single: bool = False):
         ExportOptions(project_name="Contoso Export", single_package=single, created=FIXED),
     )
     assert res.problems == []
-    back = import_ssis(res.solution, tmp / "back")
+    back = import_ssis(res.solution, tmp / "back", files_folder=".")
     return res, {f.job.job: f.job for f in back.flows}
 
 
@@ -52,7 +52,7 @@ def imported(tmp_path: Path) -> dict[str, Job]:
     p = tmp_path / "src" / "Mini.dtsx"
     p.parent.mkdir(parents=True)
     p.write_text(build_package(), encoding="utf-8")
-    return {f.job.job: f.job for f in import_ssis(p, tmp_path / "jobs").flows}
+    return {f.job.job: f.job for f in import_ssis(p, tmp_path / "jobs", files_folder=".").flows}
 
 
 FIXTURE_DATA = {

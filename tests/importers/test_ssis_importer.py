@@ -64,7 +64,7 @@ def test_flat_file_source_and_split(result):
     _, job = job_of(result, "Load Prices")
     src = job.sources["prices_csv"]
     assert isinstance(src, CsvSource)
-    assert (src.path, src.encoding, src.columns[0]) == ("./prices.csv", "cp1252", "Issue")
+    assert (src.path, src.encoding, src.columns[0]) == ("files/prices.csv", "cp1252", "Issue")
     split = next(s for s in job.steps if s.name == "split")
     assert split.transform.type == "conditional_split"
     assert [(o.name, o.condition) for o in split.transform.outputs] == [
@@ -198,7 +198,7 @@ def test_script_component_becomes_runnable_csharp_step(result, tmp_path):
     assert spec.language == "csharp" and spec.output == "none"
     assert spec.file == "scripts/export-billing__generate-csv.cs"
     assert spec.inputs == ["generate_csv_input"]
-    assert spec.path_map == {"C:\\Out\\": "."}
+    assert spec.path_map == {"C:\\Out\\": "files"}
     assert spec.column_types == {"Price": "decimal"}
     assert spec.var_types == {"vBatch": "string"} and job.vars["vBatch"] == "B1"
     assert not step.todo
@@ -238,8 +238,8 @@ def test_control_flow_post_actions_and_after(result):
     action = export.post[0]
     assert (action.action, action.from_, action.to, action.overwrite) == (
         "rename",
-        "./cb.csv.partial",
-        "./cb.csv",
+        "files/cb.csv.partial",
+        "files/cb.csv",
         True,
     )
     task = next(t for t in result.tasks if t.executable.name == "Publish CSV")

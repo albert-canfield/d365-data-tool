@@ -16,5 +16,6 @@
 {% endif %}
 </div>
 {% if report %}<p class="muted">Migration report: <code>{{ report }}</code> (what was converted, what needs work).</p>{% endif %}
-<p><a class="btn secondary small" href="/jobs">Refresh the job list</a></p>
+{% if files_folder and files_folder != '.' %}<p class="muted">Hard-coded paths in the packages now point into the project's <code>{{ files_folder }}</code> folder: put the files the jobs read there.</p>{% endif %}
+<p><a class="btn secondary small" href="/jobs{{ '?project=' ~ (project_id | urlencode) if project_id else '' }}">{{ icon('folder') }} Open the project</a> <a class="btn ghost small" href="/jobs">Refresh the job list</a></p>
 </div>

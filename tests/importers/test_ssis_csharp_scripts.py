@@ -128,7 +128,7 @@ def test_vb_and_csharp_components_become_script_steps(imported, tmp_path):
     assert cs.script.columns == ["Name", "Total"]
     assert cs.script.extra_outputs == {"Bad Rows": ["Reason"]}
     assert cs.script.column_types == {"Qty": "int", "Total": "decimal"}
-    assert cs.script.path_map == {"D:\\Exports\\log\\": "."}
+    assert cs.script.path_map == {"D:\\Exports\\log\\": "files"}
     assert cs.outputs() == ["split_rows", "split_rows__bad_rows"]
     assert cs.todo and "Windows registry" in cs.todo[0]
     assert any(t.kind == "script" and "registry" in t.reason for t in job.todo)
@@ -143,7 +143,7 @@ def test_script_task_becomes_runnable_vb_task(imported):
     task = next(t for t in flow.tasks if t.name == "count_task")
     assert task.type == "script" and task.language == "vb"
     assert "Dts.Variables" in task.code
-    assert task.path_map == {"C:\\Drop\\": "."}
+    assert task.path_map == {"C:\\Drop\\": "files"}
     assert not task.todo
 
 

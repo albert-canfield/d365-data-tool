@@ -168,7 +168,10 @@ def test_native_components(job, tmp_path):
 
 def test_transforms_round_trip(job, tmp_path):
     res = export(job, tmp_path)
-    back = {f.job.job: f.job for f in import_ssis(res.solution, tmp_path / "back").flows}
+    back = {
+        f.job.job: f.job
+        for f in import_ssis(res.solution, tmp_path / "back", files_folder=".").flows
+    }
     again = back["contoso-orders"]
     by_name = {s.name: s for s in again.steps}
     for name in (

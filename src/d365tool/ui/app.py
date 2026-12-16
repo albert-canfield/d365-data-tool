@@ -583,6 +583,7 @@ def create_app(
     from d365tool.ui.mcp import McpPage
     from d365tool.ui.onboarding import Onboarding, WelcomeRedirect
     from d365tool.ui.onboarding_connections import Connections
+    from d365tool.ui.projects import ProjectsPage
     from d365tool.ui.querytools import QueryTools
     from d365tool.ui.runview import RunActions
     from d365tool.ui.schedules import Schedules
@@ -633,6 +634,7 @@ def create_app(
         Route("/runs/{run_id:int}/resume", run_actions.resume, methods=["POST"]),
         Route("/runs/{run_id:int}/files/{fname}", ui.run_file),
         *SsisImport(ui, designer).routes(),
+        *ProjectsPage(ui, designer).routes(),
         *designer.routes(),
         *flows.routes(),
         *Debugger(ui).routes(),

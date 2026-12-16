@@ -624,10 +624,10 @@ class CodeView:
         if what == "jobfile":
             base = path.parent
             res = []
-            for e in self.ws.jobs():
+            for e in self.ws.jobs(self.ws.project_of(ref)):
                 if self.ws.is_draft(e.ref):
                     continue
-                rel = Path(_relpath(self.ws.root / e.ref, base)).as_posix()
+                rel = Path(_relpath(self.ws.resolve(e.ref), base)).as_posix()
                 res.append({"text": rel, "label": rel, "detail": e.name, "kind": "job"})
             return res
         pname = self.profile_name(request, text)
@@ -682,9 +682,9 @@ class CodeView:
         else:
             try:
                 if kind == "job":
-                    items = compiled_job(model, base, self.ws.root)
+                    items = compiled_job(model, base, self.ws.root_for(ref))
                 else:
-                    items = compiled_flow(model, base, self.ws.root, self.ws)
+                    items = compiled_flow(model, base, self.ws.root_for(ref), self.ws)
             except Exception as e:
                 from d365tool.ui.app import describe_error
 
@@ -823,7 +823,8 @@ class CodeView:
         version = str(form.get("version") or "").strip()
         name = str(form.get("name") or "").strip() or None
         try:
-            res = export_bundle(self.ws.root, version, name=name)
+            root = self.ws.project_root(self.designer.project_param(request))
+            res = export_bundle(root, version, name=name)
         except BundleError as e:
             return await self.designer.workspace(request, error=f"Bundle: {e}")
         headers = {"Content-Disposition": f'attachment; filename="{bundle_name(res.manifest)}"'}
@@ -846,7 +847,8 @@ class CodeView:
             )
         dry = str(form.get("dry") or "") == "1"
         try:
-            res = import_bundle(data, self.ws.root, dry_run=dry)
+            root = self.ws.project_root(self.designer.project_param(request))
+            res = import_bundle(data, root, dry_run=dry)
         except BundleError as e:
             return self.ui.render(request, "_error.html", message=str(e))
         return self.ui.render(request, "_bundle_result.html", res=res)

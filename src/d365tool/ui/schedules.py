@@ -137,7 +137,7 @@ class Schedules:
 
     def _entries(self) -> list[JobEntry]:
         ws = self.designer.ws
-        return [e for e in [*ws.jobs(), *ws.flows()] if not e.error]
+        return [e for e in [*ws.all_jobs(), *ws.all_flows()] if not e.error]
 
     def _by_path(self) -> dict[str, JobEntry]:
         out: dict[str, JobEntry] = {}

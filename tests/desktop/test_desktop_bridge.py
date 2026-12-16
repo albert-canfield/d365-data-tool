@@ -60,3 +60,45 @@ def test_api_has_no_public_attributes():
     api = Api(ask_save_path=lambda n: None)
     public = [k for k in vars(api) if not k.startswith("_")]
     assert public == []
+
+
+def test_pick_project_folder_grants_the_folder(tmp_path):
+    from d365tool import projects
+
+    picked = tmp_path / "srv" / "Contoso"
+    picked.mkdir(parents=True)
+    calls = []
+
+    def ask(kind, filters):
+        calls.append((kind, filters))
+        return str(picked)
+
+    assert not projects.granted(picked)
+    api = Api(ask_save_path=lambda n: None, ask_open_path=ask)
+    assert api.pick_project_folder() == str(picked.resolve())
+    assert calls == [("folder", [])]
+    assert projects.granted(picked / "sub") and projects.allowed_folder(picked)
+    assert (
+        Api(ask_save_path=lambda n: None, ask_open_path=lambda k, f: None).pick_project_folder()
+        is None
+    )
+
+
+def test_reveal_only_listed_project_folders(tmp_path):
+    from d365tool import projects
+
+    opened = []
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    listed = tmp_path / "Contoso"
+    listed.mkdir()
+    projects.Registry().add(listed)
+    other = tmp_path / "other"
+    other.mkdir()
+    api = Api(ask_save_path=lambda n: None, jobs_dir=jobs, open_folder=opened.append)
+    assert api.reveal(str(listed)) is True
+    assert api.reveal(str(jobs)) is True
+    assert api.reveal(str(other)) is False
+    assert api.reveal(str(listed / ".." / "other")) is False
+    assert api.reveal(str(tmp_path / "missing")) is False
+    assert opened == [listed.resolve(), jobs.resolve()]

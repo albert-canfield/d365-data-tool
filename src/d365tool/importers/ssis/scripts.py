@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from d365tool.importers.ssis.inventory import Component
+from d365tool.scripts.paths import find_windows_paths
 
 _GENERATED = ("BufferWrapper.cs", "ComponentWrapper.cs")
 _OVERRIDES = ("PreExecute", "PostExecute", "CreateNewOutputRows", "ProcessInput")
@@ -80,14 +81,7 @@ def analyse(c: Component) -> ScriptInfo:
             for m in re.findall(r"override\s+\w+\s+(\w+)\s*\(", code)
             if m in _OVERRIDES or m.endswith("_ProcessInputRow") or m.endswith("_ProcessInput")
         ]
-        paths = set(re.findall(r'@"([A-Za-z]:\\[^"]+)"', code))
-        paths |= {
-            p.replace("\\\\", "\\")
-            for p in re.findall(r'(?<!@)"([A-Za-z]:\\\\(?:[^"\\]|\\.)*)"', code)
-        }
-        if info.language == "VB":
-            paths |= set(re.findall(r'"([A-Za-z]:\\[^"]*)"', code))
-        info.file_paths = sorted(paths)
+        info.file_paths = find_windows_paths(code, "vb" if info.language == "VB" else "csharp")
         info.throws = len(re.findall(r"\bthrow\s+new\b", code))
         info.writes_files = bool(re.search(r"\bStreamWriter\b|\bFile\.(Write|Append)", code))
     return info

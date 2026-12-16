@@ -138,6 +138,20 @@ def safe_filename(name: str) -> str:
     return safe_name(name, default="download", max_len=200)
 
 
+def reveal_folder(p: Path) -> None:
+    """Open a folder in Finder, Explorer or the desktop's file manager."""
+    import subprocess
+    import sys
+
+    if sys.platform == "darwin":
+        cmd = ["open", str(p)]
+    elif sys.platform == "win32":
+        cmd = ["explorer", str(p)]
+    else:
+        cmd = ["xdg-open", str(p)]
+    subprocess.Popen(cmd)  # noqa: S603
+
+
 def is_external(url: str) -> bool:
     p = urlparse(url)
     return p.scheme in ("http", "https", "mailto")
@@ -157,6 +171,7 @@ class Api:
         open_url: Callable[[str], Any] = webbrowser.open,
         ask_open_path: Callable[[str, list[str]], str | None] | None = None,
         jobs_dir: Path | None = None,
+        open_folder: Callable[[Path], Any] | None = None,
     ) -> None:
         self._ask_save_path = ask_save_path
         self._on_dismiss_update = on_dismiss_update
@@ -164,6 +179,7 @@ class Api:
         self._open_url = open_url
         self._ask_open_path = ask_open_path
         self._jobs_dir = jobs_dir
+        self._open_folder = open_folder or reveal_folder
         self._picked: set[str] = set()
 
     def save_download(self, name: str, b64: str) -> str | None:
@@ -210,6 +226,35 @@ class Api:
         path = str(Path(path).resolve())
         self._picked.add(path)
         return path
+
+    # project folders
+
+    def pick_project_folder(self) -> str | None:
+        """Native folder dialog for project folders and path maps; the folder picked may then
+        be used as an import destination or added to the project list."""
+        from d365tool import projects
+
+        path = self._pick("folder", [])
+        if path:
+            projects.grant(path)
+        return path
+
+    def reveal(self, path: str) -> bool:
+        """Show a project folder (or the jobs folder) in Finder / Explorer / the file
+        manager; other folders are refused."""
+        from d365tool import projects
+
+        try:
+            p = Path(str(path)).expanduser().resolve()
+        except (OSError, ValueError):
+            return False
+        known = projects.Registry().by_path(p) is not None
+        if self._jobs_dir is not None and p == Path(self._jobs_dir).resolve():
+            known = True
+        if not known or not p.is_dir():
+            return False
+        self._open_folder(p)
+        return True
 
     def stage_ssis(self, path: str) -> dict[str, str]:
         """Copy a file or folder just picked into the jobs folder's SSIS upload area;

@@ -235,7 +235,7 @@ def test_report_items_and_placeholders(exported):
 
 
 def test_round_trip_through_import(exported, tmp_path):
-    back = import_ssis(exported.solution, tmp_path / "back")
+    back = import_ssis(exported.solution, tmp_path / "back", files_folder=".")
     c = next(x for x in back.control if x.package.path.name == "contoso-nightly.dtsx")
     assert c.errors == []
     flow = load_flow(c.file)

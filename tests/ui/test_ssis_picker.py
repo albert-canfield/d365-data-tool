@@ -350,7 +350,7 @@ def test_failed_import_drops_its_upload(client, jobs_dir, monkeypatch):
 
     upload_zip(client, "Contoso.zip", zip_bytes({"Contoso/Mini.dtsx": build_package()}))
 
-    def boom(src, out):
+    def boom(src, out, *args, **kw):
         raise importer.SsisParseError("cannot convert")
 
     monkeypatch.setattr(importer, "import_ssis", boom)

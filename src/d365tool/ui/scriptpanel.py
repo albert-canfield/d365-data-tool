@@ -33,6 +33,133 @@ def posted_spec(form: Any, raw: dict[str, Any]) -> dict[str, Any]:
     return spec
 
 
+def _project(d: Any, ref: str) -> tuple[Path, str]:
+    """(project folder, its files folder) for a job."""
+    from d365tool import projects
+
+    home = d.ws.home_for(ref)
+    try:
+        files = projects.load_settings(home).files_folder
+    except projects.ProjectError:
+        files = projects.DEFAULT_FILES_FOLDER
+    return home, files
+
+
+def paths_ctx(d: Any, op: Any, sc: dict[str, Any]) -> dict[str, Any]:
+    """The Files & folders section: hard-coded paths in the code, where each one is read or
+    written through the path map, and the path map rows."""
+    from d365tool.scripts.paths import describe_paths, find_windows_paths, relative_folder
+
+    base: Path = op.path.parent
+    home, files = _project(d, op.ref)
+    code = str(sc.get("code") or "")
+    note = None
+    if not code.strip() and sc.get("file"):
+        try:
+            spec = ScriptStep.model_validate(sc)
+            code, _ = script_source(spec, base)
+        except (ValidationError, ScriptError) as e:
+            code, note = "", str(e)
+    lang = str(sc.get("language") or "python")
+    pm = {str(k): str(v) for k, v in (sc.get("path_map") or {}).items()}
+    found = describe_paths(find_windows_paths(code, lang), pm, base, home)
+    files_dir = home.joinpath(*Path(files).parts) if files != "." else home
+    try:
+        files_rel = relative_folder(files_dir, base)
+    except ValueError:
+        files_rel = str(files_dir)
+    rows = []
+    for src, dst in pm.items():
+        hit = describe_paths([src], {src: dst}, base, home)[0]
+        rows.append({"src": src, "dst": dst, "inside": hit.inside, "target": hit.absolute})
+    return {
+        "found": found,
+        "rows": rows,
+        "files_rel": files_rel,
+        "project": str(home),
+        "outside": any(not r["inside"] for r in rows),
+        "unmapped": sum(1 for f in found if not f.mapped),
+        "note": note,
+    }
+
+
+def posted_path_map(form: Any) -> tuple[dict[str, str] | None, bool]:
+    """(path map from the Files & folders rows, outside allowed); None when the form has
+    no such section."""
+    if not form.get("pm.present"):
+        return None, False
+    srcs = [str(x).strip() for x in form.getlist("pm.src")]
+    dsts = [str(x).strip() for x in form.getlist("pm.dst")]
+    out: dict[str, str] = {}
+    for i, src in enumerate(srcs):
+        dst = dsts[i] if i < len(dsts) else ""
+        if not src and not dst:
+            continue
+        if not src:
+            raise ValueError(f"path map: the Windows folder for '{dst}' is empty")
+        if not dst:
+            raise ValueError(f"path map: choose a local folder for {src}")
+        key = src.replace("/", "\\")
+        if not key.endswith("\\"):
+            key += "\\"
+        if key in out:
+            raise ValueError(f"path map: {key} is listed twice")
+        out[key] = dst.replace("\\", "/") if not _abs_windows(dst) else dst
+    return out, form.get("pm.outside") == "1"
+
+
+def _abs_windows(p: str) -> bool:
+    import re
+
+    return bool(re.match(r"^[A-Za-z]:[\\/]|^\\\\", p))
+
+
+def file_info(d: Any, op: Any, path: str, kind: str) -> dict[str, Any] | None:
+    """Where a flat-file source or destination reads or writes, for the panel."""
+    import os
+    import sys
+
+    from d365tool.oscompat import user_path
+
+    if not path or "://" in path:
+        return None
+    base: Path = d.ws.base_dir(op.ref)
+    home = d.ws.home_for(op.ref).resolve()
+    if _abs_windows(path) and sys.platform != "win32":
+        return {"path": path, "windows": True, "kind": kind}
+    target = Path(os.path.normpath(user_path(path, base)))
+    inside = target.resolve().is_relative_to(home)
+    folder = target.parent
+    try:
+        shown = Path(os.path.relpath(folder, base)).as_posix() if inside else str(folder)
+    except ValueError:
+        shown = str(folder)
+    glob = any(c in target.name for c in "*?[")
+    return {
+        "path": path,
+        "kind": kind,
+        "folder": shown,
+        "absolute": str(target),
+        "inside": inside,
+        "exists": None if glob or kind == "dest" else target.exists(),
+        "windows": False,
+    }
+
+
+def check_inside(d: Any, ref: str, base: Path, pm: dict[str, str]) -> None:
+    """Refuse local folders outside the project unless that was allowed explicitly."""
+    from d365tool.scripts.paths import resolve_target
+
+    home = d.ws.home_for(ref).resolve()
+    for src, dst in pm.items():
+        target = resolve_target(dst, "", base)
+        if not (target.resolve() == home or target.resolve().is_relative_to(home)):
+            raise ValueError(
+                f"path map: {dst} (for {src}) is outside the project; tick "
+                "'Allow folders outside the project' to use it"
+            )
+
+
 def python_diags(code: str, name: str) -> csharp.CompileResult:
     try:
         ast.parse(code, name)

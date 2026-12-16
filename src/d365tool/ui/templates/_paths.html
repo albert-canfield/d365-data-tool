@@ -1,0 +1,72 @@
+{# Files & folders of a script step (p.paths) or a flat-file source / destination (p.file_info). #}
+{% from "_ui.html" import icon %}
+{% from "_fieldhelp.html" import field_help %}
+{% if p.paths %}
+{% set pp = p.paths %}
+<fieldset class="sub paths" data-pm>
+  <legend>Files &amp; folders{% if pp.unmapped %} <span class="badge warn">{{ pp.unmapped }} not mapped</span>{% endif %}</legend>
+  <small class="help">Hard-coded Windows paths in the code are read and written in local folders through the path map. Folders stay inside the project (<code title="{{ pp.project }}">{{ pp.project.replace('\\', '/').rsplit('/', 1)[-1] }}</code>) unless you allow otherwise. Project files folder: <code>{{ pp.files_rel }}</code>.</small>
+  {% if pp.note %}<div class="msg warn">{{ pp.note }}</div>{% endif %}
+  {% if pp.found %}
+  <div class="tablewrap"><table class="paths-table">
+    <thead><tr><th>In the code</th><th>Read / written at</th><th><span class="sr-only">Status</span></th></tr></thead>
+    <tbody>
+    {% for f in pp.found %}
+    <tr>
+      <td><code>{{ f.path }}</code></td>
+      <td>{% if f.mapped %}<code title="{{ f.absolute }}">{{ f.target }}</code>{% else %}<span class="muted">not mapped: fails when the script uses it</span>{% endif %}</td>
+      <td class="nowrap">{% if not f.mapped %}<span class="badge warn">{{ icon('alert') }} unmapped</span>
+        <button type="button" class="ghost small" data-pm-add data-src="{{ f.folder }}" data-dst="{{ pp.files_rel }}" title="Map {{ f.folder }} to the files folder">{{ icon('plus') }} Map</button>
+        {% elif not f.inside %}<span class="badge on">outside the project</span>{% else %}<span class="badge ok">mapped</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="muted small">No hard-coded Windows paths found in the code.</p>{% endif %}
+  <input type="hidden" name="pm.present" value="1">
+  <div class="pm-head"><strong>Path map</strong>{{ field_help('step.script.path_map') }}<small class="muted">Windows folder &rarr; local folder (relative to the job file)</small></div>
+  <div class="pm-rows" data-pm-rows>
+    {% for r in pp.rows %}
+    <div class="pm-row">
+      <input name="pm.src" value="{{ r.src }}" aria-label="Windows folder" spellcheck="false" autocomplete="off">
+      <span aria-hidden="true">&rarr;</span>
+      <input name="pm.dst" id="pm-dst-{{ loop.index }}" value="{{ r.dst }}" aria-label="Local folder for {{ r.src }}" spellcheck="false" autocomplete="off">
+      <button type="button" class="secondary small" data-folder-pick data-scope="project" data-job="{{ p.ref }}" data-outside="#pm-outside" data-target="#pm-dst-{{ loop.index }}" data-title="Local folder for {{ r.src }}">{{ icon('folder') }}<span class="sr-only">Choose folder</span></button>
+      {% if not r.inside %}<span class="badge on" title="{{ r.target }}">outside</span>{% endif %}
+      <button type="button" class="ghost small icon-only" data-pm-remove aria-label="Remove the mapping for {{ r.src }}">{{ icon('x') }}</button>
+    </div>
+    {% endfor %}
+  </div>
+  {% if not pp.rows %}<p class="muted small" data-pm-empty>No mappings yet.</p>{% endif %}
+  <template data-pm-template>
+    <div class="pm-row">
+      <input name="pm.src" placeholder="C:\Contoso\Exports\" aria-label="Windows folder" spellcheck="false" autocomplete="off">
+      <span aria-hidden="true">&rarr;</span>
+      <input name="pm.dst" id="pm-dst-__N__" value="{{ pp.files_rel }}" aria-label="Local folder" spellcheck="false" autocomplete="off">
+      <button type="button" class="secondary small" data-folder-pick data-scope="project" data-job="{{ p.ref }}" data-outside="#pm-outside" data-target="#pm-dst-__N__" data-title="Local folder">{{ icon('folder') }}<span class="sr-only">Choose folder</span></button>
+      <button type="button" class="ghost small icon-only" data-pm-remove aria-label="Remove this mapping">{{ icon('x') }}</button>
+    </div>
+  </template>
+  <div class="row">
+    <button type="button" class="ghost small" data-pm-add>{{ icon('plus') }} Add mapping</button>
+    <label class="check small"><input type="checkbox" id="pm-outside" name="pm.outside" value="1" {{ 'checked' if pp.outside }}> Allow folders outside the project</label>
+  </div>
+</fieldset>
+{% endif %}
+{% if p.file_info %}
+{% set fi = p.file_info %}
+<fieldset class="sub paths">
+  <legend>Files &amp; folders</legend>
+  {% if fi.windows %}
+  <p><span class="badge warn">{{ icon('alert') }} Windows path</span> <code>{{ fi.path }}</code> is a path on another computer; move the file into the project and point the path at it.</p>
+  {% else %}
+  <dl class="kv paths-kv">
+    <div><dt>{{ 'Reads' if fi.kind == 'source' else 'Writes' }}</dt><dd><code title="{{ fi.absolute }}">{{ fi.path }}</code></dd></div>
+    <div><dt>Folder</dt><dd><code>{{ fi.folder }}</code> {% if not fi.inside %}<span class="badge on">outside the project</span>{% endif %}{% if fi.exists is false %} <span class="badge warn">file not found</span>{% endif %}</dd></div>
+  </dl>
+  {% endif %}
+  <div class="row"><button type="button" class="secondary small" data-folder-pick data-keep-name data-scope="project" data-job="{{ p.ref }}" data-outside="#fi-outside" data-target="#fld-f-path" data-title="Folder for {{ (fi.path | replace('\\', '/')).rsplit('/', 1)[-1] }}">{{ icon('folder') }} Change folder&hellip;</button>
+    <label class="check small"><input type="checkbox" id="fi-outside" {{ 'checked' if fi.inside is false }}> Allow folders outside the project</label></div>
+  <small class="help">Changes the path field above; Save to keep it.</small>
+</fieldset>
+{% endif %}

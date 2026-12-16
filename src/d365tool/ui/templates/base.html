@@ -14,6 +14,7 @@
 <script src="{{ asset('shell.js') }}" defer></script>
 <script src="{{ asset('debugger.js') }}" defer></script>
 <script src="{{ asset('fieldhelp.js') }}" defer></script>
+<script src="{{ asset('projects.js') }}" defer></script>
 </head>
 {% from "_ui.html" import icon, env_type_badge, writes_pill %}
 {% set is_bare = bare is defined and bare %}
@@ -114,6 +115,11 @@
 </dialog>
 <script type="application/json" id="palette-data">{{ cmdk | tojson }}</script>
 {% endif %}
+<dialog id="folder-dlg" class="dlg folder-dlg" aria-labelledby="folder-title">
+  <div class="dlg-head"><h2 id="folder-title">{{ icon('folder') }} <span data-folder-title>Choose a folder</span></h2>
+    <button type="button" class="btn ghost icon-only" data-dlg-close aria-label="Close">{{ icon('x') }}</button></div>
+  <div class="dlg-body" id="folder-body" aria-live="polite"><p class="muted">Loading&hellip;</p></div>
+</dialog>
 <dialog id="shortcuts" class="dlg shortcuts-dlg" aria-labelledby="shortcuts-title">
   <div class="dlg-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2>
     <button type="button" class="btn ghost icon-only" data-dlg-close aria-label="Close">{{ icon('x') }}</button></div>
