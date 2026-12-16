@@ -100,7 +100,35 @@ def _plain(v: Any) -> Any:
 
 
 class ScriptStopped(ScriptError):
-    """The run was stopped while the script was running."""
+    """The run was stopped while the script was running. `position` is where a later
+    attempt can continue (see `ScriptControl.resume`), or None when it must start over."""
+
+    def __init__(self, message: str, position: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.position = position
+
+
+class ScriptPaused(ScriptStopped):
+    """The run was paused while the script was running: the worker was ended at a batch
+    boundary; continue from `position` once resumed."""
+
+
+@dataclass
+class ScriptControl:
+    """What a running script step checks at each input batch boundary.
+
+    On a pause or stop request no more rows are sent. A Python rows-mode script is then
+    asked to finish the rows it has, its output is written, `checkpoint` is called with the
+    position (`{"input": rows done, "tables": {table: rows}}`) and the worker is ended;
+    ScriptPaused / ScriptStopped carry that position. Passing it back as `resume` skips the
+    input rows already done and keeps the output rows written for them (the script's
+    `setup` runs again; `create_rows` does not). Other scripts (table mode, C#) can only
+    start over."""
+
+    stop: Callable[[], bool] | None = None
+    pause: Callable[[], bool] | None = None
+    checkpoint: Callable[[dict[str, Any]], None] | None = None
+    resume: dict[str, Any] | None = None
 
 
 @dataclass
@@ -136,8 +164,12 @@ def run_script_ex(
     base_dir: Path,
     log: Callable[[str], None] | None = None,
     stop: Callable[[], bool] | None = None,
+    control: ScriptControl | None = None,
 ) -> ScriptOutcome:
     """Run a script step: its output tables, the vars it changed."""
+    control = control or ScriptControl()
+    if stop is not None and control.stop is None:
+        control.stop = stop
     code, filename = script_source(spec, base_dir)
     inputs = [table_ref(i) for i in spec.inputs]
     try:
@@ -157,6 +189,8 @@ def run_script_ex(
     for o, table in spec.output_tables(name).items():
         if o is not None:
             targets[o] = (table, list(spec.extra_outputs[o]) or ["_"])
+    resumable = spec.language == "python" and spec.mode != "table" and bool(inputs)
+    resume = _resume_point(con, control.resume, targets) if resumable else None
     if spec.language == "python":
         header: dict[str, Any] = {
             "mode": spec.mode,
@@ -172,6 +206,9 @@ def run_script_ex(
             "outputs": {o: list(cols) for o, cols in spec.extra_outputs.items()},
             "column_types": dict(spec.column_types),
         }
+        if resume is not None:
+            header["row_offset"] = resume["input"]
+            header["resumed"] = True
         cmd, env = worker_command(), None
     else:
         try:
@@ -189,9 +226,13 @@ def run_script_ex(
             base_dir=base_dir,
         )
     csharp.make_mapped_dirs(header.get("path_map") or [])
-    for table, cols in targets.values():
-        con.execute(f"DROP TABLE IF EXISTS {q(table)}")
-        con.execute(f"CREATE TABLE {q(table)} ({', '.join(q(c) for c in cols)})")
+    if resume is not None:
+        for table, count in resume["tables"].items():
+            con.execute(f"DELETE FROM {q(table)} WHERE rowid > ?", (int(count),))
+    else:
+        for table, cols in targets.values():
+            con.execute(f"DROP TABLE IF EXISTS {q(table)}")
+            con.execute(f"CREATE TABLE {q(table)} ({', '.join(q(c) for c in cols)})")
     return stream_process(
         cmd,
         header,
@@ -202,9 +243,34 @@ def run_script_ex(
         cwd=base_dir,
         label=f"step {name}",
         log=log,
-        stop=stop,
         env=env,
+        control=control,
+        resume=resume,
+        syncs=resumable,
     )
+
+
+def _resume_point(
+    con: sqlite3.Connection,
+    position: dict[str, Any] | None,
+    targets: dict[str | None, tuple[str, list[str]]],
+) -> dict[str, Any] | None:
+    """`position` when the output tables still hold the rows it counts (and the same
+    columns); None to start over."""
+    if not position or not isinstance(position.get("tables"), dict):
+        return None
+    tables = {t: cols for t, cols in targets.values()}
+    if set(position["tables"]) != set(tables):
+        return None
+    try:
+        for table, count in position["tables"].items():
+            if _columns(con, table) != tables[table]:
+                return None
+            if con.execute(f"SELECT count(*) FROM {q(table)}").fetchone()[0] < int(count):
+                return None
+    except sqlite3.Error:
+        return None
+    return {"input": int(position.get("input") or 0), "tables": dict(position["tables"])}
 
 
 def stream_process(
@@ -220,9 +286,19 @@ def stream_process(
     log: Callable[[str], None] | None = None,
     stop: Callable[[], bool] | None = None,
     env: dict[str, str] | None = None,
+    control: ScriptControl | None = None,
+    resume: dict[str, Any] | None = None,
+    syncs: bool = False,
 ) -> ScriptOutcome:
     """Send the header and the input rows to a script process (Python worker or .NET host),
-    write the rows it returns into the target tables (output name -> (table, columns))."""
+    write the rows it returns into the target tables (output name -> (table, columns)).
+
+    `control` is checked every BATCH input rows (see ScriptControl); `resume` skips the
+    input rows it counts and adds to its row counts. `syncs`: the process answers a
+    `{"sync": n}` line once it has sent the output of the rows before it."""
+    control = control or ScriptControl()
+    if stop is not None and control.stop is None:
+        control.stop = stop
     say = log or (lambda m: None)
     proc = subprocess.Popen(
         cmd,
@@ -276,7 +352,7 @@ def stream_process(
         for o, (table, cols) in targets.items()
     }
     out = ScriptOutcome(rows={t: 0 for t, _ in targets.values()})
-    state: dict[str, Any] = {"error": None, "done": False, "skipped": 0}
+    state: dict[str, Any] = {"error": None, "done": False, "skipped": 0, "synced": None}
     batches: dict[str | None, list[list[Any]]] = {o: [] for o in targets}
 
     def flush() -> None:
@@ -316,36 +392,85 @@ def stream_process(
             state["done"] = True
             out.read = int(msg["done"] or 0)
 
-    def stopped() -> bool:
-        return bool(stop and stop())
+        elif "synced" in msg:
+            state["synced"] = msg["synced"]
 
-    def drain(block: bool) -> bool:
-        """Handle queued messages; False once the output has ended."""
-        while True:
+    def stopped() -> bool:
+        return bool(control.stop and control.stop())
+
+    def paused() -> bool:
+        return bool(control.pause and control.pause())
+
+    def drain(block: bool, until_sync: int | None = None, pausing: bool = False) -> bool:
+        """Handle queued messages; False once the output has ended. With `until_sync`,
+        True once the process acknowledged that sync (False when a stop comes first while
+        pausing)."""
+        checked = time.monotonic()
+        while until_sync is None or state.get("synced") != until_sync:
+            if block and time.monotonic() - checked >= 0.25:
+                checked = time.monotonic()
+                if until_sync is None and stopped():
+                    raise ScriptStopped("stopped")
+                if until_sync is not None and pausing and stopped():
+                    return False
             try:
                 msg = messages.get(timeout=0.25) if block else messages.get_nowait()
             except queue.Empty:
-                if block and stopped():
-                    raise ScriptStopped("stopped") from None
-                if block:
-                    continue
-                return True
+                if not block:
+                    return True
+                continue
             if msg is None:
                 return False
             handle(msg)
+        return True
 
+    def end_worker() -> None:
+        """End the process at a batch boundary (terminate, then kill if it lingers)."""
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    def boundary(done: int, pausing: bool) -> None:
+        """Stop sending rows: save where the output is complete (when the process can say),
+        end the process and raise."""
+        position = None
+        if syncs and con is not None:
+            try:
+                proc.stdin.write((json.dumps({"sync": done}) + "\n").encode("utf-8"))
+                proc.stdin.flush()
+                synced = drain(True, until_sync=done, pausing=pausing)
+            except (BrokenPipeError, OSError, ValueError):
+                synced = False
+            if synced:
+                flush()
+                position = {"input": done, "tables": dict(out.rows)}
+                if control.checkpoint is not None:
+                    control.checkpoint(position)
+        end_worker()
+        if pausing:
+            raise ScriptPaused("paused", position)
+        raise ScriptStopped("stopped", position)
+
+    if resume is not None:
+        for table, n in resume["tables"].items():
+            out.rows[table] = int(n)
+    skip = int(resume["input"]) if resume is not None else 0
     open_ = True
     try:
         try:
             proc.stdin.write((json.dumps(header, default=str) + "\n").encode("utf-8"))
             if input_table is not None and con is not None:
-                cur = con.execute(f"SELECT * FROM {q(input_table)}")
+                cur = con.execute(f"SELECT * FROM {q(input_table)} LIMIT -1 OFFSET ?", (skip,))
                 for i, row in enumerate(cur, start=1):
                     line = json.dumps([_plain(v) for v in row], default=str)
                     proc.stdin.write((line + "\n").encode("utf-8"))
                     if i % BATCH == 0:
-                        if stopped():
-                            raise ScriptStopped("stopped")
+                        if stopped() or paused():
+                            boundary(skip + i, not stopped())
                         open_ = drain(False)
                         if not open_:
                             break
@@ -363,6 +488,11 @@ def stream_process(
             proc.wait()
         for th in threads:
             th.join(timeout=5)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except (OSError, ValueError):
+                pass
     if timed_out.is_set():
         raise ScriptError(f"stopped after {timeout:g} s (timeout)")
     err = state["error"]

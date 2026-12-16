@@ -3,11 +3,13 @@
 Protocol, one JSON value per line, UTF-8:
 
 - stdin: a header object (mode, code, filename, columns, out_columns, vars, tables,
-  on_error, path_map, connections, outputs), then one JSON array per input row (values in
-  `columns` order).
+  on_error, path_map, connections, outputs; `row_offset` and `resumed` when continuing an
+  earlier attempt), then one JSON array per input row (values in `columns` order). In rows
+  mode a {"sync": n} line may come between rows.
 - stdout: {"r": [...]} per output row (values in `out_columns` order; {"o": name, "r": [...]}
   for another output), {"log": text}, {"skip": {...}} for a skipped row, {"vars": {...}} for
-  changed vars, {"error": {"row", "message", "traceback"}} and finally {"done": rows_read}.
+  changed vars, {"synced": n} once the output of the rows before a sync was sent,
+  {"error": {"row", "message", "traceback"}} and finally {"done": rows_read}.
 
 The script defines `process(row, ctx)` (or `process(rows, ctx)` in table mode) and may define
 `setup(ctx)` (before the rows), `create_rows(ctx)` (after setup) and `finish(ctx)` (after the
@@ -244,10 +246,10 @@ def main() -> int:
             return fail(None, f"in {name}: {type(e).__name__}: {e}", _tb())
         return None
 
-    for name in ("setup", "create_rows"):
+    for name in ("setup",) if header.get("resumed") else ("setup", "create_rows"):
         if hook(name) is not None:
             return 1
-    n = 0
+    n = int(header.get("row_offset") or 0)
     if header.get("mode") == "table":
         rows = [_row(columns, conv, json.loads(line)) for line in stdin if line.strip()]
         n = len(rows)
@@ -259,9 +261,14 @@ def main() -> int:
         for line in stdin:
             if not line.strip():
                 continue
+            values = json.loads(line)
+            if isinstance(values, dict) and "sync" in values:
+                emit({"synced": values["sync"]})
+                proto.flush()
+                continue
             n += 1
             ctx.row_number = n
-            row = _row(columns, conv, json.loads(line))
+            row = _row(columns, conv, values)
             try:
                 out(process(row, ctx))
             except Exception as e:

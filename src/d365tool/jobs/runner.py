@@ -132,9 +132,10 @@ from d365tool.jobs.models import (
     SqlServerSource,
     XmlDestination,
 )
-from d365tool.jobs.script import ScriptStopped
+from d365tool.jobs.script import ScriptControl, ScriptPaused, ScriptStopped
 from d365tool.jobs.sqlfuncs import connect, set_run_info
 from d365tool.jobs.steps import StepError, execute_step
+from d365tool.jobs.transforms import table_ref
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, MetadataProvider, UnknownEntityError
 from d365tool.oscompat import safe_name, user_path
@@ -1912,6 +1913,42 @@ class JobRunner:
         except Exception:  # noqa: BLE001 - a store hiccup must not fail the script
             return False
 
+    def _pausing(self) -> bool:
+        """A pause was requested (polled while a script step runs)."""
+        try:
+            return self.control.state in (RunState.PAUSING, RunState.PAUSED)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _script_inputs(self, step: Any) -> list[str]:
+        return [table_ref(i) for i in step.script.inputs]
+
+    def _script_checkpoint(self, step: Any, key: str, position: dict[str, Any]) -> None:
+        """Commit a paused or stopped script's output so far and record where it got to."""
+        assert self.db is not None
+        self.db.commit()
+        self.control.checkpoint(
+            key,
+            {
+                **position,
+                "inputs": self._content_hash(self._script_inputs(step)),
+                "hash": self._node_hash(step.name.lower()),
+            },
+        )
+
+    def _script_resume(self, step: Any, key: str) -> dict[str, Any] | None:
+        """Where an earlier attempt's script stopped, if its definition and inputs are the
+        same (the output tables are checked when the script starts)."""
+        cp = self._cp(key)
+        if not cp or cp.get("done") or cp.get("hash") != self._node_hash(step.name.lower()):
+            return None
+        try:
+            if cp.get("inputs") != self._content_hash(self._script_inputs(step)):
+                return None
+        except (ValueError, sqlite3.Error):
+            return None
+        return {"input": cp.get("input"), "tables": cp.get("tables")}
+
     async def _step(self, step: Any) -> None:
         assert self.db is not None and self.report is not None
         node = f"step:{step.name}"
@@ -1929,19 +1966,50 @@ class JobRunner:
         self._redone.add(low)
         await self.gate(node)
         self._ev("node_started", node)
-        try:
-            counts = execute_step(
-                self.db, step, self.vars, base_dir=self.base_dir, log=self.log, stop=self._stopping
+        script_key = f"{node}/script"
+        resume = self._script_resume(step, script_key) if step.script is not None else None
+        if resume is not None:
+            self.log(f"{node}: continuing after {resume['input']} input rows")
+        while True:
+            control = ScriptControl(
+                stop=self._stopping,
+                pause=self._pausing,
+                checkpoint=lambda pos: self._script_checkpoint(step, script_key, pos),
+                resume=resume,
             )
-        except ScriptStopped:
-            self.db.rollback()
-            await self.gate(node)
-            self.report.errors.append(f"step {step.name}: the script was stopped")
-            raise _Stop from None
-        except (StepError, NeedColumns) as e:
-            self.report.errors.append(f"step {step.name}: {e}")
-            self.log(f"error in step {step.name}: {e}")
-            raise _Stop from None
+            try:
+                counts = execute_step(
+                    self.db,
+                    step,
+                    self.vars,
+                    base_dir=self.base_dir,
+                    log=self.log,
+                    stop=self._stopping,
+                    script_control=control,
+                )
+                break
+            except ScriptPaused as e:
+                self.db.rollback()
+                resume = e.position
+                at = resume["input"] if resume else 0
+                self.log(
+                    f"{node}: paused after {at} input rows"
+                    if resume
+                    else f"{node}: paused; the script starts over when resumed"
+                )
+                await self.gate(f"{node}/row:{at}")
+                self.log(f"{node}: resuming after {at} input rows")
+            except ScriptStopped:
+                self.db.rollback()
+                await self.gate(node)
+                self.report.errors.append(f"step {step.name}: the script was stopped")
+                raise _Stop from None
+            except (StepError, NeedColumns) as e:
+                self.report.errors.append(f"step {step.name}: {e}")
+                self.log(f"error in step {step.name}: {e}")
+                raise _Stop from None
+        if step.script is not None and self.control.get_checkpoint(script_key):
+            self.control.checkpoint(script_key, {"done": True})
         self.db.commit()
         self.report.vars.update(self.vars)
         for table, n in counts.items():
