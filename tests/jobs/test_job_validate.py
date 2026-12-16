@@ -29,7 +29,7 @@ async def test_synthetic_job_is_valid_offline_and_live(workdir):
     job = load_job(JOB_YAML)
     findings = await validate_job(job, base_dir=workdir, entity_of=await entity_of_factory())
     assert errors(findings) == []
-    assert any("bypass" in f.message for f in findings)
+    assert any("turns x_line plug-in steps off" in f.message for f in findings)
 
 
 def test_offline_structure_catches_mapping_and_sql_errors(workdir):

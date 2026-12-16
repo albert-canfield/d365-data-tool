@@ -194,6 +194,11 @@ class FieldSpec(_Strict):
         "replace",
         description="Party lists on update: replace this list's parties, or add to them.",
     )
+    changed_from: str | None = Field(
+        None,
+        description="Input column saying whether this field changed (true/false); when "
+        "false the field is left out of the row's write. Empty: send it.",
+    )
 
     @model_validator(mode="after")
     def _check(self) -> FieldSpec:
@@ -351,6 +356,16 @@ class WriteOptions(_Strict):
         description="Time zone of date/times without an offset: an IANA name, +01:00, utc or "
         "user. Empty: UTC.",
     )
+    strip_invalid_chars: bool = Field(
+        False,
+        description="Remove characters XML 1.0 can't carry (control characters other than "
+        "tab, CR and LF; unpaired surrogates; U+FFFE/U+FFFF) from text values.",
+    )
+    truncate_text: bool = Field(
+        False,
+        description="Cut text longer than the column's maximum length instead of failing the "
+        "row (match columns are never cut).",
+    )
 
     @field_validator("concurrency")
     @classmethod
@@ -401,6 +416,8 @@ class WriteSpec(_Strict):
     errors: ErrorsSpec = Field(default_factory=ErrorsSpec)
     # Folder name for logs; defaults to the entity name.
     job: str | None = None
+    # With `columns` empty, bind the remaining input columns to attributes by name.
+    map_by_name: bool = True
 
     @field_validator("entity")
     @classmethod

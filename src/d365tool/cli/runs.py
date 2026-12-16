@@ -39,6 +39,13 @@ def runs(
     name, _ = load_profile(profile)
     with open_store(name) as store:
         mark_interrupted(store)
+        left = store.open_logic_toggles()
+        if left:
+            console.print(
+                f"[yellow]{len(left)} plug-in step(s), workflow(s) or audit setting(s) were left "
+                f"switched off by a load[/yellow]; see d365 runs restore-logic --profile {name}",
+                soft_wrap=True,
+            )
         if run_id is None:
             rows = store.list_runs(limit)
             if not rows:
@@ -295,3 +302,61 @@ def status(
                 time.sleep(0.5)
         except KeyboardInterrupt:
             return
+
+
+@app.command("restore-logic")
+def restore_logic(
+    profile: ProfileOpt = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="List what is switched off; change nothing")
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Also switch back on items whose load may still be running"),
+    ] = False,
+) -> None:
+    """Switch back on plug-in steps, workflows and auditing that a load left switched off."""
+    from d365tool.cli._common import make_client, run
+    from d365tool.write.logic import restore_open
+
+    name, prof = load_profile(profile)
+    with open_store(name) as store:
+        rows = store.open_logic_toggles()
+        if not rows:
+            console.print(f"Nothing is left switched off ({name}).")
+            return
+        if not dry_run and not prof.allow_writes:
+            raise fail(
+                f"Profile '{name}' is read-only; set `allow_writes: true` to switch back on."
+            )
+
+        async def go() -> Any:
+            if dry_run:
+                return await restore_open(None, store, force=force, dry_run=True)
+            async with make_client(prof) as client:
+                return await restore_open(client, store, force=force)
+
+        res = run(go())
+    t = Table(title=f"Left switched off by loads ({name})")
+    for c in ("Item", "Switched off by", "Since", "Last error"):
+        t.add_column(c)
+    for r in rows:
+        label = (
+            f"auditing on {r['entity']}"
+            if r["kind"] == "auditing"
+            else (f"{r['kind'].replace('_', ' ')} '{r['name']}' ({r['entity']})")
+        )
+        t.add_row(label, r["owner"], _when(r["disabled_at"]), r["error"] or "")
+    console.print(t)
+    verb = "Would switch back on" if dry_run else "Switched back on"
+    for x in res.restored:
+        console.print(f"{verb}: {x}", soft_wrap=True)
+    for x in res.held:
+        console.print(
+            f"[yellow]Left alone[/yellow] (its load may still be running; --force): {x}",
+            soft_wrap=True,
+        )
+    if res.failed:
+        for x in res.failed:
+            console.print(f"[red]Failed:[/red] {x}", soft_wrap=True)
+        raise typer.Exit(1)

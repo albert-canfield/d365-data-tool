@@ -19,6 +19,7 @@ from d365tool.write.coerce import (
     OPTION_TYPES,
     CoercionError,
     coerce,
+    flag_value,
     is_empty,
     option_value,
 )
@@ -63,6 +64,8 @@ class MapRow:
     label_column: str = ""
     on_unknown: str = "error"
     target: str = ""
+    # Input column saying whether the value changed (false: leave it out of the write).
+    changed_from: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
     auto: bool = False
     errors: list[str] = field(default_factory=list)
@@ -82,13 +85,14 @@ class MapRow:
         return self.type in OPTION_TYPES or self.type == "MultiSelectPicklist"
 
     def source_columns(self) -> list[str]:
+        flag = [self.changed_from] if self.changed_from and self.mapped else []
         if self.mode == "column":
-            return [self.column]
+            return [self.column, *flag]
         if self.mode == "optionset":
-            return [self.label_column]
+            return [self.label_column, *flag]
         if self.mode == "lookup":
-            return [x.strip() for x in self.lookup_value.split(",") if x.strip()]
-        return []
+            return [x.strip() for x in self.lookup_value.split(",") if x.strip()] + flag
+        return flag
 
 
 def norm(s: str) -> str:
@@ -128,6 +132,7 @@ def _fill(row: MapRow, m: Any) -> None:
         return
     row.target = str(m.get("target") or "")
     row.on_missing = str(m.get("on_missing") or "")
+    row.changed_from = str(m.get("changed_from") or "")
     if m.get("lookup") is not None:
         lk = m["lookup"] or {}
         row.mode = "lookup"
@@ -147,7 +152,16 @@ def _fill(row: MapRow, m: Any) -> None:
         row.mode = "value"
         v = m["value"]
         row.value = "" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
-    known = {"column", "value", "expression", "lookup", "optionset", "on_missing", "target"}
+    known = {
+        "column",
+        "value",
+        "expression",
+        "lookup",
+        "optionset",
+        "on_missing",
+        "target",
+        "changed_from",
+    }
     row.extra = {k: v for k, v in m.items() if k not in known}
 
 
@@ -256,6 +270,17 @@ def check_rows(
                 r.errors.append(f"column '{c}' is not in the input")
         if r.errors or a is None:
             continue
+        if r.changed_from:
+            bad = 0
+            for s in samples:
+                try:
+                    flag_value(r.changed_from, s.get(have[r.changed_from.lower()]))
+                except CoercionError:
+                    bad += 1
+            if bad:
+                r.errors.append(
+                    f"{bad} sample value(s) of change flag '{r.changed_from}' aren't true/false"
+                )
         if r.mode == "column":
             _check_values(r, a, [s.get(have[r.column.lower()]) for s in samples])
             if r.is_lookup and len(r.targets) > 1 and not r.target:
@@ -343,6 +368,7 @@ def rows_from_form(form: Any, rows: list[MapRow]) -> list[MapRow]:
         r.label_column = g("label_column")
         r.on_unknown = g("on_unknown") or "error"
         r.target = g("target")
+        r.changed_from = g("changed_from")
         out.append(r)
     seen = {r.attr.lower() for r in out}
     out += [r for r in rows if r.attr.lower() not in seen]
@@ -360,7 +386,7 @@ def to_columns(rows: list[MapRow]) -> dict[str, Any]:
     for r in rows:
         m: dict[str, Any]
         if r.mode == "column" and r.column:
-            if not r.target and not r.extra:
+            if not r.target and not r.extra and not r.changed_from:
                 out[r.attr] = r.column
                 continue
             m = {"column": r.column}
@@ -386,6 +412,8 @@ def to_columns(rows: list[MapRow]) -> dict[str, Any]:
             continue
         if r.target and r.mode in ("column", "value", "expression"):
             m["target"] = r.target
+        if r.changed_from:
+            m["changed_from"] = r.changed_from
         m.update(r.extra)
         out[r.attr] = m
     return out

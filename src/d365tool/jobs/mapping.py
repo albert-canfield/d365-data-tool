@@ -16,7 +16,6 @@ from d365tool.write.prepare import referenced_columns
 from d365tool.write.spec import Bypass, WriteSpec
 
 SYNTHETIC = "@"
-DISABLE_BYPASS = [Bypass.CUSTOM_SYNC, Bypass.CUSTOM_ASYNC, Bypass.POWER_AUTOMATE]
 
 
 class MappingError(ValueError):
@@ -41,29 +40,24 @@ class WriteMapping:
 
 
 def option_warnings(d: DataverseDestination) -> tuple[list[Bypass], list[str]]:
-    """Bypass flags to send, and warnings for options the engine doesn't support."""
+    """Bypass flags to send, and warnings about options with side effects."""
     o = d.options
-    bypass = list(o.bypass)
     warnings: list[str] = []
     disabled = [
         n
         for n, on in (
-            ("plug-ins", o.disable_plugins),
+            ("plug-in steps", o.disable_plugins),
             ("workflows", o.disable_workflows),
             ("auditing", o.disable_auditing),
         )
         if on
     ]
     if disabled:
-        for b in DISABLE_BYPASS:
-            if b not in bypass:
-                bypass.append(b)
         warnings.append(
-            f"disabling {', '.join(disabled)} isn't supported; sending bypass "
-            "[custom_sync, custom_async, power_automate] instead (needs the "
-            "prvBypassCustomBusinessLogic privilege; auditing stays on)"
+            f"turns {d.entity} {', '.join(disabled)} off while it writes, for every user of "
+            "the environment; they are turned back on afterwards"
         )
-    return bypass, warnings
+    return list(o.bypass), warnings
 
 
 def build_write_mapping(
@@ -146,6 +140,8 @@ def build_write_mapping(
                 settings["file_name_from"] = actual(attr, cm.file_name_from)
             if cm.party_mode != "replace":
                 settings["party_mode"] = cm.party_mode
+            if cm.changed_from:
+                settings["changed_from"] = actual(attr, cm.changed_from)
         if col is not None and col.lower() in {c.lower() for c in columns}:
             raise MappingError(f"{attr}: column '{col}' is mapped twice")
         if settings:
@@ -200,11 +196,14 @@ def build_write_mapping(
                     "duplicate_detection": o.duplicate_detection,
                     "impersonate": o.impersonate,
                     "input_time_zone": o.input_time_zone,
+                    "strip_invalid_chars": o.strip_invalid_chars,
+                    "truncate_text": o.truncate_text,
                 },
                 "fields": fields,
                 "params": d.params.model_dump(exclude_defaults=True),
                 "errors": {"mode": d.errors.mode, "max_errors": d.errors.max_errors},
                 "job": job or d.name,
+                "map_by_name": not d.columns,
             }
         )
     except ValueError as e:

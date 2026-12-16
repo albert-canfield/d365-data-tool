@@ -159,11 +159,12 @@ CATALOGUE: dict[str, Gap] = {
     "disable_logic": Gap(
         "Tentatively disable plug-ins / workflows / auditing",
         "`options: disable_plugins / disable_workflows / disable_auditing`",
-        "missing",
+        "exists",
         "3",
-        "Disable the entity's plug-in steps (sdkmessageprocessingstep), real-time workflows "
-        "and entity auditing before the write, restore afterwards even on failure. "
-        "`bypass: [custom_sync, custom_async]` (exists) is the safer substitute for plug-ins.",
+        "Nothing. The table's custom plug-in steps, classic workflows and auditing are "
+        "switched off around the writes and back on afterwards, also after a crash "
+        "(`d365 runs restore-logic`). `bypass: [custom_sync, custom_async]` is the "
+        "per-request alternative for plug-ins.",
     ),
     "bypass": Gap(
         "Bypass Power Automate (SuppressCallbackRegistrationExpanderJob)",

@@ -2054,10 +2054,10 @@ class FlowConverter:
             disable_workflows=p.get("TentativelyDisableRelevantWorkflows") == "true",
             disable_auditing=p.get("TentativelyDisableEntityAuditing") == "true",
             duplicate_detection=p.get("EnableSystemDuplicateDetection") == "true",
+            strip_invalid_chars=p.get("RemoveInvalidCharacters") == "true",
         )
         for prop, text in (
             ("RemoveUnresolvableReferences", "drops lookup values whose record does not exist"),
-            ("RemoveInvalidCharacters", "strips invalid XML characters"),
             ("SendDateTimeInUtcFormat", "sends date/times as UTC"),
         ):
             if p.get(prop) == "true":

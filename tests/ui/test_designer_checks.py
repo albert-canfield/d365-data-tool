@@ -281,3 +281,18 @@ def test_parse_and_view_round_trip():
     assert checkforms.parse({}) is None
     with pytest.raises(FormErrors):
         checkforms.parse(rows({"type": "row_count", "min": "-1"}))
+
+
+def test_dataverse_destination_value_options_render_and_save(client, job):
+    url = "/jobs/edit?job=people.yaml&node=dest:0&panel=1"
+    t = client.get(url, headers=HX).text
+    for name in ("strip_invalid_chars", "truncate_text", "disable_workflows", "disable_auditing"):
+        assert f'name="f.options.{name}"' in t, name
+    assert "Remove characters Dataverse can" in t
+    form = browser_form(
+        t, **{"f.options.strip_invalid_chars": ["0", "1"], "f.options.truncate_text": ["0", "1"]}
+    )
+    r = client.post("/jobs/node?job=people.yaml&node=dest:0", data=form, headers=HX)
+    assert "Saved." in r.text, r.text
+    o = load_job(job).destinations[0].options
+    assert o.strip_invalid_chars and o.truncate_text and not o.disable_workflows

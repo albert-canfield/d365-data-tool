@@ -91,6 +91,7 @@ def _load_prices(pkg: b.Package, crm: str) -> b.Flow:
         TentativelyDisableRelevantPlugins="true",
         TentativelyDisableRelevantWorkflows="false",
         TentativelyDisableEntityAuditing="true",
+        RemoveInvalidCharacters="true",
         HandlingOfMultipleMatches="2",
     )
     contact.conns["DynamicsCRM"] = crm

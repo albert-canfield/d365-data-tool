@@ -57,7 +57,7 @@ import re
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from datetime import time as dtime
@@ -141,6 +141,7 @@ from d365tool.metadata.models import EntityMeta, MetadataProvider, UnknownEntity
 from d365tool.oscompat import safe_name, user_path
 from d365tool.sql import SqlTranslationError, translate
 from d365tool.store import Store
+from d365tool.write import logic
 from d365tool.write.coerce import is_empty
 from d365tool.write.engine import (
     RunResult,
@@ -154,7 +155,7 @@ from d365tool.write.engine import (
 from d365tool.write.executor import RESULT, WRITTEN_RESULTS
 from d365tool.write.inputkeys import InputKeys
 from d365tool.write.lookups import LookupCache
-from d365tool.write.prepare import WriteSpecError
+from d365tool.write.prepare import WriteSpecError, stats_warnings
 
 PLACEHOLDER_PREFIX = "00000000-0000-0000-dddd-"
 DEFAULT_OUTPUT = ("SavedRecordId", "IsNew")
@@ -309,6 +310,11 @@ class DestinationReport(BaseModel):
     reconciliation: dict[str, int] = Field(default_factory=dict)
     reconciled: bool | None = None
     verify: dict[str, Any] | None = None
+    # Values cleaned, cut or left out while planning (write.prepare STAT_*).
+    value_stats: dict[str, int] = Field(default_factory=dict)
+    # Plug-in steps, workflows and auditing switched off while writing (or, in a dry run,
+    # that would be).
+    logic_off: list[str] = Field(default_factory=list)
 
 
 class JobReport(BaseModel):
@@ -545,6 +551,8 @@ class JobRunner:
         # Remote file stores (shared connections) and OAuth tokens for this run.
         self.storage = StorageContext(profile=profile, base_dir=self.base_dir)
         self.http_tokens = httpconn.TokenCache()
+        # Connections already checked for business logic left switched off (write.logic).
+        self._logic_checked: set[str] = set()
 
     # helpers
 
@@ -2369,6 +2377,7 @@ class JobRunner:
                 "placeholder_rows",
                 "plan_id",
                 "chunks",
+                "value_stats",
             ):
                 setattr(dr, f, getattr(saved, f))
             self.log(f"{dr.label}: reusing the {len(plans)} chunk plan(s) of the earlier attempt")
@@ -2437,7 +2446,12 @@ class JobRunner:
                     if len(dr.first_invalid) < SHOW_INVALID:
                         dr.first_invalid.append({**x.model_dump(), "row": x.row + offset})
                 dr.samples += plan.samples[: max(0, SHOW_SAMPLES - len(dr.samples))]
-                dr.warnings += [w for w in plan.warnings if w not in dr.warnings]
+                counted = set(stats_warnings(plan.stats))
+                dr.warnings += [
+                    w for w in plan.warnings if w not in dr.warnings and w not in counted
+                ]
+                for k, v in plan.stats.items():
+                    dr.value_stats[k] = dr.value_stats.get(k, 0) + v
                 dr.plan_id = dr.plan_id or plan.id
                 offset += len(rows)
                 if len(plans) > 1 or offset < total:
@@ -2475,6 +2489,9 @@ class JobRunner:
                         "hash": self._node_hash(low),
                     },
                 )
+        for w in stats_warnings(dr.value_stats):
+            if w not in dr.warnings:
+                dr.warnings.append(w)
         if dr.placeholder_rows:
             msg = (
                 f"{dr.placeholder_rows} rows carry dry-run placeholder ids from an earlier "
@@ -2507,6 +2524,7 @@ class JobRunner:
         )
         if dry:
             dr.status = "planned"
+            await self._logic_preview(d, dr, conn)
             if dr.invalid and wm.spec.errors.mode == "fail":
                 dr.warnings.append(
                     f"{dr.invalid} invalid rows and errors mode is 'fail': a real run stops here"
@@ -2531,57 +2549,10 @@ class JobRunner:
             self._fail(dr, refuse, stop=True)
         folder = self.run_dir / (wm.spec.job or "dataverse")
         results: dict[int, RunResult] = {}
-        failed_total = 0
-        stop_why = None
-        base = 0
-        for n, ch in enumerate(plans):
-            if not ch["total"]:
-                base += ch["rows"]
-                continue
-            key = f"{nid}/chunk:{n}"
-            cp = self._cp(key)
-            res = None
-            if cp and cp.get("done") and cp.get("plan_id") == ch["plan_id"]:
-                res = _write_result(conn.store, cp["write_run_id"])
-            if res is None and max_errors is not None and failed_total + ch["invalid"] > max_errors:
-                stop_why = (
-                    f"stopped: {failed_total + ch['invalid']} failed rows exceeds "
-                    f"max_errors={max_errors}"
-                )
-                break
-            if res is None:
-                try:
-                    res = await self._execute_chunk(
-                        conn, nid, n, ch, folder, base, total, failed_total
-                    )
-                except WriteGuardError as e:
-                    await self._dv_outputs(d, dr, conn, plans, input_cols, results)
-                    self._fail(dr, str(e), stop=True)
-                    return
-                self.control.checkpoint(
-                    key,
-                    {
-                        "done": True,
-                        "plan_id": ch["plan_id"],
-                        "write_run_id": res.run_id,
-                        "status": res.status,
-                    },
-                )
-            results[n] = res
-            dr.write_run_ids.append(res.run_id)
-            base += ch["rows"]
-            failed_total += res.counts.get("failed", 0)
-            if res.status == "failed":
-                stop_why = (
-                    "stopped on the first failed record (errors: fail)"
-                    if d.errors.mode == "fail"
-                    else f"stopped: {failed_total} failed rows exceeds max_errors="
-                    f"{d.errors.max_errors}"
-                )
-                break
-            if max_errors is not None and failed_total > max_errors:
-                stop_why = f"stopped: {failed_total} failed rows exceeds max_errors={max_errors}"
-                break
+        async with self._logic_off(d, dr, conn):
+            stop_why = await self._write_chunks(
+                d, dr, conn, nid, plans, folder, total, input_cols, results
+            )
         if results:
             first = results[min(results)]
             dr.write_run_id = first.run_id
@@ -2625,6 +2596,173 @@ class JobRunner:
             await self._verify(d, dr, conn, plans, results)
         if stop_why:
             self._fail(dr, stop_why, stop=True)
+
+    async def _write_chunks(
+        self,
+        d: DataverseDestination,
+        dr: DestinationReport,
+        conn: Conn,
+        nid: str,
+        plans: list[dict[str, Any]],
+        folder: Path,
+        total: int,
+        input_cols: list[str],
+        results: dict[int, RunResult],
+    ) -> str | None:
+        """Execute the chunk plans in order, filling `results`; why it stopped early, if so."""
+        max_errors = d.errors.max_errors
+        failed_total = 0
+        stop_why = None
+        base = 0
+        for n, ch in enumerate(plans):
+            if not ch["total"]:
+                base += ch["rows"]
+                continue
+            key = f"{nid}/chunk:{n}"
+            cp = self._cp(key)
+            res = None
+            if cp and cp.get("done") and cp.get("plan_id") == ch["plan_id"]:
+                res = _write_result(conn.store, cp["write_run_id"])
+            if res is None and max_errors is not None and failed_total + ch["invalid"] > max_errors:
+                stop_why = (
+                    f"stopped: {failed_total + ch['invalid']} failed rows exceeds "
+                    f"max_errors={max_errors}"
+                )
+                break
+            if res is None:
+                try:
+                    res = await self._execute_chunk(
+                        conn, nid, n, ch, folder, base, total, failed_total
+                    )
+                except WriteGuardError as e:
+                    await self._dv_outputs(d, dr, conn, plans, input_cols, results)
+                    self._fail(dr, str(e), stop=True)
+                    return None
+                self.control.checkpoint(
+                    key,
+                    {
+                        "done": True,
+                        "plan_id": ch["plan_id"],
+                        "write_run_id": res.run_id,
+                        "status": res.status,
+                    },
+                )
+            results[n] = res
+            dr.write_run_ids.append(res.run_id)
+            base += ch["rows"]
+            failed_total += res.counts.get("failed", 0)
+            if res.status == "failed":
+                stop_why = (
+                    "stopped on the first failed record (errors: fail)"
+                    if d.errors.mode == "fail"
+                    else f"stopped: {failed_total} failed rows exceeds max_errors="
+                    f"{d.errors.max_errors}"
+                )
+                break
+            if max_errors is not None and failed_total > max_errors:
+                stop_why = f"stopped: {failed_total} failed rows exceeds max_errors={max_errors}"
+                break
+        return stop_why
+
+    async def _logic_preview(
+        self, d: DataverseDestination, dr: DestinationReport, conn: Conn
+    ) -> None:
+        """Dry run: report what disable_plugins / _workflows / _auditing would switch off."""
+        o = d.options
+        if not (o.disable_plugins or o.disable_workflows or o.disable_auditing):
+            return
+        try:
+            toggles, warns = await logic.find_toggles(
+                conn.client,
+                d.entity,
+                d.action,
+                plugins=o.disable_plugins,
+                workflows=o.disable_workflows,
+                auditing=o.disable_auditing,
+            )
+        except DataverseError as e:
+            dr.warnings.append(f"could not read what would be switched off: {e.message}")
+            return
+        dr.logic_off = [t.label for t in toggles]
+        dr.warnings += warns
+        dr.warnings.append(f"would switch off while writing: {logic.describe(toggles)}")
+
+    async def _restore_left_off(self, conn: Conn) -> None:
+        """Switch back on what an earlier load on this connection left switched off."""
+        if conn.name.lower() in self._logic_checked:
+            return
+        self._logic_checked.add(conn.name.lower())
+        if not conn.store.open_logic_toggles():
+            return
+        res = await logic.restore_open(conn.client, conn.store)
+        assert self.report is not None
+        for x in res.restored:
+            self.log(f"switched {x} back on (left off by an earlier load)")
+        for x in res.failed:
+            msg = (
+                f"could not switch {x} back on; run `d365 runs restore-logic --profile {conn.name}`"
+            )
+            self.report.warnings.append(msg)
+            self.log(f"error: {msg}")
+        for x in res.held:
+            self.log(f"warning: {x} is switched off by a load that may still be running")
+
+    @asynccontextmanager
+    async def _logic_off(
+        self, d: DataverseDestination, dr: DestinationReport, conn: Conn
+    ) -> AsyncIterator[None]:
+        """Switch the destination's plug-in steps / workflows / auditing off around the
+        writes, and back on however the writes end."""
+        await self._restore_left_off(conn)
+        o = d.options
+        if not (o.disable_plugins or o.disable_workflows or o.disable_auditing):
+            yield
+            return
+        if not conn.profile.allow_writes:
+            self._fail(
+                dr,
+                f"Profile '{conn.name}' is read-only; switching business logic off needs "
+                "`allow_writes: true`",
+                stop=True,
+            )
+        try:
+            toggles, warns = await logic.find_toggles(
+                conn.client,
+                d.entity,
+                d.action,
+                plugins=o.disable_plugins,
+                workflows=o.disable_workflows,
+                auditing=o.disable_auditing,
+            )
+        except DataverseError as e:
+            self._fail(dr, f"could not read what to switch off: {e.message}", stop=True)
+            raise
+        dr.warnings += warns
+        assert self.report is not None
+        sw: logic.Switched | None = None
+        try:
+            async with logic.switched_off(
+                conn.client,
+                conn.store,
+                toggles,
+                owner=f"job {self.job.job}, run {self.report.run_id}, {dr.label}",
+                run_id=self.report.run_id,
+            ) as sw:
+                dr.logic_off = [t.label for t in sw.off]
+                self.log(f"{dr.label}: switched off {logic.describe(sw.off)}")
+                yield
+        except logic.LogicSwitchError as e:
+            self._fail(dr, str(e), stop=True)
+        finally:
+            if sw is not None and sw.off:
+                self.log(f"{dr.label}: switched back on {logic.describe(sw.off)}")
+            for x in sw.restore_failed if sw is not None else []:
+                msg = (
+                    f"could not switch {x} back on; run `d365 runs restore-logic --profile "
+                    f"{conn.name}`"
+                )
+                dr.warnings.append(msg)
+                self.log(f"error: {dr.label}: {msg}")
 
     async def _execute_chunk(
         self,

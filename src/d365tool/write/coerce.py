@@ -28,6 +28,9 @@ SUPPORTED_TYPES = (
 
 _TRUE = {"true", "yes", "y", "1", "t"}
 _FALSE = {"false", "no", "n", "0", "f"}
+# Characters XML 1.0 can't carry: C0 controls but tab/LF/CR, unpaired surrogates (a Python
+# str only holds surrogates that are unpaired), and the non-characters U+FFFE / U+FFFF.
+INVALID_XML_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 class CoercionError(ValueError):
@@ -72,6 +75,32 @@ def coerce(attr: AttributeMeta, value: Any, *, to_utc: ToUtc | None = None) -> A
         parts = [p.strip() for p in re.split(r"[;,]", _to_text(value)) if p.strip()]
         return ",".join(str(option_value(attr, p)) for p in parts)
     raise CoercionError("UNSUPPORTED_TYPE", f"{attr.logical_name}: type {t} can't be written yet")
+
+
+def strip_invalid_chars(text: str) -> str:
+    return INVALID_XML_CHARS.sub("", text)
+
+
+def flag_value(name: str, value: Any) -> bool | None:
+    """A change-flag cell: True / False, or None when empty."""
+    if is_empty(value):
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float) and value in (0, 1):
+        return bool(value)
+    s = str(value).strip().lower()
+    if s in _TRUE:
+        return True
+    if s in _FALSE:
+        return False
+    raise CoercionError(
+        "INVALID_CHANGE_FLAG", f"{name}: change flag {value!r} is not true/false/yes/no/1/0"
+    )
+
+
+def to_text(value: Any) -> str:
+    return value if isinstance(value, str) else _to_text(value)
 
 
 def _to_text(value: Any) -> str:

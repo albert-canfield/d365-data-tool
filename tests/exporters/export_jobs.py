@@ -85,6 +85,7 @@ destinations:
     ignore_unchanged: true
     bypass: [custom_sync, power_automate]
     disable_plugins: true
+    strip_invalid_chars: true
   errors:
     mode: redirect
   output:

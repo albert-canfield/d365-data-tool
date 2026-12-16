@@ -61,6 +61,8 @@ def _build_spec(
     input_time_zone: str | None = None,
     duplicate_rule: str | None = None,
     duplicate_detection: bool = False,
+    strip_invalid_chars: bool = False,
+    truncate_text: bool = False,
 ) -> WriteSpec:
     """Build the spec from a --spec file (if any), with command-line options on top."""
     data: dict[str, Any] = {}
@@ -118,6 +120,8 @@ def _build_spec(
         ("empty_as_null", empty_as_null),
         ("ignore_unchanged", ignore_unchanged),
         ("ignore_nulls", ignore_nulls),
+        ("strip_invalid_chars", strip_invalid_chars),
+        ("truncate_text", truncate_text),
     ):
         if on:
             options[flag] = True
@@ -340,6 +344,12 @@ def load(
     duplicate_detection: Annotated[
         bool, typer.Option(help="Let duplicate detection rules reject rows")
     ] = False,
+    strip_invalid_chars: Annotated[
+        bool, typer.Option(help="Remove characters XML can't carry from text values")
+    ] = False,
+    truncate_text: Annotated[
+        bool, typer.Option(help="Cut text longer than the column's maximum length")
+    ] = False,
 ) -> None:
     """Write records from a CSV or Excel file: create / update / upsert / delete, or run an
     action (merge, assign, setstate, associate, grant_access, ...) per row."""
@@ -392,6 +402,8 @@ def load(
         input_time_zone=input_time_zone,
         duplicate_rule=duplicate_rule,
         duplicate_detection=duplicate_detection,
+        strip_invalid_chars=strip_invalid_chars,
+        truncate_text=truncate_text,
     )
     try:
         plan = run(_plan(name, prof, rows, cols, spec, base_dir=file.resolve().parent))

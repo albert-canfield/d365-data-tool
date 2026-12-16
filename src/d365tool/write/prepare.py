@@ -25,9 +25,12 @@ from d365tool.write.coerce import (
     CoercionError,
     ToUtc,
     coerce,
+    flag_value,
     is_empty,
     odata_literal,
+    strip_invalid_chars,
     to_guid,
+    to_text,
 )
 from d365tool.write.payloads import FileUpload, Record, Target
 from d365tool.write.spec import Action, FieldSpec, MatchSpec, TextLookup, WriteSpec
@@ -59,6 +62,10 @@ PARTY_MASKS = {
 }
 # Placeholder for an option added at run time; "m" marks a multi-select (text) value.
 NEW_OPTION = re.compile(r"§(m?)new:(\d+)§")
+# Value statistics a plan reports (`Built.stats` / `WritePlan.stats`).
+STAT_STRIPPED = "stripped"
+STAT_TRUNCATED = "truncated"
+STAT_UNFLAGGED = "unflagged"
 
 
 def party_collection(entity: EntityMeta) -> str:
@@ -139,6 +146,25 @@ class Built:
     # Rows that need a pre-lookup: normalised match values by row number.
     pending: dict[int, tuple[Any, ...]]
     new_options: list[NewOption] = field(default_factory=list)
+    stats: dict[str, int] = field(default_factory=dict)
+
+
+def stats_warnings(stats: dict[str, int]) -> list[str]:
+    """Report lines for a plan's value statistics."""
+    out = []
+    if stats.get(STAT_STRIPPED):
+        out.append(
+            f"{stats[STAT_STRIPPED]} text value(s) had invalid characters removed "
+            "(strip_invalid_chars)"
+        )
+    if stats.get(STAT_TRUNCATED):
+        out.append(
+            f"{stats[STAT_TRUNCATED]} text value(s) were cut to the column's maximum length "
+            "(truncate_text)"
+        )
+    if stats.get(STAT_UNFLAGGED):
+        out.append(f"{stats[STAT_UNFLAGGED]} value(s) left out because their change flag is false")
+    return out
 
 
 def _near(name: str, candidates: Iterable[str]) -> str:
@@ -150,7 +176,7 @@ def referenced_columns(spec: WriteSpec) -> list[str]:
     """Input columns read by field settings and action parameters (not mapped attributes)."""
     out: list[str] = []
     for f in spec.fields.values():
-        out += [c for c in (f.column, f.target_from, f.file_name_from) if c]
+        out += [c for c in (f.column, f.target_from, f.file_name_from, f.changed_from) if c]
         if f.lookup:
             out += f.lookup.columns
     p = spec.params
@@ -201,7 +227,7 @@ def resolve_columns(spec: WriteSpec, entity: EntityMeta, columns: list[str]) -> 
                     f"Mapped column '{src}' is not in the input.{_near(src, by_lower)}"
                 )
             pairs.append((actual, dest))
-    else:
+    elif spec.map_by_name:
         used = {c.lower() for c in refs}
         auto = [c for c in columns if c.lower() not in used]
         if not spec.action.is_crud:
@@ -492,6 +518,11 @@ def check_writable(
     for b in bindings:
         a = b.attr
         if a.logical_name in match_attrs:
+            if b.settings.changed_from:
+                raise WriteSpecError(
+                    f"{a.logical_name} is a match column; a change flag (changed_from) can't "
+                    "leave it out"
+                )
             continue
         if action == Action.DELETE:
             if not (entity.is_elastic and a.logical_name == PARTITION_ID):
@@ -552,6 +583,37 @@ class _RowCtx:
     party_sets: dict[str, str]
     bound: set[str]
     to_utc: ToUtc | None = None
+    stats: dict[str, int] = field(default_factory=dict)
+
+    def count(self, key: str) -> None:
+        self.stats[key] = self.stats.get(key, 0) + 1
+
+
+def _clean_text(ctx: _RowCtx, b: Binding, raw: Any, match_attrs: set[str]) -> Any:
+    """Apply strip_invalid_chars and truncate_text to a text column's value."""
+    o = ctx.spec.options
+    if not (o.strip_invalid_chars or o.truncate_text):
+        return raw
+    text = to_text(raw)
+    if o.strip_invalid_chars:
+        cleaned = strip_invalid_chars(text)
+        if cleaned != text:
+            ctx.count(STAT_STRIPPED)
+            text = cleaned
+    n = b.attr.max_length
+    if o.truncate_text and n is not None and len(text) > n and b.name not in match_attrs:
+        ctx.count(STAT_TRUNCATED)
+        text = text[:n]
+    return text
+
+
+def _left_out(ctx: _RowCtx, b: Binding, src: dict[str, Any]) -> bool:
+    """Whether the field's change flag says it didn't change in this row."""
+    col = b.settings.changed_from
+    if not col or flag_value(col, src.get(col)) is not False:
+        return False
+    ctx.count(STAT_UNFLAGGED)
+    return True
 
 
 def _option_or_policy(ctx: _RowCtx, b: Binding, raw: Any) -> Any:
@@ -772,6 +834,8 @@ def _row_values(
     for b in ctx.bindings:
         nav, tset = b.nav, b.target_set
         try:
+            if _left_out(ctx, b, src):
+                continue
             if b.lookup is not None:
                 res = ctx.lookups.get(b.name, {}).get(i)
                 if res is None:
@@ -799,6 +863,8 @@ def _row_values(
                                 continue  # no target to clear against
                             rec.body[b.body_key] = None
                     continue
+                if b.attr.attribute_type in STRING_TYPES and not b.settings.content:
+                    raw = _clean_text(ctx, b, raw, match_attrs)
                 if b.party_mask is not None:
                     coll = party_collection(entity)
                     rec.body.setdefault(coll, []).extend(_parties(b, raw, ctx.party_sets))
@@ -880,7 +946,7 @@ def build_records(
         {b.name for b in bindings},
         to_utc,
     )
-    out = Built([], [], [], {}, ctx.new_options)
+    out = Built([], [], [], {}, ctx.new_options, ctx.stats)
     key_attrs = match.alternate_key or []
     key_lookup = spec.action not in (Action.UPSERT, Action.DELETE) or (
         spec.action == Action.UPSERT and spec.options.ignore_unchanged
