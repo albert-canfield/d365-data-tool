@@ -26,6 +26,7 @@ REPO_URL = f"https://github.com/{REPO}"
 DOCS_URL = f"{REPO_URL}#readme"
 ISSUES_URL = f"{REPO_URL}/issues/new"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES_URL = f"{REPO_URL}/releases/latest"
 
 
 def is_frozen() -> bool:

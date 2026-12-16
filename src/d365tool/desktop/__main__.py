@@ -34,12 +34,13 @@ def main(argv: list[str] | None = None) -> int:
         args = ["cli", *args]
     if args and args[0] == "cli":
         from d365tool.cli import app
+        from d365tool.cli._common import run_app
         from d365tool.oscompat import ensure_utf8_stdio
 
         ensure_utf8_stdio()
 
         try:
-            app(args=args[1:], prog_name="d365")
+            run_app(app, args=args[1:], prog_name="d365")
         except SystemExit as e:
             return e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
         return 0
@@ -60,8 +61,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     from d365tool.desktop.app import run
 
-    run()
-    return 0
+    rc = run()
+    return rc if isinstance(rc, int) else 0
 
 
 if __name__ == "__main__":
