@@ -70,8 +70,8 @@ sections:
         text: Lookup columns compare with the related row's GUID.
         snippet: SELECT fullname FROM contact WHERE parentcustomerid = '${00000000-0000-0000-0000-000000000000}'
       - title: Subquery / EXISTS
-        where: local
-        text: Subqueries run locally after reading each table.
+        where: server
+        text: Correlated EXISTS, NOT EXISTS and IN (SELECT ...) run on the server, joins inside them included; other subqueries run locally.
         snippet: |
           SELECT name FROM account a
           WHERE EXISTS (SELECT 1 FROM contact c WHERE c.parentcustomerid = a.accountid)
@@ -163,7 +163,7 @@ sections:
       - title: Server first
         text: Everything FetchXML can express (columns, filters, lookup joins, sorting, TOP, grouping) runs on the server. Explain shows the FetchXML.
       - title: Local remainder
-        text: Calculated columns, functions, HAVING, subqueries, UNION, window functions and non-lookup joins run in SQLite on this computer after the rows are read. Explain lists the local step; very large reads are refused.
+        text: Calculated columns, functions, HAVING, uncorrelated subqueries, UNION, window functions and non-lookup joins run in SQLite on this computer after the rows are read. Explain lists the local step; very large reads are refused.
       - title: Explain
         text: Explain shows the FetchXML, the OData URL when there is one, the local SQL and the output columns, without running anything.
   - title: Changing data
