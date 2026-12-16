@@ -7,7 +7,7 @@ import os
 import time
 from pathlib import Path
 
-from d365tool.oscompat import pid_alive
+from d365tool.oscompat import FileLock, pid_alive
 
 
 class LockHeld(Exception):
@@ -19,12 +19,17 @@ def _alive(pid: int) -> bool:
 
 
 class RunLock:
-    """Exclusive lock via O_EXCL file creation. Stale locks (dead pid or too old) are taken over."""
+    """Exclusive lock via O_EXCL file creation. Stale locks (dead pid or too old) are taken over.
+
+    The holder also keeps an operating-system lock on a `.held` file next to it while it
+    runs, so a run that is still going is never taken over however long it takes (the age
+    rule is only for a lock file whose pid now belongs to another process)."""
 
     def __init__(self, path: Path, max_age: float = 12 * 3600):
         self.path = path
         self.max_age = max_age
         self._held = False
+        self._os = FileLock(path.with_name(path.name + ".held"))
 
     def _stale(self) -> bool:
         try:
@@ -36,6 +41,15 @@ class RunLock:
 
     def acquire(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self._os.acquire(str(os.getpid())):
+            raise LockHeld(f"another run holds {self.path} (pid {self._os.note() or '?'})")
+        try:
+            self._acquire()
+        except BaseException:
+            self._os.release()
+            raise
+
+    def _acquire(self) -> None:
         for _ in range(2):
             try:
                 fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -54,6 +68,7 @@ class RunLock:
         if self._held:
             self.path.unlink(missing_ok=True)
             self._held = False
+        self._os.release()
 
     def __enter__(self) -> RunLock:
         self.acquire()

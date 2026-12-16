@@ -25,6 +25,7 @@ from xml.sax.saxutils import escape
 
 from pydantic import BaseModel
 
+from d365tool.asyncutil import finish
 from d365tool.client import DataverseClient, DataverseError
 from d365tool.oscompat import pid_alive
 from d365tool.store import Store
@@ -235,33 +236,41 @@ async def switched_off(
                 pid=os.getpid(),
             )
             _HELD.add((store.path, tid))
+            # Listed before the request: a timeout or a cancellation leaves it unknown
+            # whether it went off, so it is switched back on to be sure.
+            sw._ids.append((tid, t))
             try:
                 await switch(client, t, on=False)
             except DataverseError as e:
                 if e.status:
                     # Refused: nothing changed.
+                    sw._ids.pop()
                     _HELD.discard((store.path, tid))
                     store.finish_logic_toggle(tid)
-                else:
-                    sw._ids.append((tid, t))
                 raise LogicSwitchError(f"could not switch off {t.label}: {e.message}") from None
-            sw._ids.append((tid, t))
             sw.off.append(t)
         yield sw
     finally:
-        for tid, t in reversed(sw._ids):
-            try:
-                await switch(client, t, on=True)
-            except Exception as e:  # noqa: BLE001 - every item gets its attempt
-                if isinstance(e, DataverseError) and e.status == 404:
-                    store.finish_logic_toggle(tid)
-                else:
-                    store.finish_logic_toggle(tid, error=_reason(e))
-                    sw.restore_failed.append(f"{t.label}: {_reason(e)}")
-            else:
+        # Finished even when the run is cancelled (again) meanwhile: a second Ctrl+C must
+        # not leave plug-ins off. What a killed process leaves off stays recorded in the
+        # store for the next run (`restore_open`).
+        await finish(_restore(client, store, sw))
+
+
+async def _restore(client: DataverseClient, store: Store, sw: Switched) -> None:
+    for tid, t in reversed(sw._ids):
+        try:
+            await switch(client, t, on=True)
+        except Exception as e:  # noqa: BLE001 - every item gets its attempt
+            if isinstance(e, DataverseError) and e.status == 404:
                 store.finish_logic_toggle(tid)
-            finally:
-                _HELD.discard((store.path, tid))
+            else:
+                store.finish_logic_toggle(tid, error=_reason(e))
+                sw.restore_failed.append(f"{t.label}: {_reason(e)}")
+        else:
+            store.finish_logic_toggle(tid)
+        finally:
+            _HELD.discard((store.path, tid))
 
 
 def _maybe_live(store: Store, row: dict[str, Any]) -> bool:

@@ -31,6 +31,32 @@ from typing import Any
 
 WORKER_FLAG = "--d365-script-worker"
 _MISSING = object()
+PARENT_POLL_S = 1.0
+
+
+def _watch_parent() -> None:
+    """End this process when the one that started it is gone (killed without the chance
+    to end its workers), so a busy script doesn't run on as an orphan."""
+    import threading
+    import time
+
+    parent = os.getppid()
+
+    def alive() -> bool:
+        if os.name == "nt":
+            from d365tool.oscompat import pid_alive
+
+            return pid_alive(parent)
+        return os.getppid() == parent
+
+    def watch() -> None:
+        while True:
+            time.sleep(PARENT_POLL_S)
+            if not alive():
+                os._exit(3)
+
+    if parent > 1:
+        threading.Thread(target=watch, daemon=True, name="d365-parent-watch").start()
 
 
 class Context:
@@ -186,6 +212,13 @@ def main() -> int:
         os.fdopen(os.dup(1), "wb"), encoding="utf-8", newline="\n", line_buffering=False
     )
     sys.stdout = sys.stderr
+    # Output written straight to the stdout file descriptor (C code, programs the script
+    # starts) goes to stderr too, so it can't break the protocol.
+    try:
+        os.dup2(2, 1)
+    except OSError:
+        pass
+    _watch_parent()
     try:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
     except (AttributeError, ValueError):

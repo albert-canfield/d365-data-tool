@@ -28,7 +28,7 @@ from xml.etree import ElementTree as ET
 
 from d365tool.client import DataverseClient, DataverseError
 from d365tool.metadata.models import EntityMeta
-from d365tool.oscompat import safe_name
+from d365tool.oscompat import atomic_output, atomic_write_bytes, safe_name
 
 FILES_COLUMNS = (
     "record_id",
@@ -198,23 +198,24 @@ async def _download_file(
     requests = 1
     if size <= SINGLE_MAX:
         _, headers, data = await _get_bytes(client, f"{meta.entity_set_name}({rid})/{col}/$value")
-        local.write_bytes(data)
+        atomic_write_bytes(local, data)
         return name, headers.get("mimetype"), len(data), requests + 1
     token = init["FileContinuationToken"]
     block = BLOCK if init.get("IsChunkingSupported", True) else size
     written = 0
-    with local.open("wb") as fh:
-        for offset in range(0, size, block):
-            got = await client.invoke_action(
-                "DownloadBlock",
-                {"Offset": offset, "BlockLength": block, "FileContinuationToken": token},
-            )
-            requests += 1
-            chunk = base64.b64decode(got.get("Data") or "")
-            fh.write(chunk)
-            written += len(chunk)
-    if written != size:
-        raise FilesError(f"downloaded {written} of {size} bytes")
+    with atomic_output(local) as part:
+        with part.open("wb") as fh:
+            for offset in range(0, size, block):
+                got = await client.invoke_action(
+                    "DownloadBlock",
+                    {"Offset": offset, "BlockLength": block, "FileContinuationToken": token},
+                )
+                requests += 1
+                chunk = base64.b64decode(got.get("Data") or "")
+                fh.write(chunk)
+                written += len(chunk)
+        if written != size:
+            raise FilesError(f"downloaded {written} of {size} bytes")
     return name, mimetypes.guess_type(name)[0], size, requests
 
 
@@ -230,7 +231,7 @@ async def _download_image(
         requests, full = 2, False
     if status == 204 or not data:
         return "", None, 0, requests, full
-    local.write_bytes(data)
+    atomic_write_bytes(local, data)
     mime = headers.get("mimetype") or headers.get("content-type")
     name = headers.get("x-ms-file-name") or _ext_name(col, mime)
     return name, mime, len(data), requests, full
@@ -241,7 +242,7 @@ async def _download_note(
 ) -> tuple[str, str | None, int, int]:
     data = await client.get(f"{meta.entity_set_name}({rid})", {"$select": NOTE_COLUMN})
     raw = base64.b64decode(data.get(NOTE_COLUMN) or "")
-    local.write_bytes(raw)
+    atomic_write_bytes(local, raw)
     return str(rec.get("filename") or "note.bin"), rec.get("mimetype"), len(raw), 1
 
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 from urllib.parse import quote, urlparse
 
-from d365tool.client import DataverseClient, DataverseError
+from d365tool.client import MAX_RETRY_AFTER, DataverseClient, DataverseError
 from d365tool.write.aimd import AIMD
 from d365tool.write.impersonate import Caller, explain_403
 from d365tool.write.multipart import (
@@ -672,9 +672,10 @@ def _reply_error(rep: _Reply) -> tuple[int | None, str | None, str]:
 
 def _part_retry_after(p: PartResponse, attempt: int) -> float:
     try:
-        return max(0.0, float(p.headers.get("retry-after", "")))
+        secs = float(p.headers.get("retry-after", ""))
     except ValueError:
         return min(2.0**attempt, 30.0)
+    return min(max(0.0, secs), MAX_RETRY_AFTER) if secs == secs else min(2.0**attempt, 30.0)
 
 
 def outcome_row(o: Outcome) -> tuple[Any, ...]:

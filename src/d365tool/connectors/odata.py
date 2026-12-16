@@ -23,6 +23,7 @@ from d365tool.write.multipart import parse_batch
 
 RETRY_STATUS = {429, 503}
 TRANSIENT_STATUS = {500, 502, 504}
+MAX_RETRY_AFTER = 300.0
 Sleep = Callable[[float], Awaitable[None]]
 
 
@@ -52,21 +53,24 @@ def parse_odata_error(resp: httpx.Response) -> ODataError:
 
 
 def retry_after(resp: httpx.Response) -> float | None:
-    """Seconds to wait from `Retry-After` (delta-seconds or an HTTP date, RFC 9110 10.2.3)."""
+    """Seconds to wait from `Retry-After` (delta-seconds or an HTTP date, RFC 9110 10.2.3),
+    at most MAX_RETRY_AFTER."""
     val = resp.headers.get("Retry-After")
     if val is None:
         return None
     try:
-        return max(0.0, float(val))
+        secs = float(val)
     except ValueError:
-        pass
-    try:
-        when = parsedate_to_datetime(val)
-    except (TypeError, ValueError):
+        try:
+            when = parsedate_to_datetime(val)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        secs = (when - datetime.now(UTC)).total_seconds()
+    if secs != secs:  # NaN
         return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=UTC)
-    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+    return min(max(0.0, secs), MAX_RETRY_AFTER)
 
 
 @dataclass

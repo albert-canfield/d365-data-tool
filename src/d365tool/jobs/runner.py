@@ -53,8 +53,11 @@ import asyncio
 import csv
 import hashlib
 import json
+import os
 import re
+import socket
 import sqlite3
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import aclosing, asynccontextmanager
@@ -68,6 +71,7 @@ from xml.etree import ElementTree as ET
 from pydantic import BaseModel, Field
 
 from d365tool import fetchpaging
+from d365tool.asyncutil import finish
 from d365tool.client import (
     MORE_RECORDS_KEY,
     PAGING_COOKIE_KEY,
@@ -138,7 +142,7 @@ from d365tool.jobs.steps import StepError, execute_step
 from d365tool.jobs.transforms import table_ref
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, MetadataProvider, UnknownEntityError
-from d365tool.oscompat import safe_name, user_path
+from d365tool.oscompat import FileLock, atomic_output, atomic_write_text, safe_name, user_path
 from d365tool.sql import SqlTranslationError, translate
 from d365tool.store import Store
 from d365tool.write import logic
@@ -553,6 +557,7 @@ class JobRunner:
         self.http_tokens = httpconn.TokenCache()
         # Connections already checked for business logic left switched off (write.logic).
         self._logic_checked: set[str] = set()
+        self._lock: FileLock | None = None
 
     # helpers
 
@@ -660,16 +665,28 @@ class JobRunner:
         return conn
 
     async def _close_conns(self) -> None:
+        """Close the connections the run opened; one that fails to close doesn't keep the
+        others open (the first error is raised after)."""
+        errors: list[Exception] = []
+
+        async def close(aclose: Callable[[], Any], store: Store | None) -> None:
+            try:
+                await aclose()
+            except Exception as e:  # noqa: BLE001 - every connection gets closed
+                errors.append(e)
+            finally:
+                if store is not None:
+                    store.close()
+
         for oc in self._odata.values():
-            await oc.client.aclose()
-            if oc.owned_store:
-                oc.store.close()
+            await close(oc.client.aclose, oc.store if oc.owned_store else None)
         self._odata = {}
         for c in self._conns.values():
             if c.owned:
-                await c.client.aclose()
-                c.store.close()
+                await close(c.client.aclose, c.store)
         self._conns = {k: c for k, c in self._conns.items() if not c.owned}
+        if errors:
+            raise errors[0]
 
     def _check_profiles(self) -> None:
         """Refuse a real run that writes through a read-only `profile:` override, and any
@@ -713,8 +730,57 @@ class JobRunner:
         try:
             return await self._run()
         finally:
-            await self._close_conns()
-            await asyncio.to_thread(self.storage.close)
+            try:
+                await self._close_conns()
+                await asyncio.to_thread(self.storage.close)
+            finally:
+                self._close_files()
+                if self._lock is not None:
+                    self._lock.release()
+
+    def _close_files(self) -> None:
+        """The staging database and the run log; normally closed by `_finish`, here for a
+        run that ended before it got there."""
+        if self.db is not None:
+            try:
+                self.db.close()
+            except sqlite3.Error:
+                pass
+        if self._log_fh:
+            self._log_fh.close()
+            self._log_fh = None
+
+    def _take_lock(self) -> None:
+        """One real run at a time of a job (with the same vars) on a profile: another one,
+        from the command line, the app or a schedule, is refused while it runs."""
+        if self.opts.dry_run:
+            return
+        key = json.dumps(
+            {"job": self.job.job.lower(), "profile": self.profile_name.lower(), "vars": self.vars},
+            sort_keys=True,
+            default=str,
+        )
+        digest = hashlib.sha256(key.encode()).hexdigest()[:16]
+        name = safe_name(self.job.job, default="job", strict=True, max_len=40)
+        lock = FileLock(Path(self.store.path).parent / "locks" / f"job-{name}-{digest}.lock")
+        if not lock.acquire(self._lock_note(None)):
+            try:
+                held = json.loads(lock.note() or "{}")
+            except ValueError:
+                held = {}
+            who = f" (pid {held['pid']} on {held.get('host', '?')})" if held.get("pid") else ""
+            run = f" as run {held['run_id']}" if held.get("run_id") else ""
+            raise JobRefused(
+                f"job '{self.job.job}' is already running on profile '{self.profile_name}'"
+                f"{run}{who}; wait for it to finish or stop it first"
+            )
+        self._lock = lock
+
+    def _lock_note(self, run_id: int | None) -> str:
+        note = {"pid": os.getpid(), "host": socket.gethostname(), "started": time.time()}
+        if run_id is not None:
+            note["run_id"] = run_id
+        return json.dumps(note)
 
     def _ev(self, kind: str, node: str | None = None, **kw: Any) -> None:
         rid = self.report.run_id if self.report is not None else self.control.run_id
@@ -822,6 +888,7 @@ class JobRunner:
         self._check_profiles()
         self._sources_low = {n.lower(): n for n in job.sources}
         self._steps_low = {s.name.lower(): s for s in job.steps}
+        self._take_lock()
         mark_interrupted(self.store)
         safe = safe_name(job.job, default="job", strict=True, max_len=60)
         if self.resume_from is not None:
@@ -841,6 +908,8 @@ class JobRunner:
             else:
                 run_id = self.store.start_run("job", job.job)
             run_dir = (opts.log_root or Path("logs")).resolve() / safe / str(run_id)
+        if self._lock is not None:
+            self._lock.write_note(self._lock_note(run_id))
         run_dir.mkdir(parents=True, exist_ok=True)
         self.run_dir = run_dir
         db_path = run_dir / "job.sqlite"
@@ -1019,12 +1088,12 @@ class JobRunner:
             self._close_control(FINAL_STATE.get(rep.status, RunState.FAILED))
 
     def _write_outputs(self, rep: JobReport) -> None:
-        (self.run_dir / "report.json").write_text(rep.model_dump_json(indent=2), encoding="utf-8")
+        atomic_write_text(self.run_dir / "report.json", rep.model_dump_json(indent=2))
         _write_destinations_csv(self.run_dir / "destinations.csv", rep)
         if self.opts.dry_run:
             from d365tool.jobs.report import render_markdown
 
-            (self.run_dir / "dryrun.md").write_text(render_markdown(rep), encoding="utf-8")
+            atomic_write_text(self.run_dir / "dryrun.md", render_markdown(rep))
         written = sum(d.written for d in rep.destinations)
         failed = sum(d.failed for d in rep.destinations)
         read = sum(int(s.get("rows", 0)) for s in rep.sources.values())
@@ -1296,6 +1365,8 @@ class JobRunner:
                         if expect is not None and listed != expect:
                             raise _Relist
                         position.update(item=b.item, offset=b.offset, items=listed)
+                        for w in b.warnings:
+                            self._source_warning(name, w)
                         yield b.columns, b.rows
 
             if resume and attempt == 0:
@@ -1327,6 +1398,14 @@ class JobRunner:
             got = self.db.execute(f"SELECT count(DISTINCT {q(FILE_COLUMN)}) FROM {q(name)}")
             info["files"] = int(got.fetchone()[0])
         return staged
+
+    def _source_warning(self, name: str, message: str) -> None:
+        assert self.report is not None
+        msg = f"source {name}: {message}"
+        if msg not in self.report.warnings:
+            self.report.warnings.append(msg)
+            self.log(f"warning: {msg}")
+            self._ev("warning", f"source:{name}", message=message)
 
     def _infer_types(self, table: str, src: Any) -> None:
         """`infer_types` over the staged rows: a scan in batches, then an UPDATE per numeric
@@ -2158,26 +2237,34 @@ class JobRunner:
         self, table: str, when: str | None, exprs: dict[str, str] | None, size: int
     ) -> tuple[list[str], int, Iterator[list[dict[str, Any]]]]:
         """(column names, rows selected, chunks of rows) read with a cursor; at least one
-        (possibly empty) chunk."""
+        (possibly empty) chunk. The cursor opens with the first chunk and closes with the
+        last, so chunks that are never read (a resume reusing its plans) leave no statement
+        open: SQLite refuses to drop a table while one is."""
         assert self.db is not None
+        db = self.db
         extra = "".join(f", ({e}) AS {q(c)}" for c, e in (exprs or {}).items())
         where = f" WHERE ({when})" if when else ""
-        total = int(
-            self.db.execute(f"SELECT count(*) FROM {q(table)}{where}", self.vars).fetchone()[0]
-        )
-        cur = self.db.execute(f"SELECT *{extra} FROM {q(table)}{where} ORDER BY rowid", self.vars)
-        names = [c[0] for c in cur.description]
+        sql = f"SELECT *{extra} FROM {q(table)}{where} ORDER BY rowid"
+        total = int(db.execute(f"SELECT count(*) FROM {q(table)}{where}", self.vars).fetchone()[0])
+        probe = db.execute(sql + " LIMIT 0", self.vars)
+        names = [c[0] for c in probe.description]
+        probe.close()
+        params = dict(self.vars)
 
         def gen() -> Iterator[list[dict[str, Any]]]:
-            first = True
-            while True:
-                got = cur.fetchmany(max(1, size))
-                if not got:
-                    if first:
-                        yield []
-                    return
-                first = False
-                yield [dict(zip(names, r, strict=True)) for r in got]
+            cur = db.execute(sql, params)
+            try:
+                first = True
+                while True:
+                    got = cur.fetchmany(max(1, size))
+                    if not got:
+                        if first:
+                            yield []
+                        return
+                    first = False
+                    yield [dict(zip(names, r, strict=True)) for r in got]
+            finally:
+                cur.close()
 
         return names, total, gen()
 
@@ -3949,17 +4036,31 @@ _END = object()
 
 
 async def _in_thread(gen: Iterator[Any]) -> AsyncIterator[Any]:
-    """A blocking generator stepped in a worker thread (so the event loop stays free)."""
+    """A blocking generator stepped in a worker thread (so the event loop stays free).
+
+    When the consumer is cancelled while a step is running in its thread, the generator is
+    closed (its files closed, its temporary copies removed) once that step has finished:
+    closing a generator that is still executing would fail."""
+    busy = threading.Lock()
+
+    def step() -> Any:
+        with busy:
+            return next(gen, _END)
+
+    def close() -> None:
+        with busy:
+            closer = getattr(gen, "close", None)
+            if closer is not None:
+                closer()
+
     try:
         while True:
-            item = await asyncio.to_thread(next, gen, _END)
+            item = await asyncio.to_thread(step)
             if item is _END:
                 return
             yield item
     finally:
-        close = getattr(gen, "close", None)
-        if close is not None:
-            await asyncio.to_thread(close)
+        await finish(asyncio.to_thread(close))
 
 
 def _items_hash(items: list[str]) -> str:
@@ -4108,7 +4209,7 @@ def _write_destinations_csv(path: Path, rep: JobReport) -> None:
         "placeholder_rows",
         "errors",
     ]
-    with path.open("w", newline="", encoding="utf-8") as fh:
+    with atomic_output(path) as tmp, tmp.open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()
         for d in rep.destinations:

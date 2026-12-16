@@ -14,13 +14,13 @@ import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from d365tool.jobs.models import CsvSource, JsonSource, ParquetSource, XlsxSource, XmlSource
-from d365tool.oscompat import safe_name, user_path
+from d365tool.oscompat import atomic_output, safe_name, user_path
 
 FILE_COLUMN = "_file"
 FileSource = CsvSource | XlsxSource | ParquetSource | JsonSource | XmlSource
@@ -293,6 +293,8 @@ class FileBatch:
     item: int
     offset: int
     items: list[str]
+    # Things worth reporting about the file, e.g. rows with more values than the header.
+    warnings: list[str] = field(default_factory=list)
 
 
 def iter_file_source(
@@ -341,7 +343,8 @@ def _iter_items(
             continue
         skip = start[1] if i == start[0] else 0
         done = 0
-        for cols, rows in _iter_one(src, path, size):
+        notes: list[str] = []
+        for cols, rows in _iter_one(src, path, size, notes):
             if multi:
                 for c in cols:
                     canon.setdefault(c.lower(), c)
@@ -362,8 +365,9 @@ def _iter_items(
                 _convert_rows(cols, rows, declared, row_no)
             done += len(rows)
             row_no += len(rows)
-            if rows or not done:
-                yield FileBatch(cols, rows, i, done, names)
+            if rows or not done or notes:
+                yield FileBatch(cols, rows, i, done, names, list(notes))
+                notes.clear()
 
 
 def _convert_rows(
@@ -406,14 +410,14 @@ def infer_kind(values: Iterable[Any], kind: str | None = None) -> str | None | b
 
 
 def _iter_one(
-    src: FileSource, path: Path, size: int
+    src: FileSource, path: Path, size: int, notes: list[str] | None = None
 ) -> Iterator[tuple[list[str], list[dict[str, Any]]]]:
     """One file as (columns, rows) batches; at least one batch. CSV, Excel, Parquet,
     JSON (Lines, or a document with or without a `records` path) and XML are streamed.
     Only a JSON path with a negative index, or an XML path with positions or functions
     (`item[1]`, `last()`), makes the whole document be parsed (memory grows with it)."""
     if isinstance(src, CsvSource):
-        yield from iter_csv_source(src, path, size)
+        yield from iter_csv_source(src, path, size, notes)
     elif isinstance(src, XlsxSource):
         yield from iter_xlsx_source(src, path, size)
     elif isinstance(src, ParquetSource):
@@ -462,16 +466,23 @@ def _iter_one(
 
 
 def iter_csv_source(
-    src: CsvSource, path: Path, size: int = 5000
+    src: CsvSource, path: Path, size: int = 5000, notes: list[str] | None = None
 ) -> Iterator[tuple[list[str], list[dict[str, Any]]]]:
-    """`read_csv_source` in batches (one batch in memory); at least one batch."""
+    """`read_csv_source` in batches (one batch in memory); at least one batch.
+
+    A file that starts with a UTF-16 or UTF-32 byte order mark is read in that encoding
+    when the source says UTF-8 (the default). Rows with more values than the header keep
+    the first ones; `notes` gets a line saying how many and where. Malformed CSV (a
+    quoted value never closed, a field over FIELD_LIMIT) fails naming the file and line."""
     if not path.exists():
         raise FileError(f"{path}: no such file")
+    _raise_field_limit()
     quoting = csv.QUOTE_MINIMAL if src.quote else csv.QUOTE_NONE
     kw: dict[str, Any] = {"delimiter": src.delimiter, "quoting": quoting}
     if src.quote:
         kw["quotechar"] = src.quote
-    enc = _encoding(src.encoding)
+    enc = _sniff_encoding(path, _encoding(src.encoding))
+    line = 0
     try:
         if not src.header:
             width = len(src.columns)
@@ -479,6 +490,7 @@ def iter_csv_source(
                 with path.open(newline="", encoding=enc) as fh:
                     lines = csv.reader(fh, **kw)
                     for n, r in enumerate(lines):
+                        line = lines.line_num
                         if n >= src.skip_rows:
                             width = max(width, len(r))
         with path.open(newline="", encoding=enc) as fh:
@@ -486,6 +498,7 @@ def iter_csv_source(
             for _ in range(src.skip_rows):
                 if next(reader, None) is None:
                     break
+            line = reader.line_num
             if src.header:
                 first = next(reader, None)
                 if first is None:
@@ -504,7 +517,15 @@ def iter_csv_source(
                 raise FileError(f"{path}: duplicate column names: {', '.join(dupes)}")
             rows: list[dict[str, Any]] = []
             sent = False
+            longer, first_longer = 0, 0
+            last: list[str] | None = None
+            start = last_start = reader.line_num + 1
             for raw in reader:
+                line, last, last_start = reader.line_num, raw, start
+                if len(raw) > len(cols) and any(v.strip() for v in raw[len(cols) :]):
+                    longer += 1
+                    first_longer = first_longer or start
+                start = line + 1
                 if src.skip_empty_rows and all(v.strip() == "" for v in raw):
                     continue
                 vals: list[Any] = list(raw[: len(cols)]) + [None] * (len(cols) - len(raw))
@@ -516,21 +537,93 @@ def iter_csv_source(
                 if len(rows) >= size:
                     yield cols, rows
                     rows, sent = [], True
-            if rows or not sent:
+            if src.quote and last and _unclosed(path, enc, src.quote, last):
+                raise FileError(
+                    f"{path}: line {last_start}: a quoted value is never closed (it runs to the "
+                    f"end of the file); check the {src.quote} characters on that line"
+                )
+            if longer and notes is not None:
+                notes.append(
+                    f"{path.name}: {longer} row(s) have more values than the {len(cols)} "
+                    f"columns of the header (first on line {first_longer}); the extra values "
+                    "were left out"
+                )
+            if rows or not sent or longer:
                 yield cols, rows
     except UnicodeDecodeError as e:
-        raise FileError(f"{path}: not valid {src.encoding} ({e.reason}); set `encoding:`") from None
+        raise FileError(
+            f"{path}: line {line + 1}: not valid {src.encoding} ({e.reason}); set `encoding:`"
+        ) from None
+    except csv.Error as e:
+        raise FileError(f"{path}: line {line + 1}: {e}") from None
+
+
+# The csv module's default (128 KiB per value) is below what a notes or document column
+# holds; values larger than this still fail, naming the line.
+FIELD_LIMIT = 64 * 1024 * 1024
+
+
+def _raise_field_limit() -> None:
+    if csv.field_size_limit() < FIELD_LIMIT:
+        csv.field_size_limit(FIELD_LIMIT)
+
+
+_BOMS = (
+    (b"\xff\xfe\x00\x00", "utf-32"),
+    (b"\x00\x00\xfe\xff", "utf-32"),
+    (b"\xff\xfe", "utf-16"),
+    (b"\xfe\xff", "utf-16"),
+)
+
+
+def _sniff_encoding(path: Path, enc: str) -> str:
+    """`enc`, or UTF-16 / UTF-32 when the file starts with their byte order mark and `enc`
+    is UTF-8 (a file saved as "Unicode" by Excel or Notepad)."""
+    if enc.lower() not in ("utf-8", "utf-8-sig"):
+        return enc
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(4)
+    except OSError:
+        return enc
+    for bom, name in _BOMS:
+        if head.startswith(bom):
+            return name
+    return enc
+
+
+def _unclosed(path: Path, enc: str, quote: str, last: list[str]) -> bool:
+    """Whether the file ended inside a quoted value: its last value spans lines and the
+    file does not end with the quote character."""
+    if not any("\n" in v or "\r" in v for v in last):
+        return False
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            fh.seek(max(0, size - 64) & ~3)
+            tail = fh.read().decode(enc.replace("-sig", ""), errors="ignore")
+    except (OSError, LookupError):
+        return False
+    return not tail.rstrip().endswith(quote)
 
 
 def iter_xlsx_source(
     src: XlsxSource, path: Path, size: int = 5000
 ) -> Iterator[tuple[list[str], list[dict[str, Any]]]]:
-    """`read_xlsx_source` in batches, from openpyxl's read-only (streaming) mode."""
+    """`read_xlsx_source` in batches, from openpyxl's read-only (streaming) mode. Merged
+    cells read as their top-left value then empty cells (as Excel stores them)."""
+    from zipfile import BadZipFile
+
     from openpyxl import load_workbook
+    from openpyxl.utils.exceptions import InvalidFileException
 
     if not path.exists():
         raise FileError(f"{path}: no such file")
-    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        wb = load_workbook(path, read_only=True, data_only=True)
+    except (BadZipFile, InvalidFileException, KeyError, ValueError, OSError) as e:
+        raise FileError(f"{path}: not a readable Excel workbook (.xlsx): {e}") from None
+    row_no = src.header_row
     try:
         if isinstance(src.sheet, int):
             if not 1 <= src.sheet <= len(wb.sheetnames):
@@ -542,6 +635,8 @@ def iter_xlsx_source(
                 raise FileError(f"{path}: no sheet '{src.sheet}'")
             ws = wb[src.sheet]
         else:
+            if not wb.worksheets:
+                raise FileError(f"{path}: the workbook has no worksheets")
             ws = wb.worksheets[0]
         it = ws.iter_rows(min_row=src.header_row, values_only=True)
         header = next(it, None)
@@ -552,9 +647,17 @@ def iter_xlsx_source(
         while cols and cols[-1] == "":
             cols.pop()
         cols = [c or f"column{i + 1}" for i, c in enumerate(cols)]
+        lowered = [c.lower() for c in cols]
+        dupes = sorted({c for c in cols if lowered.count(c.lower()) > 1})
+        if dupes:
+            raise FileError(
+                f"{path}: sheet '{ws.title}' row {src.header_row}: duplicate column names: "
+                + ", ".join(dupes)
+            )
         rows: list[dict[str, Any]] = []
         sent = False
         for values in it:
+            row_no += 1
             vals = list(values[: len(cols)])
             if all(v is None or (isinstance(v, str) and v.strip() == "") for v in vals):
                 continue
@@ -565,6 +668,8 @@ def iter_xlsx_source(
                 rows, sent = [], True
         if rows or not sent:
             yield cols, rows
+    except (BadZipFile, KeyError, ValueError, OSError) as e:
+        raise FileError(f"{path}: row {row_no}: can't read the workbook: {e}") from None
     finally:
         wb.close()
 
@@ -574,85 +679,22 @@ def _encoding(enc: str) -> str:
 
 
 def read_csv_source(src: CsvSource, path: Path) -> tuple[list[str], list[dict[str, Any]]]:
-    if not path.exists():
-        raise FileError(f"{path}: no such file")
-    quoting = csv.QUOTE_MINIMAL if src.quote else csv.QUOTE_NONE
-    kw: dict[str, Any] = {"delimiter": src.delimiter, "quoting": quoting}
-    if src.quote:
-        kw["quotechar"] = src.quote
-    try:
-        with path.open(newline="", encoding=_encoding(src.encoding)) as fh:
-            reader = csv.reader(fh, **kw)
-            lines = list(reader)
-    except UnicodeDecodeError as e:
-        raise FileError(f"{path}: not valid {src.encoding} ({e.reason}); set `encoding:`") from None
-    lines = lines[src.skip_rows :]
-    if src.header:
-        if not lines:
-            return list(src.columns), []
-        cols = [c.strip() for c in lines[0]]
-        data = lines[1:]
-    else:
-        width = max((len(r) for r in lines), default=len(src.columns))
-        cols = list(src.columns) or [f"column{i + 1}" for i in range(width)]
-        data = lines
-    if src.columns:
-        missing = [c for c in src.columns if c.lower() not in {x.lower() for x in cols}]
-        if missing:
-            raise FileError(f"{path}: expected column(s) missing: {', '.join(missing)}")
-    lowered = [c.lower() for c in cols]
-    dupes = sorted({c for c in cols if lowered.count(c.lower()) > 1})
-    if dupes:
-        raise FileError(f"{path}: duplicate column names: {', '.join(dupes)}")
+    """The whole file (for previews and small lists; jobs stream `iter_csv_source`)."""
+    cols: list[str] = []
     rows: list[dict[str, Any]] = []
-    for raw in data:
-        if src.skip_empty_rows and all(v.strip() == "" for v in raw):
-            continue
-        vals: list[Any] = list(raw[: len(cols)]) + [None] * (len(cols) - len(raw))
-        if src.trim:
-            vals = [v.strip() if isinstance(v, str) else v for v in vals]
-        if src.empty_as_null:
-            vals = [None if isinstance(v, str) and v.strip() == "" else v for v in vals]
-        rows.append(dict(zip(cols, vals, strict=True)))
+    for got, batch in iter_csv_source(src, path):
+        cols = got
+        rows.extend(batch)
     return cols, rows
 
 
 def read_xlsx_source(src: XlsxSource, path: Path) -> tuple[list[str], list[dict[str, Any]]]:
-    from openpyxl import load_workbook
-
-    if not path.exists():
-        raise FileError(f"{path}: no such file")
-    wb = load_workbook(path, read_only=True, data_only=True)
-    try:
-        if isinstance(src.sheet, int):
-            if not 1 <= src.sheet <= len(wb.sheetnames):
-                n = len(wb.sheetnames)
-                raise FileError(f"{path}: no sheet number {src.sheet} ({n} sheets)")
-            ws = wb.worksheets[src.sheet - 1]
-        elif src.sheet:
-            if src.sheet not in wb.sheetnames:
-                raise FileError(f"{path}: no sheet '{src.sheet}'")
-            ws = wb[src.sheet]
-        else:
-            ws = wb.worksheets[0]
-        it = ws.iter_rows(min_row=src.header_row, values_only=True)
-        header = next(it, None)
-        if header is None:
-            return list(src.columns), []
-        cols = [str(c).strip() if c is not None else "" for c in header]
-        while cols and cols[-1] == "":
-            cols.pop()
-        cols = [c or f"column{i + 1}" for i, c in enumerate(cols)]
-        rows = []
-        for values in it:
-            vals = list(values[: len(cols)])
-            if all(v is None or (isinstance(v, str) and v.strip() == "") for v in vals):
-                continue
-            vals += [None] * (len(cols) - len(vals))
-            rows.append({c: _xl_in(v) for c, v in zip(cols, vals, strict=True)})
-        return cols, rows
-    finally:
-        wb.close()
+    cols: list[str] = []
+    rows: list[dict[str, Any]] = []
+    for got, batch in iter_xlsx_source(src, path):
+        cols = got
+        rows.extend(batch)
+    return cols, rows
 
 
 def _xl_in(v: Any) -> Any:
@@ -836,12 +878,18 @@ def file_target(
 ) -> Iterator[Path]:
     """A local path to write a file destination to. Remote and archived targets are
     written to a temporary file, then packed and uploaded when the block succeeds; an
-    append to a remote file downloads it first."""
+    append to a remote file downloads it first.
+
+    A local file is written to a temporary file next to it that replaces it when the block
+    succeeds, so a failed or killed run leaves the earlier file whole (never a truncated
+    one). An append works on a copy of the file the same way: a crash between batches
+    leaves the file as it was before the run, and the next run appends everything again."""
     from d365tool.connectors.archive import compress, compression_of
     from d365tool.connectors.storage import StorageError, open_location
 
     if not needs_staging(d):
-        yield resolve(d.path)
+        with atomic_output(resolve(d.path), copy_existing=append) as tmp:
+            yield tmp
         return
     comp = compression_of(d.path, d.compression)
     if append and comp:
@@ -865,9 +913,8 @@ def file_target(
         out = compress(local, comp, Path(tmp) / "packed" / "out", name) if comp else local
         try:
             if fs.scheme == "file":
-                dst = resolve(d.path)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(out, dst)
+                with atomic_output(resolve(d.path)) as part:
+                    shutil.copyfile(out, part)
             else:
                 fs.upload(out, rpath)
         except StorageError as e:

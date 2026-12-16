@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
@@ -14,7 +16,7 @@ import httpx
 
 from d365tool import writeguard
 from d365tool.auth import TokenProvider, build_token_provider
-from d365tool.config import Profile
+from d365tool.config import ConfigError, Profile
 from d365tool.fetchpaging import PagingLimitError, page_size_of, stopped_at_legacy_limit
 
 API_PATH = "/api/data/v9.2/"
@@ -23,6 +25,8 @@ TRANSIENT_STATUS = {500, 502, 504}
 PAGING_COOKIE_KEY = "@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"
 MORE_RECORDS_KEY = "@Microsoft.Dynamics.CRM.morerecords"
 FETCH_TOP_MAX = 5000
+# Service protection asks for waits of up to five minutes.
+MAX_RETRY_AFTER = 300.0
 
 
 class DataverseError(Exception):
@@ -32,6 +36,19 @@ class DataverseError(Exception):
         self.message = message
         self.url = url
         super().__init__(f"HTTP {status} {code or ''}: {message}".replace("  ", " "))
+
+
+class TokenError(DataverseError):
+    """No access token could be had for the environment (status 401, code TokenError)."""
+
+    def __init__(self, env: str, cause: BaseException):
+        why = str(cause).strip().splitlines()[0][:300] if str(cause).strip() else ""
+        super().__init__(
+            401,
+            "TokenError",
+            f"could not get an access token for {env}: {why or type(cause).__name__}. "
+            "Sign in again (or fix the profile's credentials), then resume the run",
+        )
 
 
 def _host(url: str) -> str:
@@ -102,6 +119,21 @@ class DataverseClient:
         close = getattr(self._tokens, "close", None)
         if close:
             await close()
+
+    async def _token(self) -> str:
+        """A bearer token; a sign-in that fails (expired credentials, no network to the
+        identity provider, a revoked secret) is retried once, then raised as TokenError."""
+        for attempt in range(2):
+            try:
+                return str(await self._tokens.get_token())
+            except (asyncio.CancelledError, ConfigError):
+                raise
+            except Exception as e:  # noqa: BLE001 - every credential library has its own
+                if attempt == 0:
+                    await self._sleep(1.0)
+                    continue
+                raise TokenError(_host(self.profile.url), e) from e
+        raise AssertionError("unreachable")
 
     def _prefer(self) -> str:
         return f'odata.include-annotations="*",odata.maxpagesize={self._page_size}'
@@ -189,7 +221,7 @@ class DataverseClient:
         refreshed = False
         while True:
             hdrs = {
-                "Authorization": f"Bearer {await self._tokens.get_token()}",
+                "Authorization": f"Bearer {await self._token()}",
                 "Prefer": self._prefer(),
                 **(headers or {}),
             }
@@ -357,10 +389,21 @@ def _extract_cookie(raw: str | None) -> str | None:
 
 
 def _retry_after(resp: httpx.Response) -> float | None:
+    """The response's Retry-After in seconds (a number or an HTTP date), at most
+    MAX_RETRY_AFTER so a bad value can't hold a run for hours."""
     val = resp.headers.get("Retry-After")
     if val is None:
         return None
     try:
-        return max(0.0, float(val))
+        secs = float(val)
     except ValueError:
+        try:
+            when = parsedate_to_datetime(val)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:
+            return None
+        secs = when.timestamp() - time.time()
+    if secs != secs:  # NaN
         return None
+    return min(max(0.0, secs), MAX_RETRY_AFTER)
