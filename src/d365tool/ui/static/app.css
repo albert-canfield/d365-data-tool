@@ -559,6 +559,10 @@ dl.keys dd { margin: 0; color: var(--fg); text-align: right; }
   body.fill main > .page { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--gap); }
   body.fill .pagehead { margin-bottom: 0; }
   body.fill .grow { flex: 1 1 auto; min-height: 0; }
+  /* content that grows after load (an expanded card, an import preview) scrolls the page
+     instead of being cut off; the main pane keeps a usable height */
+  body.fill main { overflow: auto; }
+  body.fill main > .page > details[open] ~ .grow { min-height: 18rem; }
 }
 
 /* home */
@@ -1255,7 +1259,9 @@ legend .fh-btn { vertical-align: 0; }
 .ssis-preview-head { display: flex; gap: 10px; align-items: flex-start; }
 .ssis-preview-head > svg.i { width: 22px; height: 22px; color: var(--k-dest); margin-top: 2px; }
 .ssis-preview .stats { margin: 0; }
-.ssis-preview-cols { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); align-items: start; }
+.ssis-preview-cols { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); align-items: start; }
+.ssis-picker, .ssis-preview, .ssis-done, .ssis-preview-cols > * { min-width: 0; }
+.ssis-done code, .ssis-preview code { overflow-wrap: anywhere; }
 .ssis-preview form { margin: 0; }
 .ssis-done, .ssis-uploads:not(:empty) { border: 1px solid var(--line); border-radius: var(--r-l); padding: var(--s4);
   display: flex; flex-direction: column; gap: var(--s3); }
