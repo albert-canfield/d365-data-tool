@@ -17,6 +17,10 @@ jobs:
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
+            # cryptography 49+ ships no Intel macOS wheels; a source build links a newer
+            # OpenSSL than the bundle carries, so use the last release with a wheel.
+            sync_args: --no-install-package cryptography
+            pin: cryptography==48.0.0
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +28,12 @@ jobs:
       - uses: astral-sh/setup-uv@v6
 
       - name: Install dependencies
-        run: uv sync --frozen --no-dev --extra desktop --group build --python 3.12
+        run: uv sync --frozen --no-dev --extra desktop --group build --python 3.12 ${{ matrix.sync_args }}
+
+      - name: Install wheel-only pins
+        if: matrix.pin
+        run: |
+          uv pip install --only-binary=:all: "${{ matrix.pin }}"
 
       - name: Build app and DMG
         env:
