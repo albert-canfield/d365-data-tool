@@ -22,6 +22,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -293,3 +294,136 @@ def pid_alive(pid: int | None) -> bool:
     except OSError:
         return False
     return True
+
+
+# cloud-only files (iCloud "Optimise Mac storage", OneDrive Files On-Demand)
+
+SF_DATALESS = 0x40000000
+FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000
+DOWNLOAD_RETRY_AFTER = 60.0
+MAX_DOWNLOAD_THREADS = 4
+MAX_FOLDER_DOWNLOADS = 200
+
+_download_lock = threading.Lock()
+_download_requested: dict[str, float] = {}
+_download_slots = threading.BoundedSemaphore(MAX_DOWNLOAD_THREADS)
+_brctl: list[str | None] = []
+
+
+def is_dataless(path: str | os.PathLike[str]) -> bool:
+    """Whether a file or folder is a cloud-only placeholder whose contents are not on this
+    machine (reading it blocks until the provider downloads it). Never triggers a download.
+
+    macOS: iCloud Drive's SF_DATALESS flag. Windows: OneDrive's recall-on-data-access
+    attribute. Elsewhere always False."""
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    if sys.platform == "darwin":
+        return bool(getattr(st, "st_flags", 0) & SF_DATALESS)
+    if is_windows():
+        return bool(getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+    return False
+
+
+def _brctl_download() -> str | None:
+    """`brctl` when this macOS still has its `download` command (removed in later releases)."""
+    if not _brctl:
+        import subprocess
+
+        exe = shutil.which("brctl")
+        found = None
+        if exe:
+            try:
+                out = subprocess.run(
+                    [exe, "help"], capture_output=True, text=True, timeout=5, check=False
+                )
+                if re.search(r"^\s*download\b", out.stdout + out.stderr, re.M):
+                    found = exe
+            except (OSError, subprocess.SubprocessError):
+                found = None
+        _brctl.append(found)
+    return _brctl[0]
+
+
+def _download(path: str) -> None:
+    try:
+        exe = _brctl_download() if sys.platform == "darwin" else None
+        if exe:
+            import subprocess
+
+            try:
+                subprocess.run(
+                    [exe, "download", path],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=600,
+                    check=False,
+                )
+                return
+            except (OSError, subprocess.SubprocessError):
+                pass
+        _materialise(path)
+    finally:
+        _download_slots.release()
+
+
+def _materialise(path: str) -> None:
+    """Read the first byte of every cloud-only file at `path` so the provider downloads it."""
+    if not os.path.isdir(path):
+        _read_one_byte(path)
+        return
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(path):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        for f in filenames:
+            p = os.path.join(dirpath, f)
+            if n >= MAX_FOLDER_DOWNLOADS:
+                return
+            if is_dataless(p):
+                n += 1
+                _read_one_byte(p)
+
+
+def _read_one_byte(path: str) -> None:
+    try:
+        with open(path, "rb") as fh:
+            fh.read(1)
+    except OSError:
+        pass
+
+
+def request_download(path: str | os.PathLike[str], *, force: bool = False) -> bool:
+    """Ask the cloud provider to download a cloud-only file or folder, without waiting.
+
+    Runs in a background thread: `brctl download` where macOS still has it, otherwise the
+    file is read (which makes the provider fetch it). Repeat requests for the same path
+    within a minute are ignored unless `force`. True when a download was started."""
+    key = os.fspath(path)
+    now = time.monotonic()
+    with _download_lock:
+        last = _download_requested.get(key)
+        if not force and last is not None and now - last < DOWNLOAD_RETRY_AFTER:
+            return False
+        if not _download_slots.acquire(blocking=False):
+            return False
+        if len(_download_requested) > 5000:
+            _download_requested.clear()
+        _download_requested[key] = now
+    threading.Thread(target=_download, args=(key,), name="cloud-download", daemon=True).start()
+    return True
+
+
+def wait_until_local(path: str | os.PathLike[str], timeout: float, poll: float = 0.2) -> bool:
+    """Request a cloud-only file and wait up to `timeout` seconds for it; True once local."""
+    if not is_dataless(path):
+        return True
+    request_download(path)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        time.sleep(min(poll, max(0.0, end - time.monotonic())))
+        if not is_dataless(path):
+            return True
+    return False

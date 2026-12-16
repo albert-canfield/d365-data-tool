@@ -63,7 +63,8 @@
   <summary><span class="qa-icon c-orange">{{ icon('package') }}</span><span><strong>Import SSIS project</strong><br><small class="muted">Turn packages into jobs. Nothing runs; each job gets a migration report.</small></span>{{ icon('chevron-down', 'chev') }}</summary>
   {% include "_ssis_picker.html" %}
 </details>
-<div class="card pane grow">
+<div class="card pane grow" id="jobs-pane">
+{% if cloud %}<div class="msg info" role="status" hx-get="{{ request.url.path }}{{ '?' ~ request.url.query if request.url.query }}" hx-trigger="every 5s" hx-select="#jobs-pane" hx-target="#jobs-pane" hx-swap="outerHTML">{{ cloud }} file{{ '' if cloud == 1 else 's' }} still downloading from {{ cloud_provider }}; this list updates when they arrive.</div>{% endif %}
 {% if rows %}
 <div class="toolbar-row">
   <input type="search" placeholder="Filter jobs" aria-label="Filter jobs" data-filter="#jobs-table" data-count="#jobs-count">
@@ -80,7 +81,7 @@
     <td data-sort="{{ e.name }}"><a href="{{ edit }}"><strong>{{ e.name }}</strong></a>
       {% if not e.enabled %} <span class="badge">disabled</span>{% endif %}
       {% if e.description %}<br><small class="muted">{{ e.description }}</small>{% endif %}
-      {% if e.error %}<br><span class="badge bad">{{ e.error }}</span>{% endif %}</td>
+      {% if e.cloud %}<br><span class="badge on" title="Not on this computer yet; it opens once downloaded">{{ e.error }}</span>{% elif e.error %}<br><span class="badge bad">{{ e.error }}</span>{% endif %}</td>
     <td data-label="Type" data-sort="{{ e.kind }}"><span class="badge kind-{{ e.kind }}" title="{{ 'Runs jobs and other tasks in order, loops and branches' if e.kind == 'flow' else 'Reads sources, transforms rows, writes destinations' }}">{{ icon('workflow' if e.kind == 'flow' else 'table') }} {{ e.kind }}</span></td>
     <td data-label="Environment">{{ e.profile or '' }}</td>
     <td class="nowrap" data-label="Last run" data-sort="{{ run.started_at if run else 0 }}">{% if run %}<a href="/runs/{{ run.id }}?profile={{ e.profile | urlencode }}"><span class="badge {{ 'ok' if run.status in ('ok', 'planned') else 'bad' if run.status in ('failed', 'interrupted', 'completed_with_errors') else '' }}">{{ (run.status or 'running') | replace('_', ' ') }}</span></a>

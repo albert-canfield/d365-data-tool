@@ -8,6 +8,7 @@ Named destinations become their output tables without writing anything.
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -40,6 +41,7 @@ from d365tool.jobs.steps import StepError, execute_step, row_count_vars
 from d365tool.jobs.validate import check_structure
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import UnknownEntityError
+from d365tool.oscompat import is_dataless, request_download
 from d365tool.query_runner import load_metadata, table_names
 from d365tool.sql import translate
 
@@ -148,6 +150,13 @@ class Sampler:
         path = pp if pp.is_absolute() else self.base_dir / pp
         if self.allowed_root is not None and not path.resolve().is_relative_to(self.allowed_root):
             raise PreviewError(f"{p}: preview only reads files inside the jobs folder")
+        if is_dataless(path):
+            from d365tool.ui.cloud import PROVIDER
+
+            request_download(path)
+            raise PreviewError(
+                f"{p} is still downloading from {PROVIDER}; preview again in a moment"
+            )
         return path
 
     def _table(self, name: str, cols: list[str], rows: list[dict[str, Any]]) -> None:
@@ -166,23 +175,26 @@ class Sampler:
 
     async def read_source(self, name: str, limit: int) -> tuple[list[str], list[dict[str, Any]]]:
         src = self.job.sources[name]
-        if isinstance(src, CsvSource):
-            cols, rows = read_csv_source(src, self.file_path(src.path))
-            rows = apply_types(src, cols, rows)
-        elif isinstance(src, XlsxSource):
-            cols, rows = read_xlsx_source(src, self.file_path(src.path))
-            rows = apply_types(src, cols, rows)
+        if isinstance(src, CsvSource | XlsxSource):
+            reader = read_csv_source if isinstance(src, CsvSource) else read_xlsx_source
+            path = self.file_path(src.path)
+
+            def read() -> tuple[list[str], list[dict[str, Any]]]:
+                cols, rows = reader(src, path)  # type: ignore[arg-type]
+                return cols, apply_types(src, cols, rows)
+
+            cols, rows = await asyncio.to_thread(read)
         else:
             if src.key_filter:
                 self.notes.append(f"source {name}: key filter not applied in the preview")
             if self.fetch is None:
                 self.notes.append(f"source {name}: not read (no profile); empty in the preview")
-                return self.known_columns(name.lower()), []
+                return await asyncio.to_thread(self.known_columns, name.lower()), []
             try:
                 cols, rows = await self.fetch(name, src, limit)
             except Exception as e:
                 self.notes.append(f"source {name}: not read ({e}); empty in the preview")
-                return self.known_columns(name.lower()), []
+                return await asyncio.to_thread(self.known_columns, name.lower()), []
         if len(rows) > limit:
             self.notes.append(f"source {name}: first {limit} of {len(rows)} rows used")
         return cols, rows[:limit]

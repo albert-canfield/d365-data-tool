@@ -1666,7 +1666,8 @@ class Job(_Model):
     @classmethod
     def _yaml_names(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            for k in data.get("sources") or {}:
+            sources = data.get("sources")
+            for k in sources if isinstance(sources, dict) else ():
                 not_bool(k)
             v = data.get("vars")
             if isinstance(v, dict):

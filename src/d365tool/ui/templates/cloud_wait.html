@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% from "_ui.html" import page_header %}
+{% block title %}Downloading — D365 Data Tools{% endblock %}
+{% block body %}
+{{ page_header('Still downloading', name ~ ' is stored in ' ~ provider ~ ' and is not on this computer yet.') }}
+<div class="card pane">
+  <p><span class="spinner" aria-hidden="true"></span> Downloading <strong>{{ name }}</strong>… This page opens it by itself when it arrives.</p>
+  <p class="muted" hx-get="/cloud/status/{{ token }}" hx-trigger="every {{ retry }}s" hx-swap="innerHTML" role="status">Waiting for {{ provider }}…</p>
+  <p class="muted">To keep a folder on this computer, choose <em>Keep Downloaded</em> for it in Finder (or <em>Always keep on this device</em> in OneDrive).</p>
+</div>
+{% endblock %}

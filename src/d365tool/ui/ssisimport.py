@@ -694,7 +694,7 @@ class SsisImport:
     async def preview(self, request: Request) -> Response:
         form = await self._form(request)
         try:
-            ref, path = self._source(form)
+            ref, path = await asyncio.to_thread(self._source, form)
         except (PickError, OSError, zipfile.BadZipFile) as e:
             return self._error(request, str(e))
         return await self._card(request, ref, path)
@@ -757,7 +757,8 @@ class SsisImport:
                 add_root(str(form.get("path") or ""))
         except PickError as e:
             error = str(e)
-        return self.ui.render(request, "_ssis_roots.html", sp=self.picker_ctx(), roots_error=error)
+        sp = await asyncio.to_thread(self.picker_ctx)
+        return self.ui.render(request, "_ssis_roots.html", sp=sp, roots_error=error)
 
     async def import_ssis(self, request: Request) -> Response:
         from d365tool.importers.ssis import SsisParseError, import_ssis
@@ -770,7 +771,7 @@ class SsisImport:
                 src = await self._stage_upload(form)
                 ref = self.index.ref_of(src)
             else:
-                ref, src = self._source(form)
+                ref, src = await asyncio.to_thread(self._source, form)
             out = self._destination(form, src)
             files = str(form.get("files_folder") or "").strip() or None
             result = await asyncio.to_thread(import_ssis, src, out, False, files)
@@ -828,20 +829,24 @@ class SsisImport:
         return out
 
     async def uploads(self, request: Request) -> Response:
-        return self.ui.render(request, "_ssis_uploads.html", items=uploads(self.jobs_root))
+        items = await asyncio.to_thread(uploads, self.jobs_root)
+        return self.ui.render(request, "_ssis_uploads.html", items=items)
 
     async def clean_uploads(self, request: Request) -> Response:
         form = await self._form(request)
         names = {str(n) for n in form.getlist("name")}
         base = self.jobs_root / UPLOADS
-        removed = []
-        for item in uploads(self.jobs_root):
-            if item["name"] in names:
-                shutil.rmtree(base / item["name"], ignore_errors=True)
-                removed.append(item["name"])
-        return self.ui.render(
-            request, "_ssis_uploads.html", items=uploads(self.jobs_root), removed=removed
-        )
+
+        def clean() -> tuple[list[dict[str, Any]], list[str]]:
+            removed = []
+            for item in uploads(self.jobs_root):
+                if item["name"] in names:
+                    shutil.rmtree(base / item["name"], ignore_errors=True)
+                    removed.append(item["name"])
+            return uploads(self.jobs_root), removed
+
+        items, removed = await asyncio.to_thread(clean)
+        return self.ui.render(request, "_ssis_uploads.html", items=items, removed=removed)
 
 
 def _out_stem(src: Path) -> str:

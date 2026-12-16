@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -346,10 +347,10 @@ class Shell:
             Route("/api/nav/jobs", self.nav_jobs),
         ]
 
-    def recent_jobs(self, limit: int = 6) -> list[dict[str, Any]]:
+    def recent_jobs(self, limit: int = 6, entries: list[Any] | None = None) -> list[dict[str, Any]]:
         ws = self.designer.ws
         out: list[dict[str, Any]] = []
-        for e in ws.all_jobs():
+        for e in ws.all_jobs() if entries is None else entries:
             if e.error or ws.is_draft(e.ref):
                 continue
             try:
@@ -376,16 +377,20 @@ class Shell:
             return self.ui.render(request, "home.html", error=str(e), env=None)
         from d365tool.ui.onboarding_profiles import last_test
 
-        runs: list[dict[str, Any]] = []
-        with open_store(name) as store:
-            runs = store.list_runs(8)
+        def gather() -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+            with open_store(name) as store:
+                runs = store.list_runs(8)
+            entries = self.designer.ws.all_jobs()
+            return runs, self.recent_jobs(entries=entries), len(entries)
+
+        runs, jobs, job_count = await asyncio.to_thread(gather)
         test = None if prof.from_env else last_test(name)
         signed_in = None
         if test and test.get("ok"):
             m = re.match(r"Connected as (.+)$", str(test.get("message") or ""))
             signed_in = m.group(1) if m else None
         tasks = sorted(
-            (t for t in self.designer.tasks._tasks.values() if not t.done),
+            (t for t in list(self.designer.tasks._tasks.values()) if not t.done),
             key=lambda t: t.started,
         )
         return self.ui.render(
@@ -396,8 +401,8 @@ class Shell:
             env=env_view(name, prof),
             test=test,
             signed_in=signed_in,
-            jobs=self.recent_jobs(),
-            job_count=len(self.designer.ws.all_jobs()),
+            jobs=jobs,
+            job_count=job_count,
             runs=runs,
             tasks=tasks,
             greeting=greeting(),
@@ -451,9 +456,11 @@ class Shell:
         return JSONResponse({"entries": guide.search_index()})
 
     async def nav_jobs(self, request: Request) -> Response:
+        ws = self.designer.ws
+        entries = await asyncio.to_thread(ws.all_jobs)
         jobs = [
             {"ref": e.ref, "name": e.name, "description": e.description or "", "profile": e.profile}
-            for e in self.designer.ws.all_jobs()
-            if not e.error and not self.designer.ws.is_draft(e.ref)
+            for e in entries
+            if not e.error and not ws.is_draft(e.ref)
         ]
         return JSONResponse({"jobs": jobs})

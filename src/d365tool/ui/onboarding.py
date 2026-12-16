@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 KEEP_TASKS = 20
 SKIP_COOKIE = "d365tool_skip_welcome"
-WELCOME_EXEMPT = ("/welcome", "/static", "/data-connections")
+WELCOME_EXEMPT = ("/welcome", "/static", "/data-connections", "/cloud")
 
 
 @dataclass
@@ -121,7 +121,7 @@ class SignInTasks:
                 )
                 task.username = record.username
                 task.status = "done"
-            except Exception as e:  # shown on the page
+            except BaseException as e:  # noqa: BLE001 - shown on the page
                 task.error = describe_auth_error(e)
                 task.status = "error"
 

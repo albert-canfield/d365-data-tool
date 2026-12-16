@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -19,13 +20,16 @@ from starlette.responses import RedirectResponse, Response
 
 from d365tool.config import ConfigError, Profile
 from d365tool.jobs.control import ACTIVE, StoreRunControl, mark_interrupted
+from d365tool.oscompat import is_dataless, request_download
 from d365tool.store import Store, open_store
+from d365tool.ui.cloud import off_loop
 
 if TYPE_CHECKING:
     from d365tool.ui.app import UI
     from d365tool.ui.designer import Designer
 
 LIVE_STATES = frozenset(s.value for s in ACTIVE)
+log = logging.getLogger("d365tool.ui")
 CONTROLLED_KINDS = ("job", "flow", "orchestration")
 FINISHED = frozenset({"ok", "planned", "completed_with_errors"})
 RESUMABLE_STATUS = frozenset({"failed", "stopped", "interrupted"})
@@ -119,7 +123,8 @@ class Resumes:
             except Refused as e:
                 task.message = str(e)
                 task.status = "refused"
-            except Exception as e:  # noqa: BLE001 - shown on the page
+            except BaseException as e:  # noqa: BLE001 - shown on the page
+                log.warning("resume of run %s failed", run_id, exc_info=e)
                 task.message = f"{type(e).__name__}: {e}"
                 task.status = "error"
 
@@ -249,6 +254,9 @@ def _report(log_dir: str | None) -> dict[str, Any] | None:
     if not log_dir:
         return None
     p = Path(log_dir) / "report.json"
+    if is_dataless(p):
+        request_download(p)
+        return None
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -387,43 +395,52 @@ class RunActions:
         except ConfigError as e:
             raise HTTPException(404, str(e)) from e
 
-    def _answer(
+    async def _answer(
         self, request: Request, name: str, run_id: int, view: str, error: str | None = None
     ) -> Response:
         if request.headers.get("hx-request") != "true":
             url = f"/runs/{run_id}" if view == "detail" else "/runs"
             return RedirectResponse(f"{url}?profile={name}", status_code=303)
         if view == "detail":
-            return self.detail_fragment(request, name, run_id, error)
-        return self.list_fragment(request, name, error)
+            return await self.detail_fragment(request, name, run_id, error)
+        return await self.list_fragment(request, name, error)
 
-    def list_fragment(self, request: Request, name: str, error: str | None = None) -> Response:
-        with open_store(name) as store:
-            mark_interrupted(store)
-            ctx = list_context(store, name, self.resumes)
+    async def list_fragment(
+        self, request: Request, name: str, error: str | None = None
+    ) -> Response:
+        def gather() -> dict[str, Any]:
+            with open_store(name) as store:
+                mark_interrupted(store)
+                return list_context(store, name, self.resumes)
+
+        ctx = await off_loop(gather)
         return self.ui.render(request, "_runs_live.html", profile=name, action_error=error, **ctx)
 
-    def detail_fragment(
+    async def detail_fragment(
         self, request: Request, name: str, run_id: int, error: str | None = None
     ) -> Response:
         page = _page(request.query_params.get("ev_page"))
-        with open_store(name) as store:
-            mark_interrupted(store)
-            run = store.get_run(run_id)
-            if run is None:
-                raise HTTPException(404, f"No run {run_id}")
-            ctx = detail_context(store, run, name, self.resumes, page)
+
+        def gather() -> tuple[dict[str, Any], dict[str, Any]]:
+            with open_store(name) as store:
+                mark_interrupted(store)
+                run = store.get_run(run_id)
+                if run is None:
+                    raise HTTPException(404, f"No run {run_id}")
+                return run, detail_context(store, run, name, self.resumes, page)
+
+        run, ctx = await off_loop(gather)
         return self.ui.render(
             request, "_run_live.html", profile=name, run=run, action_error=error, **ctx
         )
 
     async def live_list(self, request: Request) -> Response:
         name, _ = self._profile(request)
-        return self.list_fragment(request, name)
+        return await self.list_fragment(request, name)
 
     async def live_detail(self, request: Request) -> Response:
         name, _ = self._profile(request)
-        return self.detail_fragment(request, name, int(request.path_params["run_id"]))
+        return await self.detail_fragment(request, name, int(request.path_params["run_id"]))
 
     async def command(self, request: Request) -> Response:
         form = await self.ui.check_csrf(request)
@@ -433,13 +450,17 @@ class RunActions:
         view = str(form.get("view") or "list")
         if cmd not in COMMANDS:
             raise HTTPException(400, f"Unknown command {cmd!r}")
-        error = None
-        with open_store(name) as store:
-            try:
-                StoreRunControl.attach(store, run_id).command(cmd)  # type: ignore[arg-type]
-            except KeyError:
-                error = f"Run {run_id} can't be controlled (it has no run control)."
-        return self._answer(request, name, run_id, view, error)
+
+        def send() -> str | None:
+            with open_store(name) as store:
+                try:
+                    StoreRunControl.attach(store, run_id).command(cmd)  # type: ignore[arg-type]
+                except KeyError:
+                    return f"Run {run_id} can't be controlled (it has no run control)."
+            return None
+
+        error = await off_loop(send)
+        return await self._answer(request, name, run_id, view, error)
 
     async def resume(self, request: Request) -> Response:
         form = await self.ui.check_csrf(request)
@@ -448,13 +469,14 @@ class RunActions:
         force = str(form.get("force") or "") in ("1", "true", "on")
         view = str(form.get("view") or "list")
         try:
-            work, kind = self._resume_work(name, prof, run_id, force)
+            work, kind = await off_loop(self._resume_work, name, prof, run_id, force)
         except Refused as e:
-            return self._answer(request, name, run_id, view, str(e))
+            return await self._answer(request, name, run_id, view, str(e))
         task = self.resumes.start(name, run_id, kind, force, work)
-        task.wait(1.0)  # a refusal comes back at once; show it with this answer
+        # A refusal comes back at once; show it with this answer.
+        await asyncio.to_thread(task.wait, 1.0)
         error = task.message if task.status in ("refused", "error") else None
-        return self._answer(request, name, run_id, view, error)
+        return await self._answer(request, name, run_id, view, error)
 
     def _resume_work(
         self, name: str, prof: Profile, run_id: int, force: bool

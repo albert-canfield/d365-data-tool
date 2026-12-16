@@ -21,6 +21,7 @@ from starlette.routing import Route
 
 from d365tool.config import ConfigError
 from d365tool.store import open_store
+from d365tool.ui.cloud import off_loop
 
 if TYPE_CHECKING:
     from d365tool.ui.app import UI
@@ -155,14 +156,18 @@ class Debugger:
         name = self._profile(request)
         run_id = self._int(request.query_params.get("run"), "run")
         since = self._int(request.query_params.get("since") or "0", "since")
-        with open_store(name) as store:
-            if since == 0:
-                mark_interrupted(store)
-            ctl = store.control_get(run_id)
-            run = store.get_run(run_id)
-            if run is None:
-                raise HTTPException(404, f"No run {run_id}")
-            items = read_events(store, run_id, since, MAX_EVENTS)
+
+        def gather() -> tuple[Any, Any, Any]:
+            with open_store(name) as store:
+                if since == 0:
+                    mark_interrupted(store)
+                ctl = store.control_get(run_id)
+                run = store.get_run(run_id)
+                if run is None:
+                    raise HTTPException(404, f"No run {run_id}")
+                return ctl, run, read_events(store, run_id, since, MAX_EVENTS)
+
+        ctl, run, items = await off_loop(gather)
         state = ctl["state"] if ctl else (run["status"] or "running")
         bps = json.loads(ctl["breakpoints"] or "[]") if ctl else []
         return JSONResponse(
@@ -189,11 +194,15 @@ class Debugger:
         bad = [n for n in nodes if not NODE_RE.match(n)]
         if bad:
             raise HTTPException(400, f"Bad node id {bad[0]!r}")
-        with open_store(name) as store:
-            try:
-                StoreRunControl.attach(store, run_id).set_breakpoints(nodes)
-            except KeyError as e:
-                raise HTTPException(404, str(e)) from e
+
+        def store_breakpoints() -> None:
+            with open_store(name) as store:
+                try:
+                    StoreRunControl.attach(store, run_id).set_breakpoints(nodes)
+                except KeyError as e:
+                    raise HTTPException(404, str(e)) from e
+
+        await off_loop(store_breakpoints)
         return JSONResponse({"run": run_id, "breakpoints": sorted(set(nodes))})
 
     async def data(self, request: Request) -> Response:
@@ -202,8 +211,12 @@ class Debugger:
         name = self._profile(request)
         run_id = self._int(qp.get("run"), "run")
         page = max(1, self._int(qp.get("page") or "1", "page"))
-        with open_store(name) as store:
-            path = run_database(store, run_id)
+
+        def database() -> Path | None:
+            with open_store(name) as store:
+                return run_database(store, run_id)
+
+        path = await off_loop(database)
         ctx: dict[str, Any] = {"run_id": run_id, "profile": name, "label": qp.get("label", "")}
         if path is None:
             ctx["error"] = (
@@ -212,7 +225,9 @@ class Debugger:
             )
             return self.ui.render(request, "_dataview.html", v=None, **ctx)
         try:
-            v = read_table(path, qp.get("table") or None, page, qp.get("col"), qp.get("q", ""))
+            v = await off_loop(
+                read_table, path, qp.get("table") or None, page, qp.get("col"), qp.get("q", "")
+            )
         except sqlite3.Error as e:
             ctx["error"] = f"Can't read the staging database right now: {e}"
             return self.ui.render(request, "_dataview.html", v=None, **ctx)

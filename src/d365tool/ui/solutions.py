@@ -31,6 +31,8 @@ from d365tool.solutions import (
 )
 from d365tool.solutions.api import VERSION_RE, SolutionError
 from d365tool.ui import shell
+from d365tool.ui.cloud import off_loop
+from d365tool.ui.limits import QUERY_SECONDS, RemoteTimeout, remote
 from d365tool.ui.querytasks import QueryTask, QueryTasks
 
 if TYPE_CHECKING:
@@ -120,7 +122,9 @@ class SolutionsPage:
         system = _on(request.query_params.get("system"))
         try:
             name, prof = self._env(request)
-            sols = await ops.list_for(name, prof, self.ui.client_factory, include_system=True)
+            sols = await remote(
+                ops.list_for(name, prof, self.ui.client_factory, include_system=True)
+            )
         except Exception as e:  # noqa: BLE001 - shown in the page
             return self._err(request, e)
         hidden = sum(1 for s in sols if s.system)
@@ -140,7 +144,7 @@ class SolutionsPage:
         unique = request.path_params["unique"]
         try:
             name, prof = self._env(request)
-            sol = await ops.info(name, prof, self.ui.client_factory, unique)
+            sol = await remote(ops.info(name, prof, self.ui.client_factory, unique))
         except ConfigError as e:
             return self.ui.render(
                 request, "solution_detail.html", profile=None, error=str(e), unique=unique
@@ -172,7 +176,7 @@ class SolutionsPage:
         unique = request.path_params["unique"]
         try:
             name, prof = self._env(request)
-            d = await ops.detail(name, prof, self.ui.client_factory, unique)
+            d = await remote(ops.detail(name, prof, self.ui.client_factory, unique))
         except Exception as e:  # noqa: BLE001
             return self._err(request, e)
         return self.ui.render(request, "_solution_components.html", profile=name, d=d)
@@ -181,7 +185,7 @@ class SolutionsPage:
         unique = request.path_params["unique"]
         try:
             name, prof = self._env(request)
-            deps = await ops.dependencies(name, prof, self.ui.client_factory, unique)
+            deps = await remote(ops.dependencies(name, prof, self.ui.client_factory, unique))
         except Exception as e:  # noqa: BLE001
             return self._err(request, e)
         return self.ui.render(request, "_solution_deps.html", deps=deps, unique=unique)
@@ -228,9 +232,18 @@ class SolutionsPage:
         if len(picked) < 2:
             return self.ui.error(request, "Pick two to four environments to compare.")
         envs = {n: profiles[n] for n in picked}
-        rows, errors = await ops.compare_envs(
-            envs, self.ui.client_factory, include_system=_on(request.query_params.get("system"))
-        )
+        try:
+            rows, errors = await remote(
+                ops.compare_envs(
+                    envs,
+                    self.ui.client_factory,
+                    include_system=_on(request.query_params.get("system")),
+                ),
+                "The environments",
+                seconds=QUERY_SECONDS,
+            )
+        except RemoteTimeout as e:
+            return self.ui.error(request, str(e))
         differs = _on(request.query_params.get("differs"))
         total = len(rows)
         if differs:
@@ -259,11 +272,11 @@ class SolutionsPage:
             return self.ui.error(request, "Enter a solution unique name.")
         f = self.ui.client_factory
         try:
-            ca = await ops.components_of(a, profiles[a], f, unique)
+            ca = await remote(ops.components_of(a, profiles[a], f, unique))
         except Exception as e:  # noqa: BLE001
             return self.ui.error(request, f"{a}: {e}")
         try:
-            cb = await ops.components_of(b, profiles[b], f, unique)
+            cb = await remote(ops.components_of(b, profiles[b], f, unique))
         except Exception as e:  # noqa: BLE001
             return self.ui.error(request, f"{b}: {e}")
         diff = diff_components(ca, cb)
@@ -461,12 +474,16 @@ class SolutionsPage:
         if len(data) > MAX_UPLOAD:
             return self.ui.error(request, "That file is larger than 500 MB.")
         try:
-            manifest = read_manifest(data)
+            manifest = await off_loop(read_manifest, data)
         except SolutionError as e:
             return self.ui.error(request, str(e))
-        self._clean_uploads()
         token = secrets.token_hex(8)
-        self._upload_path(token).write_bytes(data)
+
+        def keep() -> None:
+            self._clean_uploads()
+            self._upload_path(token).write_bytes(data)
+
+        await off_loop(keep, timeout=300)
         file_name = Path(up.filename).name
         factory = self.ui.client_factory
 
@@ -516,7 +533,7 @@ class SolutionsPage:
             check_write(name, prof, confirm_name=confirm, confirm_production=confirm_prod)
         except SolutionGuardError as e:
             return self._confirm_error(request, str(e))
-        data = path.read_bytes()
+        data = await off_loop(path.read_bytes, timeout=300)
         file_name = str(form.get("file_name") or path.name)
         factory = self.ui.client_factory
         poll = self.poll

@@ -30,7 +30,9 @@ from d365tool.sql import fetchxml_entities, fetchxml_to_query, translate
 from d365tool.sql.values import OPTION_TYPES
 from d365tool.store import open_store
 from d365tool.ui.app import UI, describe_error
+from d365tool.ui.cloud import StillDownloading, ensure_editable, off_loop
 from d365tool.ui.fetchcheck import check_fetch, parse_fetch, type_group
+from d365tool.ui.limits import QUERY_SECONDS, remote
 from d365tool.ui.sqlcomplete import FUNCTIONS, KEYWORDS, SqlContext, fuzzy_score, sql_context
 from d365tool.ui.workspace import PathError, Workspace
 
@@ -282,7 +284,7 @@ class QueryTools:
         self._memo[key] = (time.monotonic(), value)
 
     def _forget(self, profile: str) -> None:
-        for k in [k for k in self._memo if k[0] == profile]:
+        for k in [k for k in list(self._memo) if k[0] == profile]:
             del self._memo[k]
 
     async def entity_rows(self, name: str, prof: Profile, refresh: bool = False) -> list[list[Any]]:
@@ -303,18 +305,22 @@ class QueryTools:
                     "$select": "LogicalName,EntitySetName,DisplayName,"
                     "PrimaryIdAttribute,PrimaryNameAttribute"
                 }
-                async with self.ui.client_factory(prof) as client:
-                    async for page in client.iter_pages("EntityDefinitions", params):
-                        rows.extend(
-                            [
-                                e["LogicalName"],
-                                e.get("EntitySetName") or "",
-                                _label(e.get("DisplayName")),
-                                e.get("PrimaryIdAttribute"),
-                                e.get("PrimaryNameAttribute"),
-                            ]
-                            for e in page
-                        )
+
+                async def fetch() -> None:
+                    async with self.ui.client_factory(prof) as client:
+                        async for page in client.iter_pages("EntityDefinitions", params):
+                            rows.extend(
+                                [
+                                    e["LogicalName"],
+                                    e.get("EntitySetName") or "",
+                                    _label(e.get("DisplayName")),
+                                    e.get("PrimaryIdAttribute"),
+                                    e.get("PrimaryNameAttribute"),
+                                ]
+                                for e in page
+                            )
+
+                await remote(fetch())
                 rows.sort(key=lambda r: r[0])
                 store.kv_set(KV_ENTITIES, json.dumps({"ts": time.time(), "rows": rows}))
         self._memo_put(key, rows)
@@ -344,7 +350,7 @@ class QueryTools:
                 raise UnknownEntityError(f"No entity '{entity}'.")
             return meta
 
-        meta = await self.ui._cache_op(name, prof, go)
+        meta = await remote(self.ui._cache_op(name, prof, go))
         self._memo_put(key, meta)
         self._memo_put((name, meta.logical_name.lower()), meta)
         return meta
@@ -376,7 +382,8 @@ class QueryTools:
     async def fetch_page(self, request: Request) -> Response:
         jobs = []
         if self.ws is not None:
-            jobs = [{"ref": j.ref, "name": j.name} for j in self.ws.jobs() if not j.error]
+            entries = await off_loop(self.ws.jobs)
+            jobs = [{"ref": j.ref, "name": j.name} for j in entries if not j.error]
         ctx: dict[str, Any] = {
             "jobs": jobs,
             "operators": load_help("fetchxml")["operators"],
@@ -440,10 +447,13 @@ class QueryTools:
             run_id = store.start_run("fetch", meta.logical_name)
             try:
                 async with self.ui.client_factory(prof) as client:
-                    data = await client.get(
-                        meta.entity_set_name,
-                        {"fetchXml": body},
-                        {"Prefer": 'odata.include-annotations="*"'},
+                    data = await remote(
+                        client.get(
+                            meta.entity_set_name,
+                            {"fetchXml": body},
+                            {"Prefer": 'odata.include-annotations="*"'},
+                        ),
+                        seconds=QUERY_SECONDS,
                     )
             except BaseException as e:
                 status = "cancelled" if isinstance(e, asyncio.CancelledError) else "failed"
@@ -487,12 +497,15 @@ class QueryTools:
             path = self.ws.resolve(ref)
             if not path.is_file():
                 raise PathError(f"{ref}: no such job")
+            ensure_editable(path)
             doc = JobDocument.open(path)
             sources = doc.section("sources", CommentedMap)
             if any(str(k).lower() == source.lower() for k in sources):
                 raise ValueError(f"The job already has a source named '{source}'.")
             merge_into(sources, {source: {"type": "dataverse", "fetchxml": xml + "\n"}})
             doc.save()
+        except StillDownloading as e:
+            return JSONResponse({"ok": False, "error": e.detail}, status_code=400)
         except HTTPException:
             raise
         except Exception as e:
@@ -770,8 +783,10 @@ class QueryTools:
                         filt, "condition", attribute=pname, operator="like", value=f"%{like}%"
                     )
             async with self.ui.client_factory(prof) as client:
-                data = await client.get(
-                    meta.entity_set_name, {"fetchXml": ET.tostring(fetch, encoding="unicode")}
+                data = await remote(
+                    client.get(
+                        meta.entity_set_name, {"fetchXml": ET.tostring(fetch, encoding="unicode")}
+                    )
                 )
         except Exception as e:
             return _json_error(e)

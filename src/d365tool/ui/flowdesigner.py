@@ -9,6 +9,7 @@ without loop indexes (`load_all/each_file/import`, `on_error/alert`, `a/on_error
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import secrets
 import threading
@@ -56,7 +57,9 @@ from d365tool.jobs.io import (
     yaml_load,
 )
 from d365tool.jobs.validate import Finding
+from d365tool.oscompat import is_dataless, request_download
 from d365tool.ui import flowdag
+from d365tool.ui.cloud import ensure_editable, off_loop
 from d365tool.ui.forms import FormErrors, describe, parse
 from d365tool.ui.workspace import JOB_SUFFIXES, PathError
 
@@ -65,6 +68,7 @@ if TYPE_CHECKING:
     from d365tool.ui.designer import Designer
 
 SKIP = {"name", "type", "after", "after_mode", "tasks", "then", "else", *HANDLERS, "todo"}
+log = logging.getLogger("d365tool.ui")
 PALETTE: list[tuple[str, list[str]]] = [
     ("Tasks", ["job", "process", "script", "sql", "http"]),
     ("Containers", ["sequence", "foreach", "for", "if", "parallel"]),
@@ -267,7 +271,8 @@ class FlowTasks:
             try:
                 task.report = asyncio.run(work(task))
                 task.status = "done"
-            except Exception as e:  # shown on the page
+            except BaseException as e:  # noqa: BLE001 - shown on the page
+                log.warning("flow run of %s failed", ref, exc_info=e)
                 task.error = f"{type(e).__name__}: {e}" if not str(e) else str(e)
                 task.status = "error"
 
@@ -329,6 +334,7 @@ class FlowDesigner:
         path = self.ws.resolve(ref)
         if not path.is_file():
             raise HTTPException(404, f"No flow {ref}")
+        ensure_editable(path)
         try:
             doc = FlowDocument.open(path)
         except Exception as e:
@@ -473,7 +479,7 @@ class FlowDesigner:
             handlers=self.handler_diagrams(op, node),
             loose=loose,
             problems=[f for f in findings if f.level == "error"],
-            panel=self.panel_ctx(request, op, node or "flow"),
+            panel=await off_loop(self.panel_ctx, request, op, node or "flow"),
             profile=prof,
             envs=envs,
             env=request.query_params.get("env") or (envs[0] if len(envs) == 1 else ""),
@@ -582,7 +588,7 @@ class FlowDesigner:
             if typ == "mail"
             else (),
             scope=sorted(scope_names(op.data, node)),
-            jobs=self.job_refs(op),
+            jobs=self.job_refs(op) if typ == "job" else [],
             expr_fields=[f for f in EXPR_FIELDS if model and f in model.model_fields],
         )
         return base
@@ -637,6 +643,9 @@ class FlowDesigner:
     def env_data(self, env: str, ref: str | None = None) -> dict[str, Any]:
         try:
             p = self.env_path(env, ref)
+            if is_dataless(p):
+                request_download(p)
+                return {}
             data = yaml_load(p.read_text(encoding="utf-8")) if p.is_file() else {}
         except (PathError, OSError, ValueError):
             return {}
@@ -991,7 +1000,7 @@ class FlowDesigner:
         await self.form(request)
         ref = self.ref(request)
         op = self.open(ref)
-        findings = self.findings(op, deep=True)
+        findings = await off_loop(self.findings, op, True)
         return self.ui.render(
             request,
             "_flow_findings.html",
@@ -1053,7 +1062,7 @@ class FlowDesigner:
         env = str(form.get("env") or "").strip() or None
         confirmed = str(form.get("confirm") or "") == "1"
         bps = [b for b in re.split(r"[\n,]", str(form.get("breakpoints") or "")) if b.strip()]
-        errors = [f for f in self.findings(op, deep=True) if f.level == "error"]
+        errors = [f for f in await off_loop(self.findings, op, True) if f.level == "error"]
         if errors:
             return self.ui.render(
                 request,
@@ -1139,7 +1148,11 @@ def _job_tasks(flow: Flow) -> list[Any]:
 
 def _load_job(p: Path) -> Any:
     from d365tool.jobs import load_job
+    from d365tool.ui.cloud import PROVIDER
 
+    if is_dataless(p):
+        request_download(p)
+        raise ValueError(f"still downloading from {PROVIDER}; check again in a moment")
     return load_job(p)
 
 
@@ -1253,7 +1266,7 @@ def rename_task(lst: Any, old: str, new: str) -> None:
 
 
 def is_flow_file(path: Path) -> bool:
-    if path.suffix.lower() not in JOB_SUFFIXES or not path.is_file():
+    if path.suffix.lower() not in JOB_SUFFIXES or not path.is_file() or is_dataless(path):
         return False
     try:
         data = yaml_load(path.read_text(encoding="utf-8"))

@@ -38,6 +38,7 @@ from d365tool.schedule.spec import (
     spec_path,
 )
 from d365tool.schedule.unattended import overall, readiness, require_unattended
+from d365tool.ui.cloud import off_loop
 from d365tool.ui.workspace import JobEntry, PathError
 
 if TYPE_CHECKING:
@@ -178,6 +179,16 @@ class Schedules:
     # pages
 
     async def index(self, request: Request) -> Response:
+        rows = await off_loop(self._index_rows)
+        return self.ui.render(
+            request,
+            "schedules.html",
+            rows=rows,
+            msg=request.query_params.get("msg"),
+            os_label=_os_label(self.os_name),
+        )
+
+    def _index_rows(self) -> list[dict[str, Any]]:
         by_path = self._by_path()
         rows = []
         for s in list_specs():
@@ -197,13 +208,7 @@ class Schedules:
                     "ready": overall(checks),
                 }
             )
-        return self.ui.render(
-            request,
-            "schedules.html",
-            rows=rows,
-            msg=request.query_params.get("msg"),
-            os_label=_os_label(self.os_name),
-        )
+        return rows
 
     def _form_values(self, spec: ScheduleSpec | None) -> dict[str, Any]:
         if spec is None:
@@ -231,7 +236,7 @@ class Schedules:
             "wake": "1" if spec.wake else "",
         }
 
-    def _render_form(
+    async def _render_form(
         self,
         request: Request,
         editing: ScheduleSpec | None,
@@ -240,7 +245,7 @@ class Schedules:
         status: int = 200,
     ) -> Response:
         ws = self.designer.ws
-        entries = self._entries()
+        entries, environments = await off_loop(lambda: (self._entries(), ws.environments()))
         options = []
         for e in entries:
             try:
@@ -266,7 +271,7 @@ class Schedules:
                 {"value": j, "checked": j in selected, "missing": not Path(j).exists()}
                 for j in extra
             ],
-            environments=ws.environments(),
+            environments=environments,
             profile_names=self._profiles(),
             root=str(ws.root),
             os_name=self.os_name,
@@ -305,7 +310,7 @@ class Schedules:
     async def form_page(self, request: Request) -> Response:
         editing = self._spec(request) if "name" in request.path_params else None
         if request.method == "GET":
-            return self._render_form(request, editing, self._form_values(editing))
+            return await self._render_form(request, editing, self._form_values(editing))
         await self.ui.check_csrf(request)
         form = await request.form()
         values: dict[str, Any] = {k: str(v) for k, v in form.items() if k != "jobs"}
@@ -316,11 +321,11 @@ class Schedules:
                 editing.notify and editing.notify.email and editing.notify.email.password_ref
             )
         try:
-            spec = self._build(values, editing)
+            spec = await off_loop(self._build, values, editing)
         except (ConfigError, CronError, PathError, ValueError) as e:
-            return self._render_form(request, editing, values, error=str(e), status=400)
+            return await self._render_form(request, editing, values, error=str(e), status=400)
         save_spec(spec)
-        installed = bool(editing) and self._installed(spec.name)
+        installed = bool(editing) and await off_loop(self._installed, spec.name)
         if values.get("action") == "install" or installed:
             note = "Saved. Reinstall to apply the changes." if installed else "Saved."
             return _see_other(f"/schedules/{quote(spec.name)}/install?" + urlencode({"msg": note}))
@@ -419,7 +424,9 @@ class Schedules:
         if request.method == "POST":
             await self.ui.check_csrf(request)
             try:
-                inst.install(spec, os_name=self.os_name, exe=self.exe, run=self.run)
+                await off_loop(
+                    lambda: inst.install(spec, os_name=self.os_name, exe=self.exe, run=self.run)
+                )
             except subprocess.CalledProcessError as e:
                 error = f"Install failed: {e.stderr or e}"
             except (OSError, ConfigError, CronError) as e:
@@ -439,7 +446,7 @@ class Schedules:
             plan=plan,
             command=build_command(spec, self.exe),
             human=describe(spec.cron),
-            installed=self._installed(spec.name),
+            installed=await off_loop(self._installed, spec.name),
             os_label=_os_label(self.os_name),
             checks=readiness(spec, self.os_name),
             error=error,
@@ -450,7 +457,7 @@ class Schedules:
         await self.ui.check_csrf(request)
         spec = self._spec(request)
         try:
-            inst.uninstall(spec.name, os_name=self.os_name, run=self.run)
+            await off_loop(lambda: inst.uninstall(spec.name, os_name=self.os_name, run=self.run))
         except (subprocess.CalledProcessError, OSError) as e:
             return _see_other("/schedules?" + urlencode({"msg": f"Uninstall failed: {e}"}))
         return _see_other(
@@ -471,7 +478,7 @@ class Schedules:
         await self.ui.check_csrf(request)
         spec = self._spec(request)
         try:
-            inst.uninstall(spec.name, os_name=self.os_name, run=self.run)
+            await off_loop(lambda: inst.uninstall(spec.name, os_name=self.os_name, run=self.run))
         except (subprocess.CalledProcessError, OSError) as e:
             return self.ui.error(request, f"Uninstall failed, nothing deleted: {e}")
         delete_spec(spec.name)
@@ -486,19 +493,24 @@ class Schedules:
         argv = build_command(spec, self.exe)
         out = Path(str(log_path(spec.name)) + ".out")
         try:
-            pid = self.launch(argv, out)
+            pid = await off_loop(self.launch, argv, out)
         except OSError as e:
             return self.ui.render(request, "_sched_ran.html", s=spec, error=str(e))
         return self.ui.render(request, "_sched_ran.html", s=spec, pid=pid, out=str(out), error=None)
 
     async def log(self, request: Request) -> Response:
         spec = self._spec(request)
-        parts = []
-        for p in (log_path(spec.name), Path(str(log_path(spec.name)) + ".out")):
-            if p.is_file():
-                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-LOG_TAIL:]
-                parts.append({"path": str(p), "text": "\n".join(lines)})
+        parts = await off_loop(_log_parts, spec.name)
         return self.ui.render(request, "_sched_log.html", s=spec, parts=parts)
+
+
+def _log_parts(name: str) -> list[dict[str, str]]:
+    parts = []
+    for p in (log_path(name), Path(str(log_path(name)) + ".out")):
+        if p.is_file():
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-LOG_TAIL:]
+            parts.append({"path": str(p), "text": "\n".join(lines)})
+    return parts
 
 
 def _os_label(os_name: str) -> str:
