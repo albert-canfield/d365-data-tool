@@ -172,7 +172,9 @@ class Api:
         ask_open_path: Callable[[str, list[str]], str | None] | None = None,
         jobs_dir: Path | None = None,
         open_folder: Callable[[Path], Any] | None = None,
+        on_restart_engine: Callable[[], Any] | None = None,
     ) -> None:
+        self._on_restart_engine = on_restart_engine
         self._ask_save_path = ask_save_path
         self._on_dismiss_update = on_dismiss_update
         self._on_error = on_error
@@ -207,6 +209,13 @@ class Api:
     def report_error(self, message: str) -> None:
         if self._on_error:
             self._on_error(str(message))
+
+    def restart_engine(self) -> bool:
+        """From the "engine stopped" page: start the UI server again."""
+        if self._on_restart_engine is None:
+            return False
+        self._on_restart_engine()
+        return True
 
     # native file pickers (the SSIS import panel)
 

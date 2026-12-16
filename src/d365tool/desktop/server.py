@@ -47,6 +47,7 @@ class ServerThread:
         self.server = uvicorn.Server(config)
         self.thread = threading.Thread(target=self._run, name="d365-ui-server", daemon=True)
         self.error: BaseException | None = None
+        self.stopping = False
 
     @property
     def url(self) -> str:
@@ -68,6 +69,8 @@ class ServerThread:
         while time.monotonic() < deadline:
             if self.error is not None:
                 raise RuntimeError(f"UI server failed to start: {self.error}") from self.error
+            if not self.thread.is_alive():
+                raise RuntimeError("UI server stopped while starting")
             if self.server.started:
                 try:
                     status = http_get(self.url + path, timeout=2)[0]
@@ -79,6 +82,7 @@ class ServerThread:
         raise TimeoutError(f"UI server did not answer within {timeout:.0f}s ({last})")
 
     def stop(self, timeout: float = 10.0) -> None:
+        self.stopping = True
         self.server.should_exit = True
         if self.thread.is_alive():
             self.thread.join(timeout)
@@ -91,6 +95,11 @@ class ServerThread:
     @property
     def alive(self) -> bool:
         return self.thread.is_alive()
+
+    @property
+    def crashed(self) -> bool:
+        """The server ended although nobody asked it to stop."""
+        return self.thread.ident is not None and not self.thread.is_alive() and not self.stopping
 
 
 def http_get(url: str, timeout: float = 5.0) -> tuple[int, bytes]:

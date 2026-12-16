@@ -24,6 +24,7 @@ from d365tool.desktop import (
     default_jobs_dir,
     desktop_dir,
     is_frozen,
+    lifecycle,
     logs_dir,
     native,
     shim,
@@ -35,18 +36,32 @@ from d365tool.desktop.state import Settings, WindowState, next_zoom
 
 log = logging.getLogger("d365tool.desktop")
 POLL_SECONDS = 2.0
+WATCHDOG_SECONDS = 2.0
+LOG_MAX_BYTES = 1_000_000
+LOG_BACKUPS = 3
 
 
-def setup_logging() -> Path:
-    path = logs_dir() / "desktop.log"
+def setup_logging(path: Path | None = None) -> Path:
+    """Log to desktop.log (size-capped: 1 MB, three old files kept)."""
+    path = path or logs_dir() / "desktop.log"
+    root = logging.getLogger()
+    for h in root.handlers:
+        if getattr(h, "baseFilename", None) == str(path.resolve()):
+            return path
     handler = logging.handlers.RotatingFileHandler(
-        path, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+        path, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8"
     )
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    root = logging.getLogger()
     root.addHandler(handler)
     root.setLevel(logging.INFO)
     return path
+
+
+def log_path() -> Path | None:
+    from d365tool.ui.errors import log_file
+
+    found = log_file()
+    return Path(found) if found else None
 
 
 def build_ui_app(jobs_dir: Path, profile: str | None = None) -> Any:
@@ -88,28 +103,66 @@ def smoke_test(jobs_dir: Path | None = None, out: Any = None) -> int:
 
 
 class DesktopApp:
-    def __init__(self, jobs_dir: Path | None = None, profile: str | None = None) -> None:
+    def __init__(
+        self,
+        jobs_dir: Path | None = None,
+        profile: str | None = None,
+        instance: lifecycle.InstanceLock | None = None,
+    ) -> None:
         self.jobs_dir = jobs_dir or default_jobs_dir()
         self.profile = profile
+        self.instance = instance
         self.state = WindowState.load()
         self.settings = Settings.load()
         self.server: ServerThread | None = None
         self.window: Any = None
         self.ui_app: Any = None
+        self.asgi: Any = None
         self.indicator: native.BackgroundIndicator | None = None
         self.pending_release: updates.Release | None = None
+        self.startup_problems: list[Exception] = []
         self._quitting = False
         self._closing_asked = False
         self._watcher: threading.Thread | None = None
+        self._watchdog: threading.Thread | None = None
+        self._restart_lock = threading.Lock()
 
     # lifecycle
 
-    def run(self) -> None:
-        import webview
+    def start_server(self) -> ServerThread:
+        """Start the UI server; raises StartupError with a message for the user."""
+        try:
+            server = ServerThread(self.asgi)
+        except OSError as e:
+            raise lifecycle.StartupError(
+                f"{APP_NAME} could not start its local engine: no port is free on 127.0.0.1 "
+                f"({e.strerror or e}). A firewall or security tool may be blocking local "
+                "connections."
+            ) from e
+        server.start()
+        try:
+            server.wait_ready()
+        except (RuntimeError, TimeoutError) as e:
+            server.stop(timeout=2)
+            raise lifecycle.StartupError(f"{APP_NAME} could not start its local engine: {e}") from e
+        return server
 
+    def run(self) -> None:
+        try:
+            import webview
+        except Exception as e:
+            raise lifecycle.StartupError(
+                f"The app window could not open: its window component is missing or broken "
+                f"({e}). The command line (d365) and the browser UI (d365 ui) still work."
+            ) from e
+
+        self.startup_problems = lifecycle.check_stores()
         self.ui_app = build_ui_app(self.jobs_dir, self.profile)
-        self.server = ServerThread(self.ui_app).start()
-        self.server.wait_ready()
+        secret = self.instance.secret if self.instance else ""
+        self.asgi = lifecycle.DesktopASGI(self.ui_app, secret, self.activate)
+        self.server = self.start_server()
+        if self.instance is not None:
+            self.instance.publish(self.server.url)
         log.info("UI server at %s (jobs folder %s)", self.server.url, self.jobs_dir)
 
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
@@ -120,6 +173,7 @@ class DesktopApp:
             on_error=lambda m: native.show_message(APP_NAME, m, self.window, warning=True),
             ask_open_path=self.ask_open_path,
             jobs_dir=Path(self.jobs_dir),
+            on_restart_engine=self.restart_engine,
         )
         kwargs: dict[str, Any] = {
             "width": self.state.width,
@@ -141,28 +195,107 @@ class DesktopApp:
         ev.maximized += lambda: setattr(self.state, "maximized", True)
         ev.restored += lambda: setattr(self.state, "maximized", False)
         try:
-            webview.start(
-                self.after_start,
-                menu=self.menus(),
-                private_mode=False,
-                storage_path=str(desktop_dir() / "webview"),
-            )
+            try:
+                webview.start(
+                    self.after_start,
+                    menu=self.menus(),
+                    private_mode=False,
+                    storage_path=str(desktop_dir() / "webview"),
+                )
+            except Exception as e:
+                raise lifecycle.StartupError(
+                    f"The app window could not open ({type(e).__name__}: {e}). "
+                    + (native.WEBVIEW2_MISSING if sys.platform == "win32" else "")
+                ) from e
         finally:
             self.shutdown()
 
     def after_start(self) -> None:
         threading.Thread(target=self.check_updates, name="update-check", daemon=True).start()
+        self.start_watchdog()
+        if self.startup_problems:
+            threading.Thread(
+                target=self.show_startup_problems, name="startup-problems", daemon=True
+            ).start()
+
+    def show_startup_problems(self) -> None:
+        native.show_message(
+            APP_NAME,
+            lifecycle.newer_data_message(self.startup_problems),
+            self.window,
+            warning=True,
+        )
 
     def shutdown(self) -> None:
+        self._quitting = True
         if self.indicator is not None:
             self.indicator.hide()
         try:
             self.state.save()
         except OSError:
             log.exception("could not save the window state")
+        try:
+            lifecycle.stop_runs()
+        except Exception:
+            log.exception("could not stop the runs in progress")
         if self.server is not None:
             self.server.stop()
             log.info("UI server stopped")
+
+    # the engine (UI server) stopping unexpectedly
+
+    def start_watchdog(self) -> None:
+        if self._watchdog is not None and self._watchdog.is_alive():
+            return
+        self._watchdog = threading.Thread(target=self._watch_engine, name="watchdog", daemon=True)
+        self._watchdog.start()
+
+    def _watch_engine(self) -> None:
+        while not self._quitting:
+            time.sleep(WATCHDOG_SECONDS)
+            if self.check_engine():
+                return
+
+    def check_engine(self) -> bool:
+        """True (and the window shows the restart page) when the server died."""
+        server = self.server
+        if self._quitting or server is None or not server.crashed:
+            return False
+        log.error("the UI server stopped unexpectedly: %r", server.error, exc_info=server.error)
+        try:
+            self.window.load_html(lifecycle.engine_stopped_html(log_path()))
+        except Exception:
+            log.exception("could not show the engine-stopped page")
+        return True
+
+    def restart_engine(self) -> None:
+        with self._restart_lock:
+            if self.server is not None and self.server.alive:
+                self.window.load_url(self.server.url)
+                return
+            try:
+                self.server = self.start_server()
+            except lifecycle.StartupError as e:
+                log.exception("restart failed")
+                native.show_message(APP_NAME, str(e), self.window, warning=True)
+                return
+            if self.instance is not None:
+                self.instance.publish(self.server.url)
+            log.info("UI server restarted at %s", self.server.url)
+            self.window.load_url(self.server.url)
+        self.start_watchdog()
+
+    def activate(self) -> None:
+        """A second launch asked for this window."""
+        log.info("brought forward by a second launch")
+        try:
+            if self.indicator is not None:
+                self.come_back()
+            else:
+                self.window.restore()
+                self.window.show()
+        except Exception:
+            log.exception("could not bring the window forward")
 
     # window events
 
@@ -409,7 +542,39 @@ def _screens(webview_mod: Any) -> list[tuple[int, int, int, int]]:
         return []
 
 
-def run(jobs_dir: Path | None = None, profile: str | None = None) -> None:
-    setup_logging()
+def run(jobs_dir: Path | None = None, profile: str | None = None) -> int:
+    """Open the app; 0 when it ran (or handed over to a copy already open), 1 when it
+    could not start (the user was told why in a dialog)."""
+    path = setup_logging()
+    lifecycle.install_exception_hooks()
     log.info("starting %s %s (frozen=%s)", APP_NAME, __version__, is_frozen())
-    DesktopApp(jobs_dir, profile).run()
+    instance = lifecycle.InstanceLock(desktop_dir())
+    try:
+        got = instance.acquire()
+    except OSError:
+        log.exception("could not take the single-instance lock; starting anyway")
+        got = True
+    if not got:
+        info = instance.read_info()
+        if lifecycle.activate_running(info):
+            log.info("already running; brought the open window forward")
+            return 0
+        native.show_message(APP_NAME, lifecycle.already_running_message(info), warning=True)
+        return 0
+    try:
+        DesktopApp(jobs_dir, profile, instance=instance if instance.held else None).run()
+        return 0
+    except lifecycle.StartupError as e:
+        log.error("startup failed: %s", e, exc_info=e)
+        native.show_message(APP_NAME, f"{e}\n\nDetails are in {path}.", warning=True)
+        return 1
+    except Exception as e:
+        log.exception("startup failed")
+        native.show_message(
+            APP_NAME,
+            f"{APP_NAME} could not start ({type(e).__name__}: {e}).\n\nDetails are in {path}.",
+            warning=True,
+        )
+        return 1
+    finally:
+        instance.release()

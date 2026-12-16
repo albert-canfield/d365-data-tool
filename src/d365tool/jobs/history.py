@@ -32,10 +32,12 @@ from pathlib import Path
 from typing import Any
 
 from d365tool.oscompat import atomic_write_text, replace_file, unlink_file
+from d365tool.store import formats
 
 log = logging.getLogger(__name__)
 
 HISTORY_DIR = ".d365-history"
+INDEX_FORMAT = 1
 BLOBS = "blobs"
 DEFAULT_KEEP = 100
 MAX_KEEP = 10_000
@@ -276,7 +278,9 @@ class FileHistory:
     # writing
 
     def _write_index(self, versions: list[Version], next_id: int) -> None:
+        formats.require_writable(self.index_path, INDEX_FORMAT, "version history")
         data = {
+            "format": INDEX_FORMAT,
             "file": self.path.name,
             "next": next_id,
             "versions": [{k: v for k, v in asdict(x).items() if v is not None} for x in versions],
