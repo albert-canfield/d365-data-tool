@@ -8,6 +8,7 @@ from typing import Annotated, TypeVar
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from d365tool.auth import build_token_provider
 from d365tool.client import DataverseClient, DataverseError
@@ -24,7 +25,7 @@ ProfileOpt = Annotated[
 
 
 def fail(message: str, code: int = 1) -> typer.Exit:
-    err_console.print(f"[red]Error:[/red] {message}")
+    err_console.print(f"[red]Error:[/red] {escape(message)}")
     return typer.Exit(code)
 
 
