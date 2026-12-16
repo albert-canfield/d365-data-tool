@@ -109,12 +109,13 @@ def convert(
     step: StepOpt,
     dry_run: Annotated[bool, typer.Option(help="Print the Python; don't save.")] = False,
 ) -> None:
-    """Convert a C# script step to Python (the C# is kept as `original:`)."""
+    """Convert a C# or VB.NET script step to Python (the original is kept as `original:`)."""
     from d365tool.scripts import csharp
-    from d365tool.scripts.ops import ScriptOpError, convert_step
+    from d365tool.scripts.ops import ScriptOpError, convert_step, label
 
     doc, job = _open(path)
     s = _step(job, step)
+    lang = label(s.script.language)
     try:
         cols, _ = csharp.step_columns(job, s, path.parent)
         tr = convert_step(doc, step, path.parent, cols)
@@ -126,7 +127,7 @@ def convert(
         raise fail(str(e)) from None
     console.print(escape(tr.report()))
     if not dry_run:
-        console.print(f"saved {path} (back to C#: d365 script revert {path} --step {step})")
+        console.print(f"saved {path} (back to {lang}: d365 script revert {path} --step {step})")
 
 
 @app.command("revert")
@@ -145,20 +146,25 @@ def revert(path: Annotated[Path, typer.Argument(help="Job file.")], step: StepOp
 
 @app.command("convert-file")
 def convert_file(
-    file: Annotated[Path, typer.Argument(help="A .cs file (Script Component or Script Task).")],
+    file: Annotated[
+        Path, typer.Argument(help="A .cs or .vb file (Script Component or Script Task).")
+    ],
     out: Annotated[Path | None, typer.Option("--out", "-o", help="Write the Python here.")] = None,
     output: Annotated[
         str | None, typer.Option(help="sync, async or none (default: from the code).")
     ] = None,
     task: Annotated[bool, typer.Option(help="The code is a Script Task.")] = False,
 ) -> None:
-    """Convert a C# script file to Python and print the report."""
+    """Convert a C# or VB.NET script file to Python and print the report."""
     from d365tool.translate.csharp_to_python import translate
 
     if not file.is_file():
         raise fail(f"{file}: not found")
     tr = translate(
-        file.read_text(encoding="utf-8-sig"), kind="task" if task else None, output=output
+        file.read_text(encoding="utf-8-sig"),
+        language="vb" if file.suffix.lower() == ".vb" else "csharp",
+        kind="task" if task else None,
+        output=output,
     )
     if out is not None:
         out.write_text(tr.python, encoding="utf-8")
@@ -202,7 +208,7 @@ def compare(
         Path | None, typer.Option("--input", "-i", help="CSV of input rows (header = columns).")
     ] = None,
 ) -> None:
-    """Run the C# and the Python version of a step on the same rows and diff the results."""
+    """Run the C# / VB.NET and the Python version of a step on the same rows and diff them."""
     from d365tool.scripts import csharp
     from d365tool.scripts.ops import ScriptOpError, compare_step
 

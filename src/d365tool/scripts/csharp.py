@@ -4,6 +4,10 @@ The host (`hosts/csharp`, built into `d365tool/hosts/csharp_host`) compiles SSIS
 Component / Script Task code in memory with Roslyn against an SSIS compatibility layer and
 runs it over rows streamed as JSON lines, like the Python script worker. It is
 framework-dependent: any installed .NET runtime 8 or later runs it.
+
+`--version` names the host's protocol. Protocol 2 answers `{"sync": n}` once the output of
+the rows before it is written and continues from a `row_offset`, so a paused or stopped C# /
+VB.NET step resumes where it was; with an older host such a step starts over.
 """
 
 from __future__ import annotations
@@ -233,6 +237,37 @@ def host_command() -> list[str]:
     dotnet = require_dotnet()
     dll = host_dll()
     return [str(dotnet.path), str(dll)]
+
+
+def host_protocol(cmd: list[str]) -> int:
+    """The protocol version of the host `cmd` runs (`--version`; 1 for hosts that don't
+    say). Version 2 answers `{"sync": n}` and continues from a `row_offset`."""
+    dll = Path(cmd[-1])
+    try:
+        key = f"protocol:{dll}:{dll.stat().st_mtime_ns}"
+    except OSError:
+        return 1
+    with _lock:
+        if key in _cache:
+            return int(_cache[key])
+    try:
+        cp = subprocess.run(
+            [*cmd, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            env=host_env(),
+            creationflags=no_window_flags(),
+        )
+        m = re.search(r"\bprotocol (\d+)", cp.stdout)
+        version = int(m.group(1)) if m else 1
+    except (OSError, subprocess.SubprocessError):
+        version = 1
+    with _lock:
+        _cache[key] = version
+    return version
 
 
 def host_env() -> dict[str, str]:

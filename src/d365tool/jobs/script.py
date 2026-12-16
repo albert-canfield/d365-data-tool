@@ -26,10 +26,12 @@ from typing import Any
 
 from d365tool.jobs.script_worker import WORKER_FLAG
 from d365tool.jobs.transforms import ScriptStep, table_ref
-from d365tool.oscompat import no_window_flags, user_path
+from d365tool.oscompat import end_process, no_window_flags, user_path
 
 BATCH = 500
 MAX_LOG_LINES = 200
+QUEUED_BATCHES = 1  # input batches waiting for the process (it reads one more)
+SYNC_WAIT = 5.0  # seconds a stop waits for the process to confirm its output
 
 
 class ScriptError(Exception):
@@ -101,11 +103,13 @@ def _plain(v: Any) -> Any:
 
 class ScriptStopped(ScriptError):
     """The run was stopped while the script was running. `position` is where a later
-    attempt can continue (see `ScriptControl.resume`), or None when it must start over."""
+    attempt can continue (see `ScriptControl.resume`), or None when it must start over;
+    `note` then says why."""
 
-    def __init__(self, message: str, position: dict[str, Any] | None = None):
+    def __init__(self, message: str, position: dict[str, Any] | None = None, note: str = ""):
         super().__init__(message)
         self.position = position
+        self.note = note
 
 
 class ScriptPaused(ScriptStopped):
@@ -117,13 +121,17 @@ class ScriptPaused(ScriptStopped):
 class ScriptControl:
     """What a running script step checks at each input batch boundary.
 
-    On a pause or stop request no more rows are sent. A Python rows-mode script is then
-    asked to finish the rows it has, its output is written, `checkpoint` is called with the
-    position (`{"input": rows done, "tables": {table: rows}}`) and the worker is ended;
-    ScriptPaused / ScriptStopped carry that position. Passing it back as `resume` skips the
-    input rows already done and keeps the output rows written for them (the script's
-    `setup` runs again; `create_rows` does not). Other scripts (table mode, C#) can only
-    start over."""
+    On a pause or stop request no more rows are sent. A rows-mode script (Python, or C# /
+    VB.NET with a protocol 2 host) is then asked to finish the rows it has, its output is
+    written, `checkpoint` is called with the position (`{"input": rows done, "tables":
+    {table: rows}}`) and the process is ended; ScriptPaused / ScriptStopped carry that
+    position. Passing it back as `resume` skips the input rows already done and keeps the
+    output rows written for them (Python `setup` / C# `PreExecute` run again, row numbers
+    carry on; `create_rows` / `CreateNewOutputRows` do not run again).
+
+    Table-mode Python scripts and scripts without an input table can only start over: a
+    pause or stop ends them at once (also while they are working on the table) and the
+    next attempt runs them from the start."""
 
     stop: Callable[[], bool] | None = None
     pause: Callable[[], bool] | None = None
@@ -189,7 +197,14 @@ def run_script_ex(
     for o, table in spec.output_tables(name).items():
         if o is not None:
             targets[o] = (table, list(spec.extra_outputs[o]) or ["_"])
-    resumable = spec.language == "python" and spec.mode != "table" and bool(inputs)
+    if spec.language == "python":
+        resumable = spec.mode != "table" and bool(inputs)
+    else:
+        try:
+            cmd, env = csharp.host_command(), csharp.host_env()
+        except csharp.DotnetMissing as e:
+            raise ScriptError(str(e)) from None
+        resumable = bool(inputs) and csharp.host_protocol(cmd) >= 2
     resume = _resume_point(con, control.resume, targets) if resumable else None
     if spec.language == "python":
         header: dict[str, Any] = {
@@ -206,15 +221,8 @@ def run_script_ex(
             "outputs": {o: list(cols) for o, cols in spec.extra_outputs.items()},
             "column_types": dict(spec.column_types),
         }
-        if resume is not None:
-            header["row_offset"] = resume["input"]
-            header["resumed"] = True
         cmd, env = worker_command(), None
     else:
-        try:
-            cmd, env = csharp.host_command(), csharp.host_env()
-        except csharp.DotnetMissing as e:
-            raise ScriptError(str(e)) from None
         header = csharp.component_header(
             spec,
             code,
@@ -225,6 +233,9 @@ def run_script_ex(
             vars=vars,
             base_dir=base_dir,
         )
+    if resume is not None:
+        header["row_offset"] = resume["input"]
+        header["resumed"] = True
     csharp.make_mapped_dirs(header.get("path_map") or [])
     if resume is not None:
         for table, count in resume["tables"].items():
@@ -233,20 +244,45 @@ def run_script_ex(
         for table, cols in targets.values():
             con.execute(f"DROP TABLE IF EXISTS {q(table)}")
             con.execute(f"CREATE TABLE {q(table)} ({', '.join(q(c) for c in cols)})")
-    return stream_process(
-        cmd,
-        header,
-        con=con,
-        input_table=inputs[0] if inputs else None,
-        targets=targets,
-        timeout=spec.timeout,
-        cwd=base_dir,
-        label=f"step {name}",
-        log=log,
-        env=env,
-        control=control,
-        resume=resume,
-        syncs=resumable,
+    try:
+        return stream_process(
+            cmd,
+            header,
+            con=con,
+            input_table=inputs[0] if inputs else None,
+            targets=targets,
+            timeout=spec.timeout,
+            cwd=base_dir,
+            label=f"step {name}",
+            log=log,
+            env=env,
+            control=control,
+            resume=resume,
+            syncs=resumable,
+        )
+    except ScriptStopped as e:
+        if e.position is None and not e.note:
+            e.note = restart_note(spec, bool(inputs), resumable)
+        raise
+
+
+def restart_note(spec: ScriptStep, has_input: bool, resumable: bool) -> str:
+    """Why a paused or stopped script starts over (for the run log and the run view)."""
+    if spec.language == "python" and spec.mode == "table":
+        return (
+            "a table-mode script works on the whole table at once, so it starts over from "
+            "the first row when the run continues"
+        )
+    if not has_input:
+        return "a script without an input table starts over when the run continues"
+    if not resumable:
+        return (
+            "the C# / VB.NET script host is too old to continue part-way (rebuild it with "
+            "packaging/build_csharp_host.sh); the script starts over when the run continues"
+        )
+    return (
+        "the script had not confirmed its output yet, so the rows after its last saved "
+        "position (or all rows) run again when the run continues"
     )
 
 
@@ -295,7 +331,12 @@ def stream_process(
 
     `control` is checked every BATCH input rows (see ScriptControl); `resume` skips the
     input rows it counts and adds to its row counts. `syncs`: the process answers a
-    `{"sync": n}` line once it has sent the output of the rows before it."""
+    `{"sync": n}` line once it has sent the output of the rows before it.
+
+    A writer thread feeds the process, so a stop is seen within a fraction of a second even
+    while the process is busy (on one slow row, a whole table, or its last rows); the
+    process is then asked to end and killed if it has not after 5 s. A pause does the same
+    for a script that can only start over (no `syncs`)."""
     control = control or ScriptControl()
     if stop is not None and control.stop is None:
         control.stop = stop
@@ -311,7 +352,9 @@ def stream_process(
     )
     assert proc.stdin and proc.stdout and proc.stderr
     timed_out = threading.Event()
+    stdin_closed = threading.Event()
     messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    outq: queue.Queue[bytes | None] = queue.Queue(maxsize=QUEUED_BATCHES)
     stderr_lines: list[str] = []
 
     def read_stdout() -> None:
@@ -333,6 +376,21 @@ def stream_process(
                 stderr_lines.append(line)
                 say(f"{label}: {line}")
 
+    def write_stdin() -> None:
+        assert proc.stdin is not None
+        try:
+            while (data := outq.get()) is not None:
+                proc.stdin.write(data)
+                proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            stdin_closed.set()
+            try:
+                proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+
     def watchdog() -> None:
         deadline = time.monotonic() + timeout
         while proc.poll() is None:
@@ -343,7 +401,8 @@ def stream_process(
             time.sleep(0.05)
 
     threads = [
-        threading.Thread(target=f, daemon=True) for f in (read_stdout, read_stderr, watchdog)
+        threading.Thread(target=f, daemon=True)
+        for f in (read_stdout, read_stderr, watchdog, write_stdin)
     ]
     for th in threads:
         th.start()
@@ -352,7 +411,13 @@ def stream_process(
         for o, (table, cols) in targets.items()
     }
     out = ScriptOutcome(rows={t: 0 for t, _ in targets.values()})
-    state: dict[str, Any] = {"error": None, "done": False, "skipped": 0, "synced": None}
+    state: dict[str, Any] = {
+        "error": None,
+        "done": False,
+        "skipped": 0,
+        "synced": None,
+        "ended": False,
+    }
     batches: dict[str | None, list[list[Any]]] = {o: [] for o in targets}
 
     def flush() -> None:
@@ -391,7 +456,6 @@ def stream_process(
         elif "done" in msg:
             state["done"] = True
             out.read = int(msg["done"] or 0)
-
         elif "synced" in msg:
             state["synced"] = msg["synced"]
 
@@ -401,18 +465,24 @@ def stream_process(
     def paused() -> bool:
         return bool(control.pause and control.pause())
 
-    def drain(block: bool, until_sync: int | None = None, pausing: bool = False) -> bool:
-        """Handle queued messages; False once the output has ended. With `until_sync`,
-        True once the process acknowledged that sync (False when a stop comes first while
-        pausing)."""
+    def drain(
+        block: bool, until_sync: int | None = None, give_up: Callable[[], bool] | None = None
+    ) -> bool:
+        """Handle queued messages; False once the output has ended. With `until_sync`, True
+        once the process acknowledged that sync (False when `give_up()` says so first).
+        Blocking without `until_sync` (the process has all its rows), a stop ends the
+        process, and so does a pause when the script can't continue part-way."""
         checked = time.monotonic()
-        while until_sync is None or state.get("synced") != until_sync:
+        while until_sync is None or state["synced"] != until_sync:
             if block and time.monotonic() - checked >= 0.25:
                 checked = time.monotonic()
-                if until_sync is None and stopped():
+                if until_sync is not None:
+                    if give_up is not None and give_up():
+                        return False
+                elif stopped():
                     raise ScriptStopped("stopped")
-                if until_sync is not None and pausing and stopped():
-                    return False
+                elif not syncs and paused():
+                    raise ScriptPaused("paused")
             try:
                 msg = messages.get(timeout=0.25) if block else messages.get_nowait()
             except queue.Empty:
@@ -420,72 +490,100 @@ def stream_process(
                     return True
                 continue
             if msg is None:
+                state["ended"] = True
                 return False
             handle(msg)
         return True
 
-    def end_worker() -> None:
-        """End the process at a batch boundary (terminate, then kill if it lingers)."""
-        if proc.poll() is None:
-            proc.terminate()
+    def offer(data: bytes | None, done: int) -> bool:
+        """Queue data for the process; False once it stopped reading. While the queue is
+        full (the process is busy), output is handled and pause / stop are checked, at
+        `done` rows."""
+        while not stdin_closed.is_set():
             try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+                outq.put(data, timeout=0.25)
+                return True
+            except queue.Full:
+                pass
+            if stopped() or paused():
+                boundary(done, not stopped())
+            if not drain(False):
+                return False
+        return False
 
     def boundary(done: int, pausing: bool) -> None:
         """Stop sending rows: save where the output is complete (when the process can say),
-        end the process and raise."""
+        end the process and raise. A stop waits at most SYNC_WAIT s for the process to
+        confirm (a pause waits until it does, or until a stop comes)."""
         position = None
-        if syncs and con is not None:
-            try:
-                proc.stdin.write((json.dumps({"sync": done}) + "\n").encode("utf-8"))
-                proc.stdin.flush()
-                synced = drain(True, until_sync=done, pausing=pausing)
-            except (BrokenPipeError, OSError, ValueError):
-                synced = False
-            if synced:
+        mode = {"pausing": pausing, "until": None if pausing else time.monotonic() + SYNC_WAIT}
+
+        def give_up() -> bool:
+            if mode["pausing"] and stopped():
+                mode["pausing"] = False
+                mode["until"] = time.monotonic() + SYNC_WAIT
+            return mode["until"] is not None and time.monotonic() >= mode["until"]
+
+        if syncs and con is not None and not state["ended"]:
+            line = (json.dumps({"sync": done}) + "\n").encode("utf-8")
+            queued = False
+            while not stdin_closed.is_set() and not give_up():
+                try:
+                    outq.put(line, timeout=0.25)
+                    queued = True
+                    break
+                except queue.Full:
+                    if not drain(False):
+                        break
+            if queued and drain(True, until_sync=done, give_up=give_up):
                 flush()
                 position = {"input": done, "tables": dict(out.rows)}
                 if control.checkpoint is not None:
                     control.checkpoint(position)
-        end_worker()
-        if pausing:
+        end_process(proc)
+        if mode["pausing"]:
             raise ScriptPaused("paused", position)
         raise ScriptStopped("stopped", position)
 
     if resume is not None:
         for table, n in resume["tables"].items():
             out.rows[table] = int(n)
-    skip = int(resume["input"]) if resume is not None else 0
-    open_ = True
+    sent = int(resume["input"]) if resume is not None else 0
     try:
-        try:
-            proc.stdin.write((json.dumps(header, default=str) + "\n").encode("utf-8"))
-            if input_table is not None and con is not None:
-                cur = con.execute(f"SELECT * FROM {q(input_table)} LIMIT -1 OFFSET ?", (skip,))
-                for i, row in enumerate(cur, start=1):
-                    line = json.dumps([_plain(v) for v in row], default=str)
-                    proc.stdin.write((line + "\n").encode("utf-8"))
-                    if i % BATCH == 0:
-                        if stopped() or paused():
-                            boundary(skip + i, not stopped())
-                        open_ = drain(False)
-                        if not open_:
-                            break
-            proc.stdin.close()
-        except (BrokenPipeError, OSError, ValueError):
-            pass
-        while open_:
-            open_ = drain(True)
+        open_ = offer((json.dumps(header, default=str) + "\n").encode("utf-8"), sent)
+        if open_ and input_table is not None and con is not None:
+            cur = con.execute(f"SELECT * FROM {q(input_table)} LIMIT -1 OFFSET ?", (sent,))
+            chunk: list[str] = []
+            for row in cur:
+                chunk.append(json.dumps([_plain(v) for v in row], default=str))
+                if len(chunk) < BATCH:
+                    continue
+                open_ = offer(("\n".join(chunk) + "\n").encode("utf-8"), sent)
+                if not open_:
+                    break
+                sent += len(chunk)
+                chunk = []
+                if stopped() or paused():
+                    boundary(sent, not stopped())
+                open_ = drain(False)
+                if not open_:
+                    break
+            if open_ and chunk:
+                open_ = offer(("\n".join(chunk) + "\n").encode("utf-8"), sent)
+                sent += len(chunk)
+        if open_:
+            offer(None, sent)
+        while not state["ended"]:
+            drain(True)
         if con is not None:
             flush()
         proc.wait()
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+        end_process(proc)
+        try:
+            outq.put_nowait(None)
+        except queue.Full:
+            pass
         for th in threads:
             th.join(timeout=5)
         for pipe in (proc.stdin, proc.stdout, proc.stderr):

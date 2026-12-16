@@ -1955,6 +1955,12 @@ class JobRunner:
             },
         )
 
+    def _script_restart_note(self, node: str, what: str, note: str) -> None:
+        """Say plainly (run log and run view) that a paused / stopped script starts over."""
+        msg = f"{node}: {what}; {note or 'the script starts over when the run continues'}"
+        self.log(msg)
+        self._ev("warning", node, message=msg)
+
     def _script_resume(self, step: Any, key: str) -> dict[str, Any] | None:
         """Where an earlier attempt's script stopped, if its definition and inputs are the
         same (the output tables are checked when the script starts)."""
@@ -2012,15 +2018,20 @@ class JobRunner:
                 self.db.rollback()
                 resume = e.position
                 at = resume["input"] if resume else 0
-                self.log(
-                    f"{node}: paused after {at} input rows"
-                    if resume
-                    else f"{node}: paused; the script starts over when resumed"
-                )
+                if resume:
+                    self.log(f"{node}: paused after {at} input rows")
+                else:
+                    self._script_restart_note(node, "paused", e.note)
                 await self.gate(f"{node}/row:{at}")
-                self.log(f"{node}: resuming after {at} input rows")
-            except ScriptStopped:
+                self.log(
+                    f"{node}: resuming after {at} input rows"
+                    if resume
+                    else f"{node}: running the script again from the start"
+                )
+            except ScriptStopped as e:
                 self.db.rollback()
+                if e.position is None:
+                    self._script_restart_note(node, "stopped", e.note)
                 await self.gate(node)
                 self.report.errors.append(f"step {step.name}: the script was stopped")
                 raise _Stop from None

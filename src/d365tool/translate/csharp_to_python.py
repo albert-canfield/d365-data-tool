@@ -6,7 +6,8 @@ CreateNewOutputRows -> `create_rows(ctx)`, PostExecute -> `finish(ctx)` (Script 
 Main -> `process(rows, ctx)`). `Row.X` becomes `row["X"]`, `Variables.X` / `Dts.Variables`
 become `ctx.vars`, files go through `ctx.open_file` / `ctx.write_file` (mapped paths).
 What is not converted is kept as `# TODO(C#): <original line>` and counted in the report,
-which also suggests built-in transforms for recognised patterns.
+which also suggests built-in transforms for recognised patterns. VB.NET goes through the
+same converter after `vb_to_python` rewrites it as C#.
 """
 
 from __future__ import annotations
@@ -117,6 +118,7 @@ class Translation:
     warnings: list[str] = field(default_factory=list)
     kind: str = "component"
     output: str = "sync"
+    mark: str = TODO_MARK
 
     @property
     def percent(self) -> int:
@@ -139,7 +141,7 @@ class Translation:
             lines.append(f"warning: {w}")
         if self.todos:
             lines.append("")
-            lines.append("To review (search for TODO(C#)):")
+            lines.append(f"To review (search for {self.mark}):")
             for t in self.todos:
                 lines.append(f"  line {t.line}: {t.text}  ({t.reason})")
         if self.hints:
@@ -239,6 +241,9 @@ class Func:
 
 
 class Converter:
+    mark = TODO_MARK
+    language = "C#"
+
     def __init__(
         self,
         source: str,
@@ -288,6 +293,13 @@ class Converter:
 
     def line(self, n: Node) -> int:
         return n.start_point[0] + 1 - self.line_offset
+
+    def source_lines(self, n: Node) -> list[str]:
+        """The original code of a node (for TODO comments), stripped, without blank lines."""
+        return [ln.strip() for ln in self.t(n).splitlines() if ln.strip()]
+
+    def member_reason(self, mem: Node) -> str:
+        return mem.type.replace("_", " ")
 
     def fail(self, why: str) -> Untranslatable:
         return Untranslatable(why)
@@ -1759,9 +1771,9 @@ class Converter:
             inner = sum(1 for _ in self.walk_statements(n)) - 1
             self.total += inner
             self.failed += inner + 1
-            text_lines = [ln.strip() for ln in self.t(n).splitlines() if ln.strip()]
-            self.todos.append(Todo(self.line(n), text_lines[0] if text_lines else "", str(e)))
-            out = [f"{pad}# {TODO_MARK}: {text_lines[0]}  ({e})"]
+            text_lines = self.source_lines(n) or [""]
+            self.todos.append(Todo(self.line(n), text_lines[0], str(e)))
+            out = [f"{pad}# {self.mark}: {text_lines[0]}  ({e})"]
             out += [f"{pad}#     {ln}" for ln in text_lines[1:30]]
             if len(text_lines) > 30:
                 out.append(f"{pad}#     ...")
@@ -2407,9 +2419,9 @@ class Converter:
             else:
                 self.total += 1
                 self.failed += 1
-                first = self.t(mem).splitlines()[0].strip()
-                self.todos.append(Todo(self.line(mem), first, f"{mem.type.replace('_', ' ')}"))
-                chunks.append(("field", pending + [f"# {TODO_MARK}: {first}"]))
+                first = (self.source_lines(mem) or [""])[0]
+                self.todos.append(Todo(self.line(mem), first, self.member_reason(mem)))
+                chunks.append(("field", pending + [f"# {self.mark}: {first}"]))
                 pending = []
         return self.render(chunks)
 
@@ -2438,9 +2450,9 @@ class Converter:
                 out.append(f"{py} = {value}")
             except Untranslatable as e:
                 self.failed += 1
-                line = self.t(mem).strip().splitlines()[0]
+                line = (self.source_lines(mem) or [""])[0]
                 self.todos.append(Todo(self.line(mem), line, str(e)))
-                out.append(f"{py} = None  # {TODO_MARK}: {line}  ({e})")
+                out.append(f"{py} = None  # {self.mark}: {line}  ({e})")
         return out
 
     def property(self, mem: Node, register_only: bool = False) -> list[str]:
@@ -2454,8 +2466,9 @@ class Converter:
         if re.search(r"\{\s*get\s*;\s*(private\s+)?set\s*;\s*\}", accessors):
             return [f"{snake(cs)} = {self.default_value(typ)}"]
         self.failed += 1
-        self.todos.append(Todo(self.line(mem), accessors.splitlines()[0].strip(), "property"))
-        return [f"# {TODO_MARK}: {accessors.splitlines()[0].strip()}  (property with a body)"]
+        first = (self.source_lines(mem) or [""])[0]
+        self.todos.append(Todo(self.line(mem), first, "property"))
+        return [f"# {self.mark}: {first}  (property with a body)"]
 
     def entry_name(self, name: str) -> str | None:
         if self.kind == "task":
@@ -2510,13 +2523,13 @@ class Converter:
                     c.type == "parameter_modifier" or self.t(c) in ("ref", "out", "params")
                     for c in p.children
                 ):
-                    f.lines = ["    " + f"# {TODO_MARK}: ref/out parameters"]
+                    f.lines = ["    " + f"# {self.mark}: ref/out parameters"]
                     self.total += 1
                     self.failed += 1
                     self.todos.append(
                         Todo(
                             self.line(mem),
-                            self.t(mem).splitlines()[0].strip(),
+                            (self.source_lines(mem) or [""])[0],
                             "ref/out parameters",
                         )
                     )
@@ -2542,7 +2555,7 @@ class Converter:
             except Untranslatable as e:
                 self.failed += 1
                 self.todos.append(Todo(self.line(arrow), self.t(arrow), str(e)))
-                f.lines = [f"    # {TODO_MARK}: {self.t(arrow)}", "    raise NotImplementedError"]
+                f.lines = [f"    # {self.mark}: {self.t(arrow)}", "    raise NotImplementedError"]
             return f
         lines = self.stmts(body, 1)
         if f.entry and f.py == "process" and self.kind == "component" and self.output == "sync":
@@ -2613,12 +2626,14 @@ class Converter:
         text = re.sub(r"⟪(\w+)⟫\((\)?)", call, text)
         text = re.sub(r"\n{3,}", "\n\n\n", text).strip("\n") + "\n"
         review = (
-            f"Review the lines marked {TODO_MARK}; the C# version is kept as `original:`."
+            f"Review the lines marked {self.mark}; the {self.language} version is kept as "
+            "`original:`."
             if self.todos
-            else "The C# version is kept as `original:`."
+            else f"The {self.language} version is kept as `original:`."
         )
         head = [
-            '"""Converted from C# by `d365 script convert` (SSIS script compatibility).',
+            f'"""Converted from {self.language} by `d365 script convert` (SSIS script '
+            "compatibility).",
             "",
             review,
             '"""',
@@ -2653,6 +2668,7 @@ class Converter:
             warnings=warnings,
             kind=self.kind or "component",
             output=self.output or "sync",
+            mark=self.mark,
         )
         tr.hints = self.pattern_hints()
         return tr
@@ -2706,11 +2722,12 @@ def translate(
     columns: list[str] | None = None,
     column_types: dict[str, str] | None = None,
 ) -> Translation:
-    """Python for SSIS C# script code, with a report of what needs review."""
+    """Python for SSIS C# (or VB.NET) script code, with a report of what needs review."""
     if language == "vb":
-        return Translation(
-            python="",
-            warnings=["VB.NET code is not converted (it runs as it is with the .NET host)"],
+        from d365tool.translate.vb_to_python import translate_vb
+
+        return translate_vb(
+            source, kind=kind, output=output, columns=columns, column_types=column_types
         )
     conv = Converter(source, kind=kind, output=output, columns=columns, column_types=column_types)
     return conv.run()

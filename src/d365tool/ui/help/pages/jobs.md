@@ -472,6 +472,12 @@ Change detection for sources without change tracking. Hashes each row by its `ke
 
 A `script:` step runs code over table rows in a separate process, with the same permissions as the tool, so run only code you trust. `language` is `python`, `csharp` or `vb`. In Python, `mode: rows` calls `def process(row, ctx)` per row and returns a row, a list of rows or `None`; `mode: table` calls `def process(rows, ctx)` once with every row. C# and VB.NET are SSIS script component code run by a .NET host (.NET 8 or later); see [SSIS import and export](/help/ssis#scripts).
 
+Pause and stop reach a running script within a second or so:
+
+- **Row by row** (Python `mode: rows`, C# and VB.NET with an input table): no more rows are sent, the script finishes the rows it has, its output so far is kept and the position saved. Resuming, or rerunning a stopped run with resume, continues after the rows already done: `setup` / `PreExecute` run again, row numbers carry on, and `create_rows` / `CreateNewOutputRows` are not run again. State a script keeps between rows (counters, dictionaries) starts empty again.
+- **Whole table** (Python `mode: table`) and scripts without an input table: the script is ended at once, even in the middle of its work, and **starts over from the first row** when the run continues. The run log and the run view say so.
+- A script busy on one row is ended after a few seconds (asked to stop, then killed after 5 s); the rows after its last saved position run again.
+
 ```yaml
 - name: scored
   script:

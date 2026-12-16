@@ -147,7 +147,7 @@ namespace D365ScriptHost
                 sb.AppendLine($"    {Ident(o.Name)}Buffer = new {Ident(o.Name)}Buffer(outputs[{k++}]);");
             sb.AppendLine("    D365Compat.Host.Phase = \"AcquireConnections\"; AcquireConnections(null);");
             sb.AppendLine("    D365Compat.Host.Phase = \"PreExecute\"; PreExecute();");
-            sb.AppendLine("    D365Compat.Host.Phase = \"CreateNewOutputRows\"; CreateNewOutputRows();");
+            sb.AppendLine("    if (!D365Compat.Host.Resumed) { D365Compat.Host.Phase = \"CreateNewOutputRows\"; CreateNewOutputRows(); }");
             if (job.Input != null)
                 sb.AppendLine($"    D365Compat.Host.Phase = \"ProcessInput\"; {inName}_ProcessInput(new {inName}Buffer(input));");
             sb.AppendLine("    D365Compat.Host.Phase = \"PostExecute\"; PostExecute();");

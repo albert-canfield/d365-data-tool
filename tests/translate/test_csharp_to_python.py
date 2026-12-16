@@ -397,9 +397,9 @@ def test_untranslatable_lines_become_todos():
     assert "2 need review" in tr.report() and "line 4: var sb" in tr.report()
 
 
-def test_vb_is_not_converted():
+def test_vb_goes_to_the_vb_converter():
     tr = translate("Public Sub Main()\nEnd Sub", language="vb")
-    assert not tr.python and "VB.NET" in tr.warnings[0]
+    assert tr.ok and tr.mark == "TODO(VB)" and "Converted from VB.NET" in tr.python
 
 
 def test_pattern_hints():

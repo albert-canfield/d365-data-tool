@@ -1,5 +1,5 @@
 """Designer actions for script steps and script tasks: compile (C# / VB.NET with the .NET
-host, Python syntax), convert C# to Python and back, and compare the two versions."""
+host, Python syntax), convert C# / VB.NET to Python and back, and compare the two versions."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from d365tool.jobs.io import to_plain
 from d365tool.jobs.script import ScriptError, script_source
 from d365tool.jobs.transforms import ScriptStep, table_ref
 from d365tool.scripts import csharp
-from d365tool.scripts.ops import ScriptOpError, compare_step, convert_step, revert_step
+from d365tool.scripts.ops import ScriptOpError, compare_step, convert_step, label, revert_step
 
 
 def posted_spec(form: Any, raw: dict[str, Any]) -> dict[str, Any]:
@@ -96,6 +96,7 @@ async def convert(d: Any, request: Request) -> Response:
         return d.render(request, "_error.html", message="Not a valid script step.")
     name = _step_name(op, key)
     base = op.path.parent
+    lang = label(getattr(op.job.steps[key].script, "language", None))
     try:
         cols, _ = await asyncio.to_thread(csharp.step_columns, op.job, op.job.steps[key], base)
         tr = convert_step(op.doc, name, base, cols)
@@ -104,8 +105,8 @@ async def convert(d: Any, request: Request) -> Response:
         return await d.panel(request, op, node, errors=[str(e)], oob=False)
     msg = (
         f"Converted to Python: {tr.percent}% of {tr.statements} statements"
-        + (f", {tr.needs_review} line(s) marked TODO(C#) to review" if tr.needs_review else "")
-        + ". The C# is kept as original (Back to C# restores it)."
+        + (f", {tr.needs_review} line(s) marked {tr.mark} to review" if tr.needs_review else "")
+        + f". The {lang} is kept as original (Back to {lang} restores it)."
     )
     if tr.hints:
         msg += " Simpler without code: " + "; ".join(tr.hints) + "."

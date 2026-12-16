@@ -19,6 +19,7 @@ namespace D365Compat
         internal static readonly Dictionary<string, string> Connections_ = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         internal static readonly List<string> Errors = new List<string>();
         internal static bool SkipErrors;
+        public static bool Resumed;
         internal static long Skipped;
         public static long CurrentRow;
         public static string Phase = "";
