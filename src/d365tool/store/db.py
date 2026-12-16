@@ -2,14 +2,31 @@
 
 from __future__ import annotations
 
+import errno
+import logging
 import sqlite3
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from d365tool import __version__
 from d365tool.config import store_path
+from d365tool.oscompat import replace_file, unlink_file
+from d365tool.store import notices
+from d365tool.store.errors import (
+    FULL,
+    IO_ERROR,
+    READ_ONLY,
+    RELEASES_URL,
+    SCHEMA_UNREADABLE,
+    StoreError,
+    StoreLocked,
+    StoreTooNew,
+    StoreUnavailable,
+)
+from d365tool.store.versions import version_key
 
 MIGRATIONS: list[str] = [
     """
@@ -198,17 +215,73 @@ MIGRATIONS: list[str] = [
     """,
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
+APP_VERSION = __version__
+# kv keys: the version of the app that last opened the store, and the newest that ever did.
+KV_LAST_APP = "app.last_version"
+KV_NEWEST_APP = "app.newest_version"
+BUSY_TIMEOUT_S = 30.0
+BUSY_RETRIES = (0.05, 0.1, 0.2, 0.4)
+QUICK_BUSY_S = 0.05
+STAMP_BUSY_MS = 250
+
+log = logging.getLogger("d365tool.store")
 
 
 class Store:
-    def __init__(self, path: Path | str):
+    """One SQLite store. Opening it migrates it to this version's schema.
+
+    Raises `StoreTooNew` (never touching the file) when a newer version saved it,
+    `StoreLocked` when another process holds it longer than `busy_timeout`, and
+    `StoreUnavailable` when the disk is full or the folder is read-only. A file that is not
+    a database (damaged) is moved aside to `<name>.corrupt-<time>.sqlite` and a fresh store
+    is started; `recovered_from` is then the moved file.
+    """
+
+    def __init__(
+        self, path: Path | str, *, busy_timeout: float = BUSY_TIMEOUT_S, recover: bool = True
+    ):
         self.path = str(path)
-        self.conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA synchronous=NORMAL")
-        self.conn.execute("PRAGMA foreign_keys=ON")
-        self._migrate()
+        self.busy_timeout = busy_timeout
+        self.recovered_from: Path | None = None
+        self.newer_app: str | None = None
+        try:
+            self._open()
+        except StoreError:
+            raise
+        except sqlite3.DatabaseError as e:
+            if not (recover and _is_corrupt(e) and self._on_disk()):
+                raise _translate(e, self.path) from e
+            self.recovered_from = _set_aside(Path(self.path), e)
+            try:
+                self._open()
+            except StoreError:
+                raise
+            except sqlite3.Error as e2:
+                raise _translate(e2, self.path) from e2
+        except sqlite3.Error as e:
+            raise _translate(e, self.path) from e
+        except OSError as e:
+            raise StoreUnavailable(self.path, _os_reason(e)) from e
+
+    def _on_disk(self) -> bool:
+        return self.path != ":memory:" and not self.path.startswith("file:")
+
+    def _open(self) -> None:
+        if self._on_disk():
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.path, timeout=self.busy_timeout, isolation_level=None)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute(f"PRAGMA busy_timeout={int(self.busy_timeout * 1000)}")
+            _retry_busy(lambda: conn.execute("PRAGMA journal_mode=WAL"))
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            self.conn = conn
+            self._migrate()
+            self._stamp_version()
+        except BaseException:
+            conn.close()
+            raise
 
     def close(self) -> None:
         self.conn.close()
@@ -221,40 +294,93 @@ class Store:
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
-        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            _retry_busy(lambda: self.conn.execute("BEGIN IMMEDIATE"))
+        except sqlite3.Error as e:
+            raise _translate(e, self.path) from e
         try:
             yield self.conn
-        except BaseException:
-            self.conn.execute("ROLLBACK")
+        except BaseException as e:
+            _rollback(self.conn)
+            if isinstance(e, sqlite3.Error) and not isinstance(e, StoreError):
+                t = _translate(e, self.path)
+                if t is not e:
+                    raise t from e
             raise
-        self.conn.execute("COMMIT")
+        try:
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as e:
+            _rollback(self.conn)
+            raise _translate(e, self.path) from e
 
     def _migrate(self) -> None:
-        self.conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
-        for _ in range(2):
+        current = self.schema_version()
+        if current > SCHEMA_VERSION:
+            raise self._too_new(current)
+        if current == SCHEMA_VERSION:
+            return
+        # One IMMEDIATE transaction: a second process opening the store at the same time
+        # waits here and then finds the work done.
+        with self.tx() as c:
+            c.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
             current = self.schema_version()
             if current > SCHEMA_VERSION:
-                raise RuntimeError(
-                    f"Store schema {current} is newer than this tool "
-                    f"({SCHEMA_VERSION}); upgrade d365tool."
-                )
-            try:
-                with self.tx() as c:
-                    current = self.schema_version()
-                    for i in range(current, SCHEMA_VERSION):
-                        for stmt in _split(MIGRATIONS[i]):
-                            c.execute(stmt)
-                        c.execute("DELETE FROM schema_version")
-                        c.execute("INSERT INTO schema_version(version) VALUES (?)", (i + 1,))
-                return
-            except sqlite3.OperationalError:
-                # Another process migrated concurrently; re-check once.
-                if self.schema_version() < SCHEMA_VERSION:
-                    raise
+                raise self._too_new(current)
+            for i in range(current, SCHEMA_VERSION):
+                for stmt in _split(MIGRATIONS[i]):
+                    _apply(c, stmt)
+                c.execute("DELETE FROM schema_version")
+                c.execute("INSERT INTO schema_version(version) VALUES (?)", (i + 1,))
+            if current < SCHEMA_VERSION:
+                self._write_stamp(c)
+
+    def _too_new(self, found: int) -> StoreTooNew:
+        saved_by = None
+        try:
+            row = self.conn.execute("SELECT value FROM kv WHERE key=?", (KV_NEWEST_APP,)).fetchone()
+            saved_by = row[0] if row else None
+        except sqlite3.Error:
+            pass
+        return StoreTooNew(self.path, found, SCHEMA_VERSION, saved_by)
 
     def schema_version(self) -> int:
+        has = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"
+        ).fetchone()
+        if not has:
+            return 0
         row = self.conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
         return int(row[0] or 0)
+
+    def _write_stamp(self, c: sqlite3.Connection) -> None:
+        now = time.time()
+        c.execute("INSERT OR REPLACE INTO kv VALUES (?,?,?)", (KV_LAST_APP, APP_VERSION, now))
+        if self.newer_app is None:
+            c.execute("INSERT OR REPLACE INTO kv VALUES (?,?,?)", (KV_NEWEST_APP, APP_VERSION, now))
+
+    def _stamp_version(self) -> None:
+        """Record this app version in the store; warn when a newer one used it last."""
+        last, newest = self.kv_get(KV_LAST_APP), self.kv_get(KV_NEWEST_APP)
+        if newest and version_key(newest) > version_key(APP_VERSION):
+            self.newer_app = newest
+            text = (
+                f"{Path(self.path).name} was last used by version {newest} of the app; this is "
+                f"version {APP_VERSION}. It works, but install the latest version from "
+                f"{RELEASES_URL} to keep everything that version added."
+            )
+            if notices.add(f"newer-app:{self.path}", text, "warn"):
+                log.warning("%s", text)
+        if last == APP_VERSION and (self.newer_app or newest == APP_VERSION):
+            return
+        # A stamp is a nicety: never wait long for it or fail the open over it.
+        try:
+            self.conn.execute(f"PRAGMA busy_timeout={STAMP_BUSY_MS}")
+            with self.tx() as c:
+                self._write_stamp(c)
+        except (sqlite3.Error, StoreError) as e:
+            log.debug("could not record the app version in %s: %s", self.path, e)
+        finally:
+            self.conn.execute(f"PRAGMA busy_timeout={int(self.busy_timeout * 1000)}")
 
     def integrity_check(self) -> str:
         return str(self.conn.execute("PRAGMA integrity_check").fetchone()[0])
@@ -845,6 +971,195 @@ class Store:
 
 def _split(script: str) -> list[str]:
     return [s.strip() for s in script.split(";") if s.strip()]
+
+
+def _apply(c: sqlite3.Connection, stmt: str) -> None:
+    """Run one migration statement; one whose effect is already there is skipped, so a
+    migration can be re-run safely."""
+    try:
+        c.execute(stmt)
+    except sqlite3.OperationalError as e:
+        msg = str(e).lower()
+        if "already exists" in msg or "duplicate column name" in msg:
+            log.info("migration step already applied (%s): %s", e, stmt.split("\n")[0])
+            return
+        raise
+
+
+def _rollback(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("ROLLBACK")
+    except sqlite3.Error:
+        pass
+
+
+def _code(e: BaseException) -> str:
+    return str(getattr(e, "sqlite_errorname", "") or "")
+
+
+def _is_busy(e: BaseException) -> bool:
+    code = _code(e)
+    if code:
+        return code.startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
+    return "locked" in str(e).lower() or "busy" in str(e).lower()
+
+
+def _retry_busy[T](fn: Callable[[], T], delays: Iterable[float] = BUSY_RETRIES) -> T:
+    """`fn`, retried briefly while SQLite reports the database busy. SQLite's own busy
+    timeout covers most waits; a few cases (WAL recovery, snapshot conflicts) return busy
+    at once, and only those are retried (a call that already waited out the timeout is not)."""
+    for delay in (*delays, None):
+        t0 = time.monotonic()
+        try:
+            return fn()
+        except sqlite3.OperationalError as e:
+            waited = time.monotonic() - t0 >= QUICK_BUSY_S
+            if delay is None or waited or not _is_busy(e):
+                raise
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
+def _is_corrupt(e: sqlite3.DatabaseError) -> bool:
+    code = _code(e)
+    msg = str(e).lower()
+    if "malformed database schema" in msg:
+        # Often a schema this SQLite cannot parse (a newer app); never set that aside.
+        return False
+    if code:
+        return code == "SQLITE_NOTADB" or code.startswith("SQLITE_CORRUPT")
+    return "file is not a database" in msg or "disk image is malformed" in msg
+
+
+def _translate(e: sqlite3.Error, path: str) -> sqlite3.Error:
+    """A user-facing error for SQLite failures the user can act on; others unchanged."""
+    if isinstance(e, StoreError):
+        return e
+    code = _code(e)
+    msg = str(e).lower()
+    if _is_busy(e):
+        return StoreLocked(path)
+    if code == "SQLITE_FULL" or "database or disk is full" in msg:
+        return StoreUnavailable(path, FULL)
+    if (
+        code.startswith(("SQLITE_READONLY", "SQLITE_CANTOPEN", "SQLITE_PERM", "SQLITE_AUTH"))
+        or "readonly database" in msg
+        or "unable to open database" in msg
+    ):
+        return StoreUnavailable(path, READ_ONLY)
+    if code.startswith("SQLITE_IOERR") or "disk i/o error" in msg:
+        return StoreUnavailable(path, IO_ERROR)
+    if "malformed database schema" in msg:
+        return StoreUnavailable(path, SCHEMA_UNREADABLE)
+    return e
+
+
+def _os_reason(e: OSError) -> str:
+    if e.errno == errno.ENOSPC:
+        return FULL
+    return f"{READ_ONLY} ({e.strerror or e})"
+
+
+def _healthy(path: Path) -> bool:
+    try:
+        conn = sqlite3.connect(str(path), timeout=1)
+    except sqlite3.Error:
+        return False
+    try:
+        return conn.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
+def corrupt_name(path: Path, when: float | None = None) -> Path:
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(when))
+    suffix = path.suffix or ".sqlite"
+    target = path.with_name(f"{path.stem}.corrupt-{stamp}{suffix}")
+    n = 2
+    while target.exists():
+        target = path.with_name(f"{path.stem}.corrupt-{stamp}-{n}{suffix}")
+        n += 1
+    return target
+
+
+def _set_aside(path: Path, err: BaseException) -> Path | None:
+    """Move a damaged store (and its WAL) aside so a fresh one can start; the old file is
+    kept for recovery. None when another process already did it."""
+    if not path.exists() or _healthy(path):
+        return None
+    target = corrupt_name(path)
+    try:
+        replace_file(path, target)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise StoreUnavailable(
+            path,
+            f"the file is damaged ({err}) and could not be moved aside ({e.strerror or e}). "
+            "Close other D365 Data Tools windows and command-line runs, then try again.",
+        ) from e
+    for side in ("-wal", "-journal"):
+        src = Path(f"{path}{side}")
+        if src.exists():
+            try:
+                replace_file(src, Path(f"{target}{side}"))
+            except OSError:
+                log.warning("could not move %s aside", src)
+    try:
+        unlink_file(Path(f"{path}-shm"))
+    except OSError:
+        pass
+    text = (
+        f"The data file {path.name} was damaged ({err}). It was moved to {target.name} in "
+        "the same folder and a fresh one was started; run history and caches saved before "
+        "are in the moved file."
+    )
+    log.warning("%s (%s)", text, target)
+    notices.add(f"recovered:{path}", text, "warn")
+    return target
+
+
+def inspect_store(path: Path | str, timeout: float = 1.0) -> dict[str, Any] | None:
+    """Read a store's schema version and app stamps without changing anything; None when
+    there is no readable store there. Raises `StoreTooNew` for a newer store."""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"{p.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout)
+    except sqlite3.Error:
+        return None
+    try:
+        version = 0
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"
+        ).fetchone():
+            version = int(
+                conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] or 0
+            )
+        stamps: dict[str, str] = {}
+        try:
+            stamps = dict(
+                conn.execute(
+                    "SELECT key, value FROM kv WHERE key IN (?, ?)", (KV_LAST_APP, KV_NEWEST_APP)
+                ).fetchall()
+            )
+        except sqlite3.Error:
+            pass
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if version > SCHEMA_VERSION:
+        raise StoreTooNew(p, version, SCHEMA_VERSION, stamps.get(KV_NEWEST_APP))
+    return {
+        "path": str(p),
+        "schema": version,
+        "last_app": stamps.get(KV_LAST_APP),
+        "newest_app": stamps.get(KV_NEWEST_APP),
+    }
 
 
 def open_store(profile_name: str) -> Store:

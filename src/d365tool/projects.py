@@ -22,9 +22,11 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from d365tool.oscompat import atomic_write_text
+from d365tool.store import formats
 
 PROJECT_FILE = "d365-project.yaml"
 REGISTRY_FILE = "projects.json"
+REGISTRY_FORMAT = 1
 DEFAULT_FILES_FOLDER = "files"
 MAX_PROJECTS = 200
 FOLDER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$")
@@ -175,7 +177,8 @@ class Registry:
         return out
 
     def _write(self, items: list[ProjectEntry]) -> None:
-        data = {"projects": [asdict(e) for e in items]}
+        formats.require_writable(self.path, REGISTRY_FORMAT, "project list")
+        data = formats.stamp({"projects": [asdict(e) for e in items]}, REGISTRY_FORMAT)
         atomic_write_text(self.path, json.dumps(data, indent=2) + "\n")
 
     def list(self) -> list[ProjectEntry]:

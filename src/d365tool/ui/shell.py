@@ -16,7 +16,7 @@ from starlette.routing import Route
 
 from d365tool import __version__
 from d365tool.config import ConfigError, Profile, ProfileKind, home_dir, load_profiles
-from d365tool.store import open_store
+from d365tool.store import formats, open_store
 
 if TYPE_CHECKING:
     from d365tool.ui.app import UI
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 ENV_TYPES = ("Production", "UAT", "Sandbox", "Developer", "Trial")
 UI_STATE_FILE = "ui.json"
+UI_STATE_FORMAT = 1
 
 SECTIONS: list[tuple[str, str, str, str, str]] = [
     # (id, label, path, icon, group)
@@ -121,16 +122,16 @@ def set_env_type(name: str, value: str | None) -> None:
     else:
         envs.pop(name, None)
     data["environments"] = envs
-    path = _state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    _state_cache.pop(str(path), None)
+    formats.require_writable(_state_path(), UI_STATE_FORMAT, "app settings file")
+    _write_state(data)
 
 
 def _write_state(data: dict[str, Any]) -> None:
     path = _state_path()
+    if formats.is_newer(path, UI_STATE_FORMAT):
+        return  # saved by a newer version: leave it as it is
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(formats.stamp(data, UI_STATE_FORMAT), indent=2), encoding="utf-8")
     _state_cache.pop(str(path), None)
 
 
