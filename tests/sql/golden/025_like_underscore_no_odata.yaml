@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE lastname LIKE 'Sm_th'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='lastname' operator='like' value='Sm_th'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: null

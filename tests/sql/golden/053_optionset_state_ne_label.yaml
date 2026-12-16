@@ -1,0 +1,13 @@
+sql: |
+  SELECT name FROM opportunity WHERE statecode <> 'open' AND statuscode = 'Out-Sold'
+fetchxml: |
+  <fetch>
+    <entity name='opportunity'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='statecode' operator='ne' value='0'/>
+        <condition attribute='statuscode' operator='eq' value='5'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: opportunities?$select=name&$filter=statecode ne 0 and statuscode eq 5

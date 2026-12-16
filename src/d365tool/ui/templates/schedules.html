@@ -1,0 +1,318 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty %}
+{% from "_fieldhelp.html" import field_help, field_note %}
+{% set mode = mode if mode is defined else 'list' %}
+{% block title %}{{ 'Edit ' ~ editing if mode == 'form' and editing else 'New schedule' if mode == 'form' else 'Install ' ~ s.name if mode == 'install' else 'Schedules' }} - D365 Data Tools{% endblock %}
+{% if mode == 'form' %}{% set crumbs = [('Schedules', '/schedules'), (editing or 'New schedule', None)] %}
+{% elif mode == 'install' %}{% set crumbs = [('Schedules', '/schedules'), (s.name, '/schedules/' ~ (s.name | urlencode) ~ '/edit'), ('Install', None)] %}
+{% else %}{% set crumbs = [('Schedules', None)] %}{% endif %}
+
+{% macro kind_badge(kind) -%}
+<span class="badge sched-kind">{{ icon('workflow' if kind == 'flow' else 'file') }}{{ kind }}</span>
+{%- endmacro %}
+
+{% block body %}
+{% if mode == 'form' %}
+{% set v = v %}
+<div class="page form sched-form">
+<a class="back" href="/schedules">{{ icon('arrow-right') }} Schedules</a>
+{% call page_header('Edit ' ~ editing if editing else 'New schedule', 'Run jobs and flows on a timetable with the operating system scheduler, even when this window is closed.') %}{% endcall %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="{{ '/schedules/' ~ (editing | urlencode) ~ '/edit' if editing else '/schedules/new' }}" class="card form-card" data-cond data-cron-builder>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">What runs</span><span class="fsec-desc">Picked jobs and flows run in one go, in dependency order, with a lock so runs never overlap.</span></legend>
+    {% if not editing %}
+    <div class="grid">
+      <label>Name <span class="req" aria-hidden="true">*</span>
+        <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" maxlength="64" placeholder="contoso-nightly" value="{{ v.get('name', '') }}" spellcheck="false">
+        <small class="help">Letters, digits, dot, dash, underscore.</small></label>
+    </div>
+    {% endif %}
+    {% if options or extra %}
+    <div class="toolbar-row">
+      <input type="search" placeholder="Filter jobs and flows" aria-label="Filter jobs and flows" data-filter="#sched-pick" data-count="#sched-pick-count">
+      <span class="muted" id="sched-pick-count"></span>
+      <span class="folder-note" title="{{ root }}">{{ icon('folder') }} <code>{{ root }}</code></span>
+    </div>
+    <div class="tablewrap sched-pick"><table id="sched-pick">
+      <thead><tr><th class="sched-check"><span class="sr-only">Run</span></th><th>Name</th><th>Type</th><th>File</th></tr></thead>
+      <tbody>
+      {% for o in options %}
+      <tr>
+        <td class="sched-check"><input type="checkbox" name="jobs" value="{{ o.value }}" id="pick-{{ loop.index }}" {{ 'checked' if o.checked }}></td>
+        <td><label for="pick-{{ loop.index }}" class="sched-pick-name"><strong>{{ o.name }}</strong>{% if o.e.description %}<small class="muted">{{ o.e.description }}</small>{% endif %}</label></td>
+        <td>{{ kind_badge(o.kind) }}{% if not o.e.enabled %} <span class="badge">disabled</span>{% endif %}</td>
+        <td><code class="muted">{{ o.value }}</code></td>
+      </tr>
+      {% endfor %}
+      {% for x in extra %}
+      <tr>
+        <td class="sched-check"><input type="checkbox" name="jobs" value="{{ x.value }}" id="pickx-{{ loop.index }}" {{ 'checked' if x.checked }}></td>
+        <td><label for="pickx-{{ loop.index }}" class="sched-pick-name"><strong>{{ x.value.replace('\\', '/').split('/') | last }}</strong><small class="muted">outside the jobs folder</small></label></td>
+        <td>{{ kind_badge('file') }}{% if x.missing %} <span class="badge bad">missing</span>{% endif %}</td>
+        <td><code class="muted">{{ x.value }}</code></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    {% call empty('workflow', 'No jobs or flows in the jobs folder', 'Create a job first; then come back to put it on a timetable.') %}
+      <a class="btn secondary" href="/jobs">{{ icon('workflow') }} Jobs</a>
+    {% endcall %}
+    {% endif %}
+    <div class="grid">
+      <label>Environment connection
+        <select name="profile">
+          <option value="">From each job</option>
+          {% for p in profile_names %}<option {{ 'selected' if p == v.get('profile') }}>{{ p }}</option>{% endfor %}
+        </select>
+        <small class="help">Overrides the connection named in the jobs.</small></label>
+      <label>Flow parameters
+        <select name="env">
+          <option value="">Defaults</option>
+          {% for e in environments %}<option {{ 'selected' if e == v.get('env') }}>{{ e }}</option>{% endfor %}
+        </select>
+        <small class="help">{% if environments %}Values from <code>environments/&lt;name&gt;.yaml</code>.{% else %}Add <code>environments/&lt;name&gt;.yaml</code> to the jobs folder to choose one.{% endif %}</small></label>
+    </div>
+  </fieldset>
+
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">When</span><span class="fsec-desc">Pick a pattern or type a five-field cron expression. Times are this computer's local time.</span></legend>
+    <div class="grid sched-builder">
+      <label>Repeat
+        <select name="preset" aria-label="Repeat pattern">
+          <option value="minutes">Every few minutes</option>
+          <option value="hourly">Every hour</option>
+          <option value="daily">Every day</option>
+          <option value="weekly">Weekly</option>
+          <option value="custom">Custom</option>
+        </select></label>
+      <label data-when="preset=minutes">Every
+        <select data-b="every">{% for n in (5, 10, 15, 20, 30) %}<option value="{{ n }}" {{ 'selected' if n == 15 }}>{{ n }} minutes</option>{% endfor %}</select></label>
+      <label data-when="preset=hourly">Minutes past the hour
+        <input type="number" min="0" max="59" value="0" data-b="minute"></label>
+      <label data-when="preset=daily weekly">At
+        <input type="time" value="02:00" data-b="time"></label>
+      <fieldset data-when="preset=weekly" class="span-all sched-days">
+        <legend class="sr-only">Days</legend>
+        <div class="checks">
+        {% for d, label in ((1, 'Mon'), (2, 'Tue'), (3, 'Wed'), (4, 'Thu'), (5, 'Fri'), (6, 'Sat'), (0, 'Sun')) %}
+          <label class="check inline"><input type="checkbox" value="{{ d }}" data-b="day" {{ 'checked' if d == 1 }}> {{ label }}</label>
+        {% endfor %}
+        </div>
+      </fieldset>
+    </div>
+    <div class="grid">
+      <label class="span-all" for="sched-cron">Cron expression <span class="req" aria-hidden="true">*</span>{{ field_help('schedule.cron', 'sched-cron', title='Cron expression') }}
+        <input id="sched-cron" name="cron" required value="{{ v.get('cron', '') }}" spellcheck="false" autocomplete="off" class="mono"
+          placeholder="minute hour day month weekday"
+          hx-get="/schedules/cron-preview" hx-trigger="input changed delay:250ms" hx-target="#cron-preview" hx-sync="this:replace">{{ field_note('schedule.cron') }}</label>
+    </div>
+    <div id="cron-preview" aria-live="polite">{% include "_sched_cron.html" %}</div>
+  </fieldset>
+
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">Unattended runs</span><span class="fsec-desc">For schedules that must run at night or while nobody is at the computer.</span></legend>
+    <label class="check"><input type="checkbox" name="unattended" value="1" {{ 'checked' if v.get('unattended') }}> Run whether I'm signed in or not</label>
+    <small class="help sched-opt-help">{% if os_name == 'windows' %}Registers the task with an S4U logon, so no password is stored. Your saved sign-in and the keyring can't be opened then, so the environment connection must use an app with a certificate file (no keyring password), a managed identity or workload identity.{% elif os_name == 'macos' %}macOS runs schedules only while you're signed in. This checks the connection signs in without the keychain (an app with a certificate file, a managed identity or workload identity); an administrator can then install the job as a LaunchDaemon to run signed out.{% else %}cron runs whether you're signed in or not, but the desktop keyring is locked then. This checks the connection signs in without it: an app with a certificate file, a managed identity or workload identity.{% endif %}</small>
+    <label class="check"><input type="checkbox" name="wake" value="1" {{ 'checked' if v.get('wake') }}> Wake the computer to run</label>
+    <small class="help sched-opt-help">{% if os_name == 'windows' %}The task wakes the computer from sleep for each run.{% elif os_name == 'macos' %}launchd can't wake the Mac. The install page shows the <code>pmset</code> command an administrator can run to set a wake time.{% else %}cron can't wake the computer; runs missed while it sleeps are skipped.{% endif %}</small>
+  </fieldset>
+
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">Notifications</span><span class="fsec-desc">Send a short summary to a chat webhook or by email after a run.</span></legend>
+    <div class="grid">
+      <label>Notify
+        <select name="notify_when">
+          {% for val, lbl in (('off', 'Never'), ('failure', 'When a run fails'), ('always', 'After every run')) %}
+          <option value="{{ val }}" {{ 'selected' if val == v.get('notify_when', 'off') }}>{{ lbl }}</option>{% endfor %}
+        </select></label>
+      <label data-when="notify_when=failure always" for="sched-webhook">Webhook URL{{ field_help('schedule.webhook', 'sched-webhook', title='Webhook URL') }}
+        <input id="sched-webhook" name="webhook" type="url" inputmode="url" spellcheck="false" placeholder="https://contoso.webhook.office.com/..." value="{{ v.get('webhook', '') }}">
+        <small class="help">Teams or Slack incoming webhook. Optional.</small></label>
+    </div>
+    <div data-when="notify_when=failure always">
+      <div class="grid">
+        <label for="sched-email-to">Email to{{ field_help('schedule.email_to', 'sched-email-to', title='Email to') }}
+          <input id="sched-email-to" name="email_to" placeholder="ops@contoso.com, data@contoso.com" value="{{ v.get('email_to', '') }}">
+          <small class="help">Optional. Separate addresses with commas.</small></label>
+        <label>From<input name="email_from" placeholder="d365-data@contoso.com" value="{{ v.get('email_from', '') }}"></label>
+        <label>SMTP server<input name="smtp_host" placeholder="smtp.contoso.com" value="{{ v.get('smtp_host', '') }}" spellcheck="false"></label>
+        <label>Port<input name="smtp_port" type="number" min="1" max="65535" value="{{ v.get('smtp_port', '587') }}"></label>
+        <label>SMTP user<input name="smtp_user" autocomplete="off" value="{{ v.get('smtp_user', '') }}"></label>
+        <label>SMTP password
+          <input name="smtp_password" type="password" autocomplete="new-password" placeholder="{{ 'stored ✓ (leave empty to keep it)' if v.get('password_stored') else 'saved in the system keychain' }}">
+          <small class="help">Kept in the system keychain, never in the schedule file.</small></label>
+      </div>
+    </div>
+  </fieldset>
+
+  <div class="form-actions">
+    <span class="note">Saving does not install. You see exactly what is installed first.</span>
+    <a class="btn ghost" href="/schedules">Cancel</a>
+    <button type="submit" class="secondary" name="action" value="save">Save</button>
+    <button type="submit" name="action" value="install">{{ icon('arrow-right') }} Save and review install</button>
+  </div>
+</form>
+</div>
+<script>
+(function () {
+  var f = document.querySelector("form[data-cron-builder]");
+  if (!f) return;
+  var cron = f.elements.cron, preset = f.elements.preset;
+  function q(s) { return f.querySelector(s); }
+  function pad(n) { return ("0" + n).slice(-2); }
+  function fire(el, type) { el.dispatchEvent(new Event(type, { bubbles: true })); }
+  function build() {
+    var p = preset.value, t = (q("[data-b=time]").value || "02:00").split(":");
+    var h = parseInt(t[0], 10) || 0, m = parseInt(t[1], 10) || 0, out;
+    if (p === "minutes") out = "*/" + q("[data-b=every]").value + " * * * *";
+    else if (p === "hourly") out = Math.min(59, Math.max(0, parseInt(q("[data-b=minute]").value, 10) || 0)) + " * * * *";
+    else if (p === "daily") out = m + " " + h + " * * *";
+    else if (p === "weekly") {
+      var days = Array.prototype.map.call(f.querySelectorAll("[data-b=day]:checked"), function (x) { return x.value; });
+      out = m + " " + h + " * * " + (days.length ? days.sort().join(",") : "1");
+    } else return;
+    if (cron.value !== out) { cron.value = out; fire(cron, "input"); }
+  }
+  function detect() {
+    var v = cron.value.trim().split(/\s+/), rest = v.slice(1).join(" ");
+    if (v.length !== 5) return "custom";
+    if (/^\*\/(5|10|15|20|30)$/.test(v[0]) && rest === "* * * *") { q("[data-b=every]").value = v[0].slice(2); return "minutes"; }
+    if (/^\d+$/.test(v[0]) && rest === "* * * *") { q("[data-b=minute]").value = v[0]; return "hourly"; }
+    if (/^\d+$/.test(v[0]) && /^\d+$/.test(v[1]) && v[2] === "*" && v[3] === "*") {
+      q("[data-b=time]").value = pad(v[1]) + ":" + pad(v[0]);
+      if (v[4] === "*") return "daily";
+      if (/^[0-6](,[0-6])*$/.test(v[4])) {
+        var on = v[4].split(",");
+        Array.prototype.forEach.call(f.querySelectorAll("[data-b=day]"), function (x) { x.checked = on.indexOf(x.value) >= 0; });
+        return "weekly";
+      }
+    }
+    return "custom";
+  }
+  function sync() { preset.value = detect(); fire(preset, "change"); }
+  f.addEventListener("input", function (e) { if (e.isTrusted && e.target.closest("[data-b]")) build(); });
+  f.addEventListener("change", function (e) {
+    if (e.isTrusted && (e.target === preset || e.target.closest("[data-b]"))) build();
+  });
+  cron.addEventListener("input", function (e) { if (e.isTrusted) sync(); });
+  sync();
+})();
+</script>
+
+{% elif mode == 'install' %}
+<div class="page form sched-install">
+<a class="back" href="/schedules">{{ icon('arrow-right') }} Schedules</a>
+{% call page_header('Install ' ~ s.name, 'Review what is added to ' ~ os_label ~ ' on this computer. Nothing changes until you click Install.') %}
+  {% if installed %}<span class="badge ok">{{ icon('check') }} installed</span>{% elif installed is not none %}<span class="badge">not installed</span>{% endif %}
+  <a class="btn secondary" href="/schedules/{{ s.name | urlencode }}/edit">{{ icon('pencil') }} Edit</a>
+{% endcall %}
+{% if msg %}<div class="msg ok" role="status">{{ msg }}</div>{% endif %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+<div class="card">
+  <dl class="sched-kv">
+    <dt>Runs</dt><dd>{{ human }} <code class="muted">{{ s.cron }}</code></dd>
+    {% if plan %}<dt>Scheduler</dt><dd>{{ os_label }} <code>{{ plan.target }}</code></dd>{% endif %}
+    <dt>Command</dt><dd><code class="sched-cmd">{{ command | join(' ') }}</code></dd>
+  </dl>
+</div>
+{% if plan %}{% for n in plan.notes %}<div class="msg info" role="note">{{ n }}</div>{% endfor %}{% endif %}
+<section class="card">
+  <div class="card-head"><h2>Ready to run unattended?</h2></div>
+  {% include "_sched_ready.html" %}
+</section>
+{% if plan %}
+<section class="card">
+  <div class="card-head"><h2>{{ 'Launch agent' if plan.os == 'macos' else 'Crontab entry' if plan.os == 'linux' else 'Scheduled task' }}</h2>
+    <button type="button" class="btn ghost small" data-copy="{{ plan.content }}">{{ icon('copy') }} Copy</button></div>
+  <pre class="sched-artefact">{{ plan.content }}</pre>
+  <h3 class="sched-sub">Steps</h3>
+  <ol class="sched-steps">{% for st in plan.steps %}<li><code>{{ st }}</code></li>{% endfor %}</ol>
+</section>
+<form method="post" action="/schedules/{{ s.name | urlencode }}/install" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button type="submit">{{ icon('check') }} {{ 'Reinstall' if installed else 'Install' }}</button>
+  <a class="btn ghost" href="/schedules">Not now</a>
+</form>
+{% endif %}
+</div>
+
+{% else %}
+<div class="page">
+{% call page_header('Schedules', 'Jobs and flows that run on a timetable through ' ~ os_label ~ ', with a lock, a log and optional notifications.') %}
+  <a class="btn" href="/schedules/new">{{ icon('plus') }} New schedule</a>
+{% endcall %}
+{% if msg %}<div class="msg ok" role="status">{{ msg }}</div>{% endif %}
+<div class="card pane">
+{% if rows %}
+<div class="toolbar-row">
+  <input type="search" placeholder="Filter schedules" aria-label="Filter schedules" data-filter="#sched-table" data-count="#sched-count">
+  <span class="muted">{{ rows | length }} schedule{{ '' if rows | length == 1 else 's' }} <span id="sched-count"></span></span>
+</div>
+<div class="tablewrap"><table id="sched-table" class="responsive sched-table" data-sortable>
+  <thead><tr><th>Schedule</th><th>Runs</th><th>When</th><th>Next run</th><th>Environment</th><th>Notify</th><th>Unattended</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {% for r in rows %}{% set s = r.s %}{% set n = s.name | urlencode %}
+  <tr id="sched-{{ loop.index }}">
+    <td data-sort="{{ s.name }}"><a href="/schedules/{{ n }}/edit"><strong>{{ s.name }}</strong></a><br>
+      {% if r.installed %}<span class="badge ok">{{ icon('check') }} installed</span>
+      {% elif r.installed is none %}<span class="badge" title="Could not ask the OS scheduler">unknown</span>
+      {% else %}<span class="badge">not installed</span>{% endif %}</td>
+    <td data-label="Runs"><ul class="sched-targets">
+      {% for t in r.targets %}<li>{{ kind_badge(t.kind) }}
+        {% if t.ref %}<a href="/jobs/edit?job={{ t.ref | urlencode }}" title="{{ t.path }}">{{ t.name }}</a>{% else %}<span title="{{ t.path }}">{{ t.name }}</span>{% endif %}
+        {% if t.missing %}<span class="badge bad">missing</span>{% endif %}</li>{% endfor %}
+    </ul></td>
+    <td data-label="When" data-sort="{{ s.cron }}">{{ r.human }}<br><code class="muted">{{ s.cron }}</code></td>
+    <td class="nowrap" data-label="Next run" data-sort="{{ r.next.timestamp() if r.next else 0 }}">{% if r.next %}{{ r.next.strftime('%a %d %b, %H:%M') }}{% if not r.installed %}<br><small class="muted">once installed</small>{% endif %}{% else %}<span class="muted">never</span>{% endif %}</td>
+    <td data-label="Environment">{{ s.profile or '' }}{% if s.env %}{% if s.profile %}<br>{% endif %}<span class="muted">params:</span> {{ s.env }}{% endif %}{% if not s.profile and not s.env %}<span class="muted">from jobs</span>{% endif %}</td>
+    <td data-label="Notify">{% if s.notify %}{{ 'every run' if s.notify.on | length > 1 else 'on ' ~ s.notify.on[0] }}
+      <br><small class="muted">{{ (['webhook'] if s.notify.webhook else []) | join('') }}{{ ' + ' if s.notify.webhook and s.notify.email }}{{ 'email' if s.notify.email }}</small>{% else %}<span class="muted">off</span>{% endif %}</td>
+    <td data-label="Unattended" data-sort="{{ r.ready }}"><a href="#ready-{{ loop.index }}" class="badge {{ {'ok': 'ok', 'warn': 'warn', 'bad': 'bad'}[r.ready] }}">{{ {'ok': 'ready', 'warn': 'check', 'bad': 'blocked'}[r.ready] }}</a>
+      {% if r.s.unattended or r.s.wake %}<br><small class="muted">{{ 'signed out' if r.s.unattended }}{{ ' + ' if r.s.unattended and r.s.wake }}{{ 'wake' if r.s.wake }}</small>{% endif %}</td>
+    <td class="actions">
+      <button class="secondary small" hx-post="/schedules/{{ n }}/run" hx-target="#act-{{ loop.index }}">{{ icon('play') }} Run now</button>
+      <a class="btn ghost small" href="/schedules/{{ n }}/edit">{{ icon('pencil') }} Edit</a>
+      <details class="menu overflow">
+        <summary class="btn ghost small icon-only" aria-label="More actions for {{ s.name }}" title="More actions">{{ icon('more') }}</summary>
+        <div class="menu-list align-right" role="menu">
+          <a role="menuitem" href="/schedules/{{ n }}/install">{{ icon('check') }} {{ 'Reinstall' if r.installed else 'Install' }}&hellip;</a>
+          {% if r.installed %}
+          <form method="post" action="/schedules/{{ n }}/uninstall"><input type="hidden" name="csrf" value="{{ csrf }}">
+            <button role="menuitem" type="submit">{{ icon('x-circle') }} Uninstall</button></form>
+          {% endif %}
+          <button role="menuitem" hx-get="/schedules/{{ n }}/log" hx-target="#act-{{ loop.index }}">{{ icon('file') }} Show log</button>
+          <div class="menu-sep" role="separator"></div>
+          <button role="menuitem" class="danger" hx-get="/schedules/{{ n }}/confirm-delete" hx-target="#act-{{ loop.index }}">{{ icon('trash') }} Delete</button>
+        </div>
+      </details>
+      <div id="act-{{ loop.index }}" class="sched-act"></div>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+  {% call empty('clock', 'No schedules yet', 'A schedule runs jobs and flows at set times through ' ~ os_label ~ ', even when this window is closed. You review exactly what is installed first.') %}
+    <a class="btn" href="/schedules/new">{{ icon('plus') }} New schedule</a>
+  {% endcall %}
+{% endif %}
+</div>
+{% if rows %}
+<div class="section-head"><h2>Ready to run unattended?</h2></div>
+<div class="sched-ready-grid">
+{% for r in rows %}
+<section class="card sched-ready" id="ready-{{ loop.index }}" aria-labelledby="ready-h-{{ loop.index }}">
+  <div class="card-head"><h2 id="ready-h-{{ loop.index }}">{{ r.s.name }}</h2>
+    <span class="badge {{ {'ok': 'ok', 'warn': 'warn', 'bad': 'bad'}[r.ready] }}">{{ {'ok': 'ready', 'warn': 'needs attention', 'bad': 'blocked'}[r.ready] }}</span></div>
+  {% with checks = r.checks %}{% include "_sched_ready.html" %}{% endwith %}
+</section>
+{% endfor %}
+</div>
+{% endif %}
+</div>
+{% endif %}
+{% endblock %}

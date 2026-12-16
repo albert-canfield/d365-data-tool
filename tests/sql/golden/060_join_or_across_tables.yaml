@@ -1,0 +1,16 @@
+sql: |
+  SELECT c.fullname, a.name FROM contact c JOIN account a ON c.parentcustomerid = a.accountid WHERE a.name LIKE 'Mc%' OR c.lastname = 'McQueen'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter type='or'>
+        <condition entityname='a' attribute='name' operator='like' value='Mc%'/>
+        <condition attribute='lastname' operator='eq' value='McQueen'/>
+      </filter>
+      <link-entity name='account' from='accountid' to='parentcustomerid' link-type='inner' alias='a'>
+        <attribute name='name'/>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$expand=parentcustomerid_account($select=name)&$filter=(startswith(parentcustomerid_account/name,'Mc') or lastname eq 'McQueen') and parentcustomerid_account/accountid ne null

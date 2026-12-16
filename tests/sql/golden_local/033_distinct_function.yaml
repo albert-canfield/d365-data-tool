@@ -1,0 +1,10 @@
+sql: SELECT DISTINCT UPPER(lastname) AS l FROM contact
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - lastname
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='lastname' />\n  </entity>\n</fetch>\n"
+local: SELECT DISTINCT UPPER(contact.lastname) AS l FROM __t1 AS contact
+columns:
+- l

@@ -1,0 +1,19 @@
+sql: |
+  SELECT ownerid, SUM(estimatedvalue) AS total, AVG(estimatedvalue) AS average, MIN(closeprobability) AS lo, MAX(closeprobability) AS hi FROM opportunity GROUP BY ownerid
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='opportunity'>
+      <attribute name='ownerid' alias='ownerid' groupby='true'/>
+      <attribute name='estimatedvalue' alias='total' aggregate='sum'/>
+      <attribute name='estimatedvalue' alias='average' aggregate='avg'/>
+      <attribute name='closeprobability' alias='lo' aggregate='min'/>
+      <attribute name='closeprobability' alias='hi' aggregate='max'/>
+    </entity>
+  </fetch>
+odata: opportunities?$apply=groupby((_ownerid_value),aggregate(estimatedvalue with sum as total,estimatedvalue with average as average,closeprobability with min as lo,closeprobability with max as hi))
+columns:
+- ownerid: ownerid
+- total: total
+- average: average
+- lo: lo
+- hi: hi

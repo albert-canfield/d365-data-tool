@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname, fullname AS n FROM contact
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname
+columns:
+- fullname: fullname
+- n: fullname

@@ -1,0 +1,10 @@
+sql: |
+  SELECT fullname AS n FROM contact ORDER BY n
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <order attribute='fullname'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$orderby=fullname

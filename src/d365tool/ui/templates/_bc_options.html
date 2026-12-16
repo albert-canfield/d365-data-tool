@@ -1,0 +1,6 @@
+{% if error %}<div class="msg warn">Couldn't list the {{ what }} ({{ error }}). Type the name instead.</div>
+{% elif not options %}<div class="msg warn">No {{ what }} found. Type the name instead.</div>
+{% else %}
+<datalist id="{{ 'bc-envs' if what == 'environments' else 'bc-companies' }}">{% for value, label in options %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</datalist>
+<div class="msg ok">Found {{ options | length }} {{ what }}: {% for value, label in options %}<button type="button" class="linkish" data-fill="{{ 'environment' if what == 'environments' else 'company' }}" data-value="{{ value }}">{{ label }}</button>{{ ', ' if not loop.last }}{% endfor %}</div>
+{% endif %}

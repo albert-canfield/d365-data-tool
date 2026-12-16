@@ -1,0 +1,10 @@
+<details class="help">
+  <summary>Use your own app registration</summary>
+  <p>Some organisations block the default sign-in app. An administrator can register one in the Microsoft Entra admin center:</p>
+  <ol>
+    <li>App registrations &rarr; New registration. Supported account types: this organisation only.</li>
+    <li>Authentication &rarr; Add a platform &rarr; Mobile and desktop applications &rarr; redirect URI <code>http://localhost</code>. Turn on &ldquo;Allow public client flows&rdquo;.</li>
+    <li>API permissions &rarr; Add &rarr; Dynamics CRM &rarr; Delegated &rarr; <code>user_impersonation</code>, then Grant admin consent.</li>
+  </ol>
+  <p>Then enter its Application (client) id and your tenant id here.</p>
+</details>

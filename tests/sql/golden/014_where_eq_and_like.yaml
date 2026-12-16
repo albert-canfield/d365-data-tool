@@ -1,0 +1,14 @@
+sql: |
+  SELECT TOP 50 fullname, emailaddress1 FROM contact WHERE statecode = 0 AND lastname LIKE 'Mc%'
+fetchxml: |
+  <fetch top='50'>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <attribute name='emailaddress1'/>
+      <filter>
+        <condition attribute='statecode' operator='eq' value='0'/>
+        <condition attribute='lastname' operator='like' value='Mc%'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname,emailaddress1&$filter=statecode eq 0 and startswith(lastname,'Mc')&$top=50

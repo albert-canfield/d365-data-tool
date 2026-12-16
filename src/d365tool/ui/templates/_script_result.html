@@ -1,0 +1,9 @@
+{# Compile result for a script editor: a list of diagnostics, and the same as JSON for line markers. #}
+<div class="script-result" data-diags='{{ diags_json }}'>
+  {% if ok and not diags %}<div class="msg ok" role="status">{{ what }}: compiles, no warnings.</div>
+  {% elif ok %}<div class="msg ok" role="status">{{ what }}: compiles, {{ diags | length }} warning{{ '' if diags | length == 1 else 's' }}.</div>
+  {% else %}<div class="msg err" role="alert">{{ what }}: does not compile.</div>{% endif %}
+  {% if diags %}<ul class="script-diags">
+    {% for d in diags %}<li class="{{ d.severity }}"><button type="button" class="link" data-goto-line="{{ d.line }}" data-goto-col="{{ d.column }}">{% if d.line %}line {{ d.line }}{% if d.column %}:{{ d.column }}{% endif %}{% else %}script{% endif %}</button> <code>{{ d.id }}</code> {{ d.message }}</li>{% endfor %}
+  </ul>{% endif %}
+</div>

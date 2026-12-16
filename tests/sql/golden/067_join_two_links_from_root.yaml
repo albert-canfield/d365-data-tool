@@ -1,0 +1,18 @@
+sql: |
+  SELECT o.name, a.name AS account, p.fullname AS contact FROM opportunity o LEFT JOIN account a ON o.parentaccountid = a.accountid LEFT JOIN contact p ON o.parentcontactid = p.contactid WHERE o.statecode = 'Open'
+fetchxml: |
+  <fetch>
+    <entity name='opportunity'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='statecode' operator='eq' value='0'/>
+      </filter>
+      <link-entity name='account' from='accountid' to='parentaccountid' link-type='outer' alias='a'>
+        <attribute name='name'/>
+      </link-entity>
+      <link-entity name='contact' from='contactid' to='parentcontactid' link-type='outer' alias='p'>
+        <attribute name='fullname'/>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: opportunities?$select=name&$expand=parentaccountid($select=name),parentcontactid($select=fullname)&$filter=statecode eq 0

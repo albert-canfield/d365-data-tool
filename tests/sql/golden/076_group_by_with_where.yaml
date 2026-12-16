@@ -1,0 +1,15 @@
+sql: |
+  SELECT industrycode, COUNT(*) AS accounts, SUM(revenue) AS revenue FROM account WHERE statecode = 'Active' AND revenue IS NOT NULL GROUP BY industrycode
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='account'>
+      <attribute name='industrycode' alias='industrycode' groupby='true'/>
+      <attribute name='accountid' alias='accounts' aggregate='count'/>
+      <attribute name='revenue' alias='revenue' aggregate='sum'/>
+      <filter>
+        <condition attribute='statecode' operator='eq' value='0'/>
+        <condition attribute='revenue' operator='not-null'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$apply=filter(statecode eq 0 and revenue ne null)/groupby((industrycode),aggregate($count as accounts,revenue with sum as revenue))

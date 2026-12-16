@@ -1,0 +1,62 @@
+{% set label = {'dryrun': 'Dry run', 'plan': 'Dry run before writing', 'run': 'Run'}[t.kind] %}
+<div class="card task" id="task-{{ t.id }}"
+  {% if not t.done %}hx-get="/jobs/task/{{ t.id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  {% if t.run_id %}<span hidden data-debug-run="{{ t.run_id }}" data-profile="{{ t.profile }}" data-done="{{ '1' if t.done else '0' }}"></span>{% endif %}
+  <div class="card-head"><h2>{{ label }} <small class="muted">{{ t.job_name }} on {{ t.profile }}</small>
+    {% if not t.done %}<span class="badge on"><span class="spinner" aria-hidden="true"></span>running&hellip;</span>
+    {% elif t.status != 'done' %}<span class="badge bad">{{ t.status }}</span>
+    {% elif rep %}<span class="badge {{ 'ok' if rep.ok and rep.status != 'completed_with_errors' else 'bad' }}">{{ rep.status }}</span>{% endif %}</h2>
+    {% if rep %}<a class="btn ghost small" href="/runs/{{ rep.run_id }}?profile={{ t.profile | urlencode }}">Open run {{ rep.run_id }}</a>{% endif %}</div>
+  {% if t.error %}<div class="msg err">{{ t.error }}</div>{% endif %}
+  {% if not t.done or not rep %}
+  <pre class="events">{% for e in events %}{{ e }}
+{% endfor %}</pre>
+  {% endif %}
+  {% if rep %}
+  {% for e in rep.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
+  {% for w in rep.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
+  <p>{% if rep.dry_run %}Nothing was written.{% endif %}
+    Totals: {% for k, v in sums.totals.items() %}<strong>{{ k }} {{ v }}</strong>{{ ', ' if not loop.last }}{% else %}nothing to do{% endfor %}
+    {% if sums.invalid %} &middot; <span class="badge bad">{{ sums.invalid }} invalid rows</span>{% endif %}
+    {% if not rep.dry_run %} &middot; written {{ sums.written }}, failed {{ sums.failed }}{% endif %}
+    &middot; <a href="/runs/{{ rep.run_id }}?profile={{ t.profile | urlencode }}">run {{ rep.run_id }} on the Runs page</a></p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Destination</th><th>Target</th><th>Action</th><th>Status</th><th>Rows</th><th>Planned</th><th>Invalid</th><th>Skipped</th>{% if not rep.dry_run %}<th>Written</th><th>Failed</th>{% endif %}</tr></thead>
+    <tbody>
+    {% for d in rep.destinations %}
+    <tr><td>{{ d.label }}</td><td><code>{{ d.target }}</code></td><td>{{ d.action or '' }}</td>
+      <td><span class="badge {{ 'ok' if d.status in ('ok', 'planned') else 'bad' if d.status in ('error', 'failed', 'completed_with_errors') else '' }}">{{ d.status }}</span></td>
+      <td>{{ d.rows_selected }}</td><td>{% for k, v in d.counts.items() %}{{ k }} {{ v }}{{ ', ' if not loop.last }}{% endfor %}</td>
+      <td>{{ d.invalid }}</td><td>{{ d.skipped }}</td>{% if not rep.dry_run %}<td>{{ d.written }}</td><td>{{ d.failed }}</td>{% endif %}</tr>
+    {% if d.errors or d.warnings or d.first_invalid or d.samples %}
+    <tr class="detail"><td colspan="{{ 10 if not rep.dry_run else 8 }}">
+      {% for e in d.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
+      {% for w in d.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
+      {% if d.first_invalid %}<details open><summary>Invalid rows ({{ d.invalid }})</summary>
+        <table><thead><tr><th>Row</th><th>Code</th><th>Message</th></tr></thead>
+        {% for x in d.first_invalid %}<tr><td>{{ x.row }}</td><td><code>{{ x.code }}</code></td><td>{{ x.message }}</td></tr>{% endfor %}</table></details>{% endif %}
+      {% if d.samples %}<details><summary>Sample records</summary>{% for s in d.samples %}<pre>{{ s | tojson(indent=2) }}</pre>{% endfor %}</details>{% endif %}
+    </td></tr>
+    {% endif %}
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if rep.post %}
+  <h3>After the job <small class="muted">{{ 'planned, nothing moved yet' if rep.dry_run else 'done' }}</small></h3>
+  <ul class="postlist">{% for line in rep.post %}<li><span class="badge {{ '' if rep.dry_run else 'ok' }}">{{ 'plan' if rep.dry_run else 'done' }}</span><code>{{ line }}</code></li>{% endfor %}</ul>
+  {% endif %}
+  {% if md %}<details><summary>Full dry-run report</summary><pre class="report">{{ md }}</pre></details>{% endif %}
+  {% if t.kind == 'plan' and t.status == 'done' %}
+    {% if rep.ok and sums.totals %}
+    <div class="msg warn confirm" role="alertdialog">
+      <p>Write these changes to Dataverse for real on profile <strong>{{ t.profile }}</strong>?</p>
+      <div class="row">
+        <button class="danger" hx-post="/jobs/run/confirm?job={{ ref | urlencode }}&profile={{ t.profile | urlencode }}&task={{ t.id }}" hx-target="#out">Yes, run it</button>
+        <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
+      </div>
+    </div>
+    {% elif rep.ok %}<p class="muted">The dry run planned no writes, so there is nothing to run.</p>
+    {% else %}<div class="msg err">The dry run found errors; nothing was written. Fix them and try again.</div>{% endif %}
+  {% endif %}
+  {% endif %}
+</div>

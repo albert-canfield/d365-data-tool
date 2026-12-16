@@ -1,0 +1,16 @@
+sql: |
+  SELECT fullname FROM contact WHERE lastname IN ('Smith', 'Jones', 'McQueen')
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='lastname' operator='in'>
+          <value>Smith</value>
+          <value>Jones</value>
+          <value>McQueen</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=(lastname eq 'Smith' or lastname eq 'Jones' or lastname eq 'McQueen')

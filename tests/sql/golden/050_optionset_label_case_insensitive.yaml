@@ -1,0 +1,12 @@
+sql: |
+  SELECT name FROM account WHERE industrycode = 'consulting'
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='industrycode' operator='eq' value='6'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$filter=industrycode eq 6

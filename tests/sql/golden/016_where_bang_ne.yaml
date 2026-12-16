@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE numberofchildren != 2
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='numberofchildren' operator='ne' value='2'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=numberofchildren ne 2

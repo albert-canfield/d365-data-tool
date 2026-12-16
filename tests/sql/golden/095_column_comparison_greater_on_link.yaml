@@ -1,0 +1,17 @@
+sql: |
+  SELECT o.name FROM opportunity o JOIN account a ON o.parentaccountid = a.accountid WHERE o.actualvalue > o.estimatedvalue AND NOT a.revenue < a.exchangerate
+fetchxml: |
+  <fetch>
+    <entity name='opportunity'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='actualvalue' operator='gt' valueof='estimatedvalue'/>
+      </filter>
+      <link-entity name='account' from='accountid' to='parentaccountid' link-type='inner' alias='a'>
+        <filter>
+          <condition attribute='revenue' operator='ge' valueof='exchangerate'/>
+        </filter>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: opportunities?$select=name&$filter=actualvalue gt estimatedvalue and parentaccountid/revenue ge parentaccountid/exchangerate and _parentaccountid_value ne null

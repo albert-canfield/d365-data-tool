@@ -1,0 +1,23 @@
+sql: SELECT c.fullname, a.name FROM contact c RIGHT JOIN account a ON c.parentcustomerid = a.accountid
+  WHERE a.statecode = 0
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - fullname
+  - parentcustomerid
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <attribute name='parentcustomerid'\
+    \ />\n  </entity>\n</fetch>\n"
+- table: __t2
+  aggregate: false
+  columns:
+  - name
+  - accountid
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='name' />\n    <attribute name='accountid'\
+    \ />\n    <filter>\n      <condition attribute='statecode' operator='eq' value='0' />\n    </filter>\n\
+    \  </entity>\n</fetch>\n"
+local: SELECT c.fullname AS fullname, a.name AS name FROM __t1 AS c RIGHT JOIN __t2 AS a ON c.parentcustomerid
+  = a.accountid
+columns:
+- fullname
+- name

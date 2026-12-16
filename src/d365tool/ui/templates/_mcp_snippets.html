@@ -1,0 +1,16 @@
+{% from "_ui.html" import icon %}
+<div class="mcp-snips" id="mcp-snips">
+{% for sn in snips %}
+  <section class="mcp-snip" aria-labelledby="snip-{{ sn.id }}">
+    <div class="mcp-snip-head">
+      <h3 id="snip-{{ sn.id }}">{{ sn.title }}</h3>
+      <button type="button" class="btn secondary small" data-copy="{{ sn.text }}" aria-label="Copy the {{ sn.title }} snippet">{{ icon('copy') }} Copy</button>
+    </div>
+    <p class="muted mcp-snip-where">{{ sn.where }}</p>
+    {% if sn.line_label %}<p class="muted mcp-snip-where">{{ sn.line_label }}:</p>{% endif %}
+    <pre class="mcp-code" tabindex="0"><code>{{ sn.text }}</code></pre>
+    {% if sn.alt %}<p class="muted mcp-snip-where">{{ sn.alt.label }}:</p>
+    <pre class="mcp-code" tabindex="0"><code>{{ sn.alt.text }}</code></pre>{% endif %}
+  </section>
+{% endfor %}
+</div>

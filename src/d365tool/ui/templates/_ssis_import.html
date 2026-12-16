@@ -1,0 +1,8 @@
+<div class="msg ok" role="status">Imported <strong>{{ project }}</strong> into <code>{{ out }}</code>: {{ created | length }} job{{ '' if created | length == 1 else 's' }}.</div>
+{% if created %}
+<ul class="imported">
+  {% for name, ref, todos in created %}<li><a href="/jobs/edit?job={{ ref | urlencode }}"><strong>{{ name }}</strong></a> <code>{{ ref }}</code>{% if todos %} <span class="badge bad">{{ todos }} TODO</span>{% endif %}</li>{% endfor %}
+</ul>
+{% else %}<p class="muted">No data flows were found to turn into jobs.</p>{% endif %}
+{% if report %}<p class="muted">Migration report: <code>{{ report }}</code> (what was converted, what needs work).</p>{% endif %}
+<p><a class="btn secondary small" href="/jobs">Refresh the job list</a></p>

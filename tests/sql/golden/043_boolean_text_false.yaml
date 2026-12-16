@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE donotemail = 'false'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='donotemail' operator='eq' value='0'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=donotemail eq false

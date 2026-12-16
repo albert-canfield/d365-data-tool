@@ -1,0 +1,10 @@
+sql: |
+  SELECT fullname FROM contact ORDER BY parentcustomerid
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <order attribute='parentcustomerid'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$orderby=_parentcustomerid_value

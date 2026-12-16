@@ -1,0 +1,3 @@
+{% include "_panel_body.html" %}
+{% if oob_svg %}<div id="diagram" class="dagwrap" hx-swap-oob="true">{{ oob_svg }}</div>{% endif %}
+<span id="crumb-node" hx-swap-oob="true" aria-current="page">{{ 'Job settings' if p.kind == 'job' else p.title }}</span>

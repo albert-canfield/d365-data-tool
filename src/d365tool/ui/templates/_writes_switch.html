@@ -1,0 +1,16 @@
+{# A writes on/off switch for environment `n` (profile `p`); `i` makes ids unique; `next` is where to land after. #}
+{% from "_ui.html" import icon %}
+{% set nx = next if next is defined and next else '' %}
+{% if p.from_env %}
+<button type="button" role="switch" class="switch writes" aria-checked="{{ 'true' if p.allow_writes else 'false' }}" disabled
+  title="Set by environment variables; change it there">{{ '' }}<span class="track"></span><span>{{ 'Writes allowed' if p.allow_writes else 'Read-only' }}</span></button>
+{% elif p.allow_writes %}
+<button type="button" role="switch" class="switch writes" aria-checked="true" aria-label="Writes allowed on {{ n }}. Turn off to make it read-only."
+  hx-post="/connections/{{ n | urlencode }}/writes" hx-vals='{{ ({"state": "off", "next": nx} if nx else {"state": "off"}) | tojson }}'
+  data-toast-next="{{ n }} is read-only again." title="Click to make {{ n }} read-only"><span class="track"></span><span>Writes allowed</span></button>
+{% else %}
+<button type="button" role="switch" class="switch writes" aria-checked="false" aria-label="{{ n }} is read-only. Turn on to allow writes."
+  hx-get="/connections/{{ n | urlencode }}/writes/confirm{{ '?next=' ~ (nx | urlencode) if nx }}" hx-target="#wconfirm-{{ i }}"
+  title="Allow {{ n }} to create, update and delete records"><span class="track"></span><span>Read-only</span></button>
+<div id="wconfirm-{{ i }}"></div>
+{% endif %}

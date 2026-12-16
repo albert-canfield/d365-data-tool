@@ -1,0 +1,19 @@
+sql: SELECT name AS n FROM account WHERE statecode = 0 UNION ALL SELECT fullname FROM contact WHERE statecode
+  = 0
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - name
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='name' />\n    <filter>\n      <condition\
+    \ attribute='statecode' operator='eq' value='0' />\n    </filter>\n  </entity>\n</fetch>\n"
+- table: __t2
+  aggregate: false
+  columns:
+  - fullname
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <filter>\n   \
+    \   <condition attribute='statecode' operator='eq' value='0' />\n    </filter>\n  </entity>\n</fetch>\n"
+local: SELECT account.name AS n FROM __t1 AS account UNION ALL SELECT contact.fullname AS fullname FROM
+  __t2 AS contact
+columns:
+- n

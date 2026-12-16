@@ -1,0 +1,19 @@
+sql: |
+  SELECT fullname FROM contact WHERE (statecode = 0 AND gendercode = 1) OR (statecode = 1 AND gendercode = 2)
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter type='or'>
+        <filter>
+          <condition attribute='statecode' operator='eq' value='0'/>
+          <condition attribute='gendercode' operator='eq' value='1'/>
+        </filter>
+        <filter>
+          <condition attribute='statecode' operator='eq' value='1'/>
+          <condition attribute='gendercode' operator='eq' value='2'/>
+        </filter>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=(statecode eq 0 and gendercode eq 1 or statecode eq 1 and gendercode eq 2)

@@ -1,0 +1,60 @@
+name: Build desktop app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS
+    # Apple silicon; the app is built for the runner's architecture.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --frozen --no-dev --extra desktop --group build --python 3.12
+
+      - name: Build app and DMG
+        env:
+          D365_SKIP_SYNC: "1"
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          MACOS_NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
+        run: packaging/build_macos.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: D365DataTools-macos-${{ runner.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --frozen --no-dev --extra desktop --group build --python 3.12
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build app and installer
+        shell: pwsh
+        env:
+          D365_SKIP_SYNC: "1"
+          WINDOWS_SIGN_CMD: ${{ secrets.WINDOWS_SIGN_CMD }}
+        run: ./packaging/build_windows.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: D365DataTools-windows-x64
+          path: dist/D365DataTools-Setup.exe
+          if-no-files-found: error

@@ -1,0 +1,10 @@
+sql: |
+  SELECT fullname FROM contact
+page_size: 500
+fetchxml: |
+  <fetch count='500'>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname

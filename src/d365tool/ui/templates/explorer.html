@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty %}
+{% block title %}Explorer - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill{% endblock %}
+{% set crumbs = [('Explorer', None)] %}
+{% block body %}
+<div class="page">
+{% call page_header('Explorer', 'Browse tables, columns, keys, relationships and choices' ~ (' in ' ~ profile if profile else '') ~ '.') %}
+  {% if not error %}
+  <button type="button" class="btn secondary" title="Fetch the table list again"
+    hx-post="/explorer/entities?profile={{ profile | urlencode }}" hx-target="#entlist" hx-include="[name=q]">{{ icon('refresh') }} Refresh list</button>
+  <a class="btn" href="/query?profile={{ profile | urlencode }}">{{ icon('terminal') }} New query</a>
+  {% endif %}
+{% endcall %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% else %}
+<div class="explorer grow">
+  <section class="card pane entpane" aria-label="Tables">
+    <div class="toolbar-row">
+      <input type="search" name="q" placeholder="Filter tables" autocomplete="off" aria-label="Filter tables"
+        hx-get="/explorer/entities?profile={{ profile | urlencode }}" hx-trigger="input changed delay:250ms, search"
+        hx-target="#entlist">
+    </div>
+    <div id="entlist" class="entlist" hx-get="/explorer/entities?profile={{ profile | urlencode }}"
+      hx-trigger="load" hx-swap="innerHTML" aria-busy="true">{% for i in range(9) %}<span class="skeleton"></span>{% endfor %}</div>
+  </section>
+  <section id="detail" aria-label="Table detail" aria-live="polite"
+    {% if entity %}hx-get="/explorer/entity/{{ entity | urlencode }}?profile={{ profile | urlencode }}" hx-trigger="load"{% endif %}>
+    <div class="card pane">
+    {% if entity %}<div class="empty"><span class="spinner"></span><p class="empty-text">Loading {{ entity }}&hellip;</p></div>
+    {% else %}
+      {% call empty('table', 'Pick a table', 'Choose a table on the left to see its columns, keys, relationships and choices.') %}
+        <button type="button" class="btn secondary" data-focus-target=".entpane input[name=q]">{{ icon('search') }} Filter tables</button>
+      {% endcall %}
+    {% endif %}
+    </div>
+  </section>
+</div>
+{% endif %}
+</div>
+{% endblock %}

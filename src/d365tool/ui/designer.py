@@ -1,0 +1,1695 @@
+"""Jobs workspace, visual job designer, mapping editor and load wizard."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+from markupsafe import Markup, escape
+from pydantic import ValidationError
+from ruamel.yaml.comments import CommentedMap
+from starlette.datastructures import FormData, UploadFile
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import RedirectResponse, Response
+from starlette.routing import Route
+
+from d365tool.config import (
+    ConfigError,
+    Profile,
+    load_data_connections,
+    load_profiles,
+    resolve_profile_name,
+)
+from d365tool.jobs.compile import CompileError, NeedColumns
+from d365tool.jobs.expressions import (
+    FUNCTION_DOCS,
+    OPERATOR_DOCS,
+    Untranslatable,
+    compile_expression,
+)
+from d365tool.jobs.io import (
+    JobDocument,
+    append_item,
+    merge_into,
+    merge_value,
+    rename_key,
+    to_plain,
+    to_yaml_value,
+)
+from d365tool.jobs.models import (
+    NAME_RE,
+    CsvSource,
+    DataverseDestination,
+    DataverseSource,
+    DbDestination,
+    DbSource,
+    EmailDestination,
+    FileAction,
+    FileDestination,
+    HttpDestination,
+    HttpSource,
+    Job,
+    JsonSource,
+    ParquetSource,
+    SqlServerDestination,
+    SqlServerSource,
+    Step,
+    XlsxSource,
+    XmlDestination,
+    XmlSource,
+)
+from d365tool.jobs.runner import JobRefused, RunOptions, destination_label, preflight
+from d365tool.jobs.steps import compile_step, row_count_vars
+from d365tool.jobs.transforms import (
+    CONVERT_TYPES,
+    TRANSFORM_LABELS,
+    ScriptStep,
+    table_ref,
+)
+from d365tool.jobs.validate import (
+    PLACEHOLDER_PROFILE,
+    Finding,
+    Structure,
+    check_structure,
+    explain_step,
+    validate_job,
+)
+from d365tool.metadata.cache import MetadataCache
+from d365tool.metadata.models import EntityMeta, UnknownEntityError
+from d365tool.query_runner import explain_query
+from d365tool.store import open_store
+from d365tool.ui import checkforms, dag, stepforms
+from d365tool.ui.app import UI, describe_error, split_explain
+from d365tool.ui.forms import FormErrors, describe, parse
+from d365tool.ui.mapping import (
+    MODE_LABELS,
+    MODES,
+    ON_MISSING,
+    ON_UNKNOWN,
+    auto_map,
+    build_rows,
+    check_rows,
+    rows_from_form,
+    to_columns,
+)
+from d365tool.ui.preview import (
+    PreviewError,
+    TablePreview,
+    fetch_dataverse_rows,
+    preview_source,
+    preview_table,
+)
+from d365tool.ui.tasks import Task, Tasks, dryrun_markdown, summary, text_hash
+from d365tool.ui.workspace import DATA_SUFFIXES, PathError, Workspace
+
+SOURCE_MODELS: dict[str, type] = {
+    "csv": CsvSource,
+    "xlsx": XlsxSource,
+    "parquet": ParquetSource,
+    "json": JsonSource,
+    "xml": XmlSource,
+    "dataverse": DataverseSource,
+    "sqlserver": SqlServerSource,
+    "postgres": DbSource,
+    "mysql": DbSource,
+    "oracle": DbSource,
+    "http": HttpSource,
+}
+DEST_MODELS: dict[str, type] = {
+    "dataverse": DataverseDestination,
+    "csv": FileDestination,
+    "xlsx": FileDestination,
+    "parquet": FileDestination,
+    "xml": XmlDestination,
+    "sqlserver": SqlServerDestination,
+    "postgres": DbDestination,
+    "mysql": DbDestination,
+    "oracle": DbDestination,
+    "http": HttpDestination,
+    "email": EmailDestination,
+}
+DEST_TYPES = tuple(DEST_MODELS)
+FILE_KINDS = ("csv", "xlsx", "parquet", "json", "xml")
+POST_ACTIONS = ("copy", "move", "delete")
+MAPPING_SAMPLE = 50
+SSIS_SUFFIXES = (".slnx", ".sln", ".dtproj", ".dtsx")
+MAX_ZIP_BYTES = 200 * 1024 * 1024
+MAX_ZIP_FILES = 5000
+WIZARD_STEPS = ("File", "Target", "Mapping", "Match", "Dry run", "Save")
+
+
+@dataclass
+class Opened:
+    ref: str
+    path: Path
+    doc: JobDocument
+    data: dict[str, Any]
+    job: Job | None
+    errors: list[str] = field(default_factory=list)
+
+
+async def started(t: Task, wait: float = 2.0) -> None:
+    """Give a new run a moment to get its run id, so the page can follow it at once."""
+    end = asyncio.get_running_loop().time() + wait
+    while t.run_id is None and not t.done and asyncio.get_running_loop().time() < end:
+        await asyncio.sleep(0.02)
+
+
+def breakpoints_of(form: Any) -> list[str]:
+    """Breakpoint node ids a run request carries (comma or newline separated)."""
+    raw = str((form or {}).get("breakpoints") or "")
+    return [b.strip() for b in re.split(r"[\n,]", raw) if b.strip()][:200]
+
+
+def validation_messages(e: Exception) -> list[str]:
+    if isinstance(e, ValidationError):
+        out = []
+        for x in e.errors():
+            loc = ".".join(str(p) for p in x["loc"] if p not in ("dataverse", "file"))
+            out.append(f"{loc}: {x['msg']}" if loc else x["msg"])
+        return out
+    return [str(e)]
+
+
+def yaml_highlight(text: str) -> Markup:
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"^(\s*)(- )?([^\s#:'\"][^:#]*?|\"[^\"]*\"|'[^']*')(:)(\s|$)(.*)$", line)
+        if line.lstrip().startswith("#"):
+            out.append(f'<span class="y-c">{escape(line)}</span>')
+        elif m:
+            ind, dash, key, colon, sp, rest = m.groups()
+            val, _, comment = rest.partition(" #")
+            html = f'{escape(ind)}{escape(dash or "")}<span class="y-k">{escape(key)}</span>'
+            html += f'{colon}{escape(sp)}<span class="y-v">{escape(val)}</span>'
+            if comment:
+                html += f'<span class="y-c"> #{escape(comment)}</span>'
+            out.append(html)
+        else:
+            out.append(str(escape(line)))
+    return Markup("\n".join(out))
+
+
+def sniff_csv(path: Path) -> dict[str, Any]:
+    """Delimiter and encoding for a new CSV source."""
+    raw = path.read_bytes()[:65536]
+    opts: dict[str, Any] = {}
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
+        opts["encoding"] = "cp1252"
+    try:
+        delim = csv.Sniffer().sniff(text.split("\n", 20)[0] + "\n", delimiters=",;\t|").delimiter
+    except csv.Error:
+        delim = ","
+    if delim != ",":
+        opts["delimiter"] = delim
+    return opts
+
+
+class Designer:
+    def __init__(self, ui: UI, jobs_dir: Path, logs_dir: Path | None = None):
+        self.ui = ui
+        self.ws = Workspace(jobs_dir)
+        self.logs = (logs_dir or self.ws.root.parent / "logs").resolve()
+        self.tasks = Tasks()
+        self.flows: Any = None  # the FlowDesigner, set by create_app
+        self._structures: dict[tuple[str, str], Structure] = {}
+        self._preview_cols: dict[tuple[str, str, str], list[str]] = {}
+
+    # plumbing
+
+    async def form(self, request: Request) -> FormData:
+        await self.ui.check_csrf(request)
+        return await request.form()
+
+    def ref(self, request: Request) -> str:
+        ref = request.query_params.get("job", "")
+        try:
+            self.ws.resolve(ref)
+        except PathError as e:
+            raise HTTPException(400, str(e)) from e
+        return ref
+
+    def open(self, ref: str) -> Opened:
+        path = self.ws.resolve(ref)
+        if not path.is_file():
+            raise HTTPException(404, f"No job {ref}")
+        try:
+            doc = JobDocument.open(path)
+        except Exception as e:
+            raise HTTPException(400, f"{ref}: not valid YAML: {e}") from e
+        op = Opened(ref, path, doc, doc.plain(), None)
+        try:
+            op.job = doc.job()
+        except (ValidationError, ValueError) as e:
+            op.errors = validation_messages(e)
+        return op
+
+    def profile_for(
+        self, request: Request, data: dict[str, Any] | None
+    ) -> tuple[str | None, Profile | None, str | None]:
+        profiles = load_profiles()
+        name = request.query_params.get("profile") or None
+        jp = (data or {}).get("profile")
+        if not name and isinstance(jp, str) and jp in profiles and jp != PLACEHOLDER_PROFILE:
+            name = jp
+        try:
+            resolved = resolve_profile_name(name or self.ui.default_profile, profiles)
+        except ConfigError as e:
+            return None, None, str(e)
+        return resolved, profiles[resolved], None
+
+    async def entity_meta(self, pname: str, prof: Profile, entity: str) -> EntityMeta:
+        with open_store(pname) as store:
+            async with self.ui.client_factory(prof) as client:
+                return await MetadataCache(client, store).get(entity)
+
+    def fetcher(self, job: Job, pname: str | None, prof: Profile | None) -> Any:
+        if pname is None or prof is None:
+            return None
+
+        async def fetch(name: str, src: DataverseSource, n: int) -> Any:
+            with open_store(pname) as store:
+                async with self.ui.client_factory(prof) as client:
+                    cache = MetadataCache(client, store)
+                    return await fetch_dataverse_rows(job, src, client, cache, n)
+
+        return fetch
+
+    def url(self, path: str, **params: Any) -> str:
+        q = {k: v for k, v in params.items() if v is not None and v != ""}
+        return path + ("?" + urlencode(q) if q else "")
+
+    def redirect(self, request: Request, url: str) -> Response:
+        if request.headers.get("hx-request"):
+            return Response(status_code=204, headers={"HX-Redirect": url})
+        return RedirectResponse(url, status_code=303)
+
+    def render(self, request: Request, template: str, **ctx: Any) -> Response:
+        ctx.setdefault("wizard_steps", WIZARD_STEPS)
+        return self.ui.render(request, template, **ctx)
+
+    # workspace
+
+    def last_runs(self, names: set[str]) -> dict[tuple[str, str], dict[str, Any]]:
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        profiles = load_profiles()
+        for p in sorted(names):
+            if p not in profiles:
+                continue
+            with open_store(p) as store:
+                for kind in ("job", "flow"):
+                    for r in reversed(store.list_runs_of_kind(kind, 500)):
+                        out[(p, str(r["target"]))] = r
+        return out
+
+    async def workspace(self, request: Request, error: str | None = None) -> Response:
+        entries = self.ws.jobs() + self.ws.flows()
+        entries.sort(key=lambda e: (e.name.lower(), e.kind))
+        pname0, _, _ = self.profile_for(request, None)
+        names = {e.profile for e in entries if e.profile} | ({pname0} if pname0 else set())
+        runs = self.last_runs(names)
+        rows = [(e, runs.get((e.profile or pname0 or "", e.name))) for e in entries]
+        pname, _, _ = self.profile_for(request, None)
+        return self.render(
+            request,
+            "jobs.html",
+            rows=rows,
+            root=str(self.ws.root),
+            exists=self.ws.root.is_dir(),
+            error=error or request.query_params.get("error"),
+            profile=pname,
+            import_open=request.query_params.get("import") == "ssis",
+            status=400 if error else 200,
+        )
+
+    async def new_job(self, request: Request) -> Response:
+        form = await self.form(request)
+        name = str(form.get("name") or "").strip()
+        pname, _, _ = self.profile_for(request, None)
+        data: dict[str, Any] = {"job": name}
+        if pname:
+            data["profile"] = pname
+        data |= {"sources": {}, "steps": [], "destinations": []}
+        try:
+            ref = self.ws.create(name, data)
+        except (PathError, ValidationError, ValueError) as e:
+            return await self.workspace(request, error="; ".join(validation_messages(e)))
+        return self.redirect(request, self.url("/jobs/edit", job=ref))
+
+    async def duplicate(self, request: Request) -> Response:
+        form = await self.form(request)
+        ref = self.ref(request)
+        try:
+            new = self.ws.duplicate(ref, str(form.get("name") or "").strip())
+        except (PathError, ValidationError, ValueError) as e:
+            return await self.workspace(request, error="; ".join(validation_messages(e)))
+        return self.redirect(request, self.url("/jobs/edit", job=new))
+
+    async def confirm_delete(self, request: Request) -> Response:
+        ref = self.ref(request)
+        return self.render(
+            request,
+            "_confirm.html",
+            message=f"Delete {ref}? A copy is not kept.",
+            action=self.url("/jobs/delete", job=ref),
+            label="Delete",
+        )
+
+    async def delete(self, request: Request) -> Response:
+        await self.form(request)
+        try:
+            self.ws.delete(self.ref(request))
+        except PathError as e:
+            raise HTTPException(404, str(e)) from e
+        return self.redirect(request, "/jobs")
+
+    # designer
+
+    def graph(
+        self, op: Opened, findings: list[Finding] | None = None
+    ) -> tuple[dag.Graph, list[str]]:
+        order: list[str] = []
+        if op.job is not None:
+            try:
+                order = op.job.execution_order()
+            except ValueError:
+                order = []
+        g = dag.build_graph(op.data, order)
+        loose: list[str] = []
+        items: list[Finding] = list(findings or [])
+        if findings is None and op.job is not None:
+            items = [Finding(level="error", where="job", message=p) for p in op.job.problems()]
+        for f in items:
+            nid = self.finding_node(op, f.where, f.message)
+            if nid and nid in g.nodes:
+                (g.nodes[nid].errors if f.level == "error" else g.nodes[nid].warnings).append(
+                    f.message
+                )
+            else:
+                loose.append(str(f))
+        return g, loose
+
+    def finding_node(self, op: Opened, where: str, message: str) -> str | None:
+        data = op.data
+        sources = data.get("sources") or {}
+        steps = [s.get("name") for s in data.get("steps") or [] if isinstance(s, dict)]
+        labels: dict[str, int] = {}
+        if op.job is not None:
+            labels = {destination_label(op.job, i): i for i in range(len(op.job.destinations))}
+
+        def lookup(w: str) -> str | None:
+            if w.startswith("source ") and w[7:] in sources:
+                return dag.source_id(w[7:])
+            if w.startswith("step ") and w[5:] in steps:
+                return dag.step_id(steps.index(w[5:]))
+            m = re.match(r"destinations\[(\d+)\]$", w)
+            if m:
+                return dag.dest_id(int(m.group(1)))
+            if w in labels:
+                return dag.dest_id(labels[w])
+            if w in sources:
+                return dag.source_id(w)
+            if w in steps:
+                return dag.step_id(steps.index(w))
+            return None
+
+        if where == "job":
+            head = message.split(":", 1)[0]
+            return lookup(head)
+        return lookup(where)
+
+    def diagram(self, op: Opened, selected: str | None, g: dag.Graph | None = None) -> Markup:
+        g = g or self.graph(op)[0]
+        return dag.render_svg(g, self.url("/jobs/edit", job=op.ref) + "&node=", selected)
+
+    async def edit(self, request: Request) -> Response:
+        ref = self.ref(request)
+        op = self.open(ref)
+        node = request.query_params.get("node") or None
+        if request.query_params.get("panel") and request.headers.get("hx-request"):
+            return await self.panel(request, op, node or "job")
+        g, loose = self.graph(op)
+        pname, prof, perr = self.profile_for(request, op.data)
+        ctx = await self.panel_ctx(request, op, node or "job") if node else None
+        todos = [t for t in op.data.get("todo") or [] if isinstance(t, dict)]
+        return self.render(
+            request,
+            "designer.html",
+            op=op,
+            ref=ref,
+            svg=self.diagram(op, node, g),
+            loose=loose,
+            todos=todos,
+            panel=ctx,
+            profile=pname,
+            writes=bool(prof and prof.allow_writes),
+            profile_error=perr,
+            draft=self.ws.is_draft(ref),
+            palette=stepforms.palette(),
+            saved=request.query_params.get("saved"),
+            task=self.tasks.latest_for(ref),
+        )
+
+    async def rename(self, request: Request) -> Response:
+        form = await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        old = str(op.data.get("job") or ref)
+        name = " ".join(str(form.get("name") or "").split())
+        if not name or len(name) > 200:
+            return self.render(
+                request, "_jobname.html", ref=ref, name=old, error="Give the job a name."
+            )
+        if name != old:
+            op.doc.doc["job"] = name
+            try:
+                op.doc.save()
+            except (ValidationError, ValueError) as e:
+                return self.render(
+                    request,
+                    "_jobname.html",
+                    ref=ref,
+                    name=old,
+                    error="; ".join(validation_messages(e)),
+                )
+        return self.render(request, "_jobname.html", ref=ref, name=name, saved=name != old)
+
+    def connection_ctx(self, kind: str, typ: str) -> dict[str, Any]:
+        """Named data connections a node's `connection` fields can pick from, and which of
+        its fields are locations (local path or remote URL)."""
+        from d365tool.ui import dataconn
+
+        if kind == "post":
+            ctype, loc = "post", ("from", "to")
+        elif kind in ("source", "dest"):
+            ctype, loc = typ, (("path", "files") if typ in FILE_KINDS else ())
+        else:
+            return {"conns": [], "loc_keys": (), "conn_select": False}
+        try:
+            conns = load_data_connections()
+        except ConfigError:
+            conns = {}
+        allowed = dataconn.kinds_for("connection", ctype)
+        return {
+            "conns": [(n, c.kind.value) for n, c in conns.items() if c.kind.value in allowed],
+            "loc_keys": loc,
+            "conn_select": ctype == "post" or typ in FILE_KINDS,
+        }
+
+    # node panels
+
+    def node_parts(self, op: Opened, node: str) -> tuple[str, Any, Any]:
+        """(kind, key, plain data) for a node id."""
+        kind, _, key = node.partition(":")
+        data = op.data
+        try:
+            if kind == "job":
+                return "job", None, data
+            if kind == "source":
+                return "source", key, (data.get("sources") or {})[key]
+            if kind == "step":
+                return "step", int(key), (data.get("steps") or [])[int(key)]
+            if kind == "dest":
+                return "dest", int(key), (data.get("destinations") or [])[int(key)]
+            if kind == "post":
+                return "post", int(key), (data.get("post") or [])[int(key)]
+        except (KeyError, IndexError, ValueError):
+            pass
+        raise HTTPException(404, f"No node {node}")
+
+    def model_for(self, kind: str, raw: dict[str, Any], typ: str | None) -> tuple[type, str, set]:
+        if kind == "job":
+            return Job, "", {"sources", "steps", "destinations", "post"}
+        if kind == "post":
+            return FileAction, "", {"overwrite"}
+        if kind == "step":
+            if isinstance(raw.get("transform"), dict) or isinstance(raw.get("script"), dict):
+                return Step, "", {"sql", "transform", "script"}
+            return Step, "", {"transform", "script"}
+        if kind == "source":
+            t = typ or str(raw.get("type") or "csv")
+            if t not in SOURCE_MODELS:
+                t = "csv"
+            return SOURCE_MODELS[t], t, {"type"}
+        t = typ or str(raw.get("type") or "dataverse")
+        if t not in DEST_TYPES:
+            t = "dataverse"
+        if t == "dataverse":
+            return DataverseDestination, t, {"type", "columns"}
+        return DEST_MODELS[t], t, {"type"}
+
+    def tables(self, op: Opened) -> list[str]:
+        if op.job is not None:
+            return sorted(op.job.tables())
+        data = op.data
+        names = list(data.get("sources") or {})
+        names += [s.get("name") for s in data.get("steps") or [] if isinstance(s, dict)]
+        return [str(n) for n in names if n]
+
+    async def panel_ctx(
+        self,
+        request: Request,
+        op: Opened,
+        node: str,
+        *,
+        typ: str | None = None,
+        raw: dict[str, Any] | None = None,
+        errors: list[str] | None = None,
+        message: str | None = None,
+    ) -> dict[str, Any]:
+        kind, key, data = self.node_parts(op, node)
+        data = raw if raw is not None else data
+        model, t, skip = self.model_for(kind, data, typ)
+        skip = checkforms.hook(model, skip)
+        if typ and typ != data.get("type"):
+            data = {k: v for k, v in data.items() if k in model.model_fields or k == "from"}
+        fields = describe(model, data, prefix="f.", skip=skip)
+        ctx: dict[str, Any] = {
+            "node": node,
+            "kind": kind,
+            "key": key,
+            "type": t,
+            "fields": fields,
+            "errors": errors or [],
+            "message": message,
+            "ref": op.ref,
+            "tables": self.tables(op),
+            "files": self.ws.data_files(self.ws.base_dir(op.ref)),
+            "profiles": list(load_profiles()),
+            "meta": None,
+            "meta_error": None,
+            "checks": checkforms.view(data.get("checks")) if checkforms.has_checks(model) else None,
+            "check_types": checkforms.TYPES,
+            "check_help": checkforms.RULE_HELP,
+        }
+        ctx.update(self.connection_ctx(kind, t))
+        if kind == "job":
+            ctx["title"] = "Job settings"
+        elif kind == "post":
+            ctx["title"] = f"After the job: {data.get('action') or 'file action'}"
+            ctx["index"] = key
+        elif kind == "source":
+            ctx["title"] = f"Source {key}"
+            ctx["types"] = list(SOURCE_MODELS)
+        elif kind == "step":
+            ctx["title"] = f"Step {data.get('name') or int(key) + 1}"
+            await self.step_ctx(request, op, data, ctx)
+        else:
+            ctx["types"] = list(DEST_TYPES)
+            ctx["title"] = str(
+                data.get("name") or data.get("description") or f"Destination {key + 1}"
+            )
+            ctx["index"] = key
+            ctx["mapped"] = len(data.get("columns") or {})
+            entity = str(data.get("entity") or "")
+            pname, prof, _ = self.profile_for(request, op.data)
+            if t == "dataverse" and entity and prof is not None and pname:
+                try:
+                    ctx["meta"] = await self.entity_meta(pname, prof, entity)
+                except Exception as e:
+                    ctx["meta_error"] = describe_error(e)
+        return ctx
+
+    # transform and script steps
+
+    def structure(self, op: Opened) -> Structure | None:
+        """Offline column knowledge for the job (cached per file version)."""
+        if op.job is None:
+            return None
+        key = (op.ref, op.doc.original)
+        hit = self._structures.get(key)
+        if hit is None:
+            try:
+                _, hit = check_structure(op.job, base_dir=self.ws.base_dir(op.ref))
+            except Exception:
+                hit = Structure()
+            self._structures = {key: hit}
+        return hit
+
+    async def table_columns(
+        self, request: Request, op: Opened, tables: list[str]
+    ) -> dict[str, list[str]]:
+        """Columns of `tables` for column pickers: the offline check, else a preview."""
+        st = self.structure(op)
+        out: dict[str, list[str]] = {}
+        for t in tables:
+            cols = st.columns.get(t.lower()) if st else None
+            if cols is None and op.job is not None and t:
+                ck = (op.ref, op.doc.original, t.lower())
+                cols = self._preview_cols.get(ck)
+                if cols is None:
+                    pname, prof, _ = self.profile_for(request, op.data)
+                    try:
+                        pv = await preview_table(
+                            op.job,
+                            t,
+                            self.ws.base_dir(op.ref),
+                            allowed_root=self.ws.root,
+                            fetch_dataverse=self.fetcher(op.job, pname, prof),
+                            limit=1,
+                        )
+                        cols = [c for c in pv.columns if c != "_"]
+                    except Exception:
+                        cols = None
+                    if cols is not None:
+                        self._preview_cols[ck] = cols
+            out[t] = list(cols or [])
+        return out
+
+    async def step_ctx(
+        self, request: Request, op: Opened, data: dict[str, Any], ctx: dict[str, Any]
+    ) -> None:
+        t = data.get("transform")
+        sc = data.get("script")
+        name = str(data.get("name") or "")
+        ctx["step_name"] = name
+        ctx["outputs"] = [name]
+        if isinstance(sc, dict):
+            ctx["step_kind"] = "script"
+            ctx["script_fields"] = describe(ScriptStep, sc, prefix="f.script.")
+            ctx["script_lang"] = str(sc.get("language") or "python")
+            orig = sc.get("original")
+            ctx["script_original"] = orig if isinstance(orig, dict) else None
+            ctx["script_templates"] = stepforms.SCRIPT_TEMPLATES
+            return
+        if not isinstance(t, dict):
+            ctx["step_kind"] = "sql"
+            return
+        typ = str(t.get("type") or "")
+        job_vars = {**(row_count_vars(op.job) if op.job else {}), **(op.data.get("vars") or {})}
+        ctx.update(
+            step_kind="transform",
+            ttype=typ,
+            tlabel=TRANSFORM_LABELS.get("data_conversion" if typ == "cast" else typ, "Transform"),
+            t=stepforms.view(t),
+            functions=FUNCTION_DOCS,
+            operators=OPERATOR_DOCS,
+            convert_types=CONVERT_TYPES,
+            job_vars=sorted(job_vars),
+        )
+        refs = [str(t[k]) for k in ("input", "reference", "left", "right") if t.get(k)]
+        refs += [str(x) for x in t.get("inputs") or [] if x]
+        cols = await self.table_columns(request, op, [table_ref(r) for r in refs])
+        ctx["cols"] = {r: cols.get(table_ref(r), []) for r in refs}
+        try:
+            step = Step.model_validate({"name": name or "step", "transform": t})
+        except ValidationError as e:
+            ctx["gen_note"] = "; ".join(validation_messages(e))
+            return
+        ctx["outputs"] = step.outputs()
+        st = Structure(columns={k.lower(): v for k, v in cols.items() if v})
+        ex = explain_step(step, st, job_vars)
+        ctx["gen_sql"], ctx["gen_note"] = ex.sql, ex.note
+
+    async def panel(
+        self, request: Request, op: Opened, node: str, oob: bool = True, **kw: Any
+    ) -> Response:
+        ctx = await self.panel_ctx(request, op, node, **kw)
+        pname, _, _ = self.profile_for(request, op.data)
+        return self.render(
+            request,
+            "_panel.html",
+            p=ctx,
+            profile=pname,
+            oob_svg=self.diagram(op, node) if oob else None,
+        )
+
+    async def panel_form(self, request: Request) -> Response:
+        op = self.open(self.ref(request))
+        node = request.query_params.get("node", "job")
+        qp = request.query_params
+        if qp.get("reload") and qp.get("ttype"):
+            kind, _, data = self.node_parts(op, node)
+            if kind == "step" and isinstance(data.get("transform"), dict):
+                try:
+                    raw = {**data, "transform": stepforms.parse_transform(qp["ttype"], qp)}
+                except FormErrors as e:
+                    return await self.panel(request, op, node, errors=e.errors)
+                return await self.panel(request, op, node, raw=raw)
+        return await self.panel(request, op, node, typ=qp.get("type"))
+
+    async def save_node(self, request: Request) -> Response:
+        form = await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        node = request.query_params.get("node", "job")
+        kind, key, raw_plain = self.node_parts(op, node)
+        typ = str(form.get("type") or "") or None
+        model, t, skip = self.model_for(kind, raw_plain, typ)
+        skip = checkforms.hook(model, skip)
+        doc = op.doc
+        if kind == "job":
+            target = doc.doc
+        elif kind == "source":
+            target = doc.section("sources", CommentedMap)[key]
+        elif kind == "post":
+            target = doc.doc["post"][key]
+        else:
+            target = doc.doc["steps" if kind == "step" else "destinations"][key]
+        new_node = node
+        try:
+            vals, managed = parse(model, form, raw_plain, prefix="f.", skip=skip)
+            checkforms.apply(form, vals, managed)
+            if kind == "step" and isinstance(raw_plain.get("transform"), dict):
+                typ = str(form.get("ttype") or raw_plain["transform"].get("type") or "")
+                vals["transform"] = stepforms.parse_transform(typ, form)
+            elif kind == "step" and isinstance(raw_plain.get("script"), dict):
+                vals["script"], _ = parse(ScriptStep, form, raw_plain["script"], prefix="f.script.")
+            aliases = {i.alias or a for a, i in model.model_fields.items()}
+            if kind == "source":
+                vals = {"type": t, **vals}
+            elif kind == "dest" and (t != "dataverse" or "type" in target):
+                vals = {"type": t, **vals}
+            remove = [k for k in target if k not in vals and (k in managed or k not in aliases)]
+            merge_into(target, vals, remove=remove)
+            if kind == "source":
+                new_name = str(form.get("name") or key).strip()
+                if new_name != key:
+                    if not NAME_RE.match(new_name):
+                        raise FormErrors([f"'{new_name}' is not a valid name"])
+                    rename_key(doc.doc["sources"], key, new_name)
+                    new_node = dag.source_id(new_name)
+            doc.save()
+        except FormErrors as e:
+            return await self.panel(request, op, node, typ=t, errors=e.errors, oob=False)
+        except (ValidationError, ValueError) as e:
+            plain = to_plain(target)
+            op2 = Opened(op.ref, op.path, op.doc, op.data, op.job, op.errors)
+            return await self.panel(
+                request, op2, node, typ=t, raw=plain, errors=validation_messages(e), oob=False
+            )
+        return await self.panel(request, self.open(ref), new_node, message="Saved.")
+
+    def anchor(self, op: Opened, node: str) -> tuple[str | None, int | None]:
+        """The table a new node should read when added after `node`, and where a step goes."""
+        kind, _, key = node.partition(":")
+        if kind == "source" and key in (op.data.get("sources") or {}):
+            return key, None
+        steps = op.data.get("steps") or []
+        if kind == "step" and key.isdigit() and int(key) < len(steps):
+            name = steps[int(key)].get("name") if isinstance(steps[int(key)], dict) else None
+            return (str(name), int(key) + 1) if name else (None, None)
+        return None, None
+
+    def put_step(self, steps: Any, item: dict[str, Any], at: int | None) -> int:
+        if at is None or at >= len(steps):
+            append_item(steps, item)
+            return len(steps) - 1
+        steps.insert(at, to_yaml_value(item))
+        return at
+
+    async def add_node(self, request: Request) -> Response:
+        form = await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        what = request.query_params.get("kind", "")
+        doc = op.doc
+        tables = list(op.data.get("sources") or {}) + [
+            s.get("name") for s in op.data.get("steps") or [] if isinstance(s, dict)
+        ]
+        after = str(form.get("after") or request.query_params.get("after") or "")
+        anchor, at = self.anchor(op, after)
+        if anchor:
+            tables = [t for t in tables if str(t) != anchor] + [anchor]
+        last = str(tables[-1]) if tables else ""
+
+        def unique(prefix: str, taken: list[Any]) -> str:
+            low = {str(x).lower() for x in taken}
+            n = 1
+            while f"{prefix}{n}" in low:
+                n += 1
+            return f"{prefix}{n}"
+
+        if what == "source":
+            name = unique("source", tables)
+            merge_into(
+                doc.section("sources", CommentedMap),
+                {name: {"type": "csv", "path": f"./{name}.csv"}},
+            )
+            node = dag.source_id(name)
+        elif what == "step":
+            name = unique("step", tables)
+            sql = f'SELECT * FROM "{last}"' if last else "SELECT 1 AS x"
+            steps = doc.section("steps", list)
+            node = dag.step_id(self.put_step(steps, {"name": name, "sql": sql}, at))
+        elif what in ("transform", "script"):
+            typ = request.query_params.get("type", "")
+            if not tables:
+                return self.render(
+                    request, "_error.html", message="Add a source first: a step reads a table."
+                )
+            st = self.structure(op)
+            cols = st.columns.get(last.lower()) if st else None
+            if what == "script":
+                name = unique("script", tables)
+                lang = request.query_params.get("language") or "python"
+                if lang not in stepforms.SCRIPT_TEMPLATES:
+                    lang = "python"
+                body: dict[str, Any] = {
+                    "inputs": [last],
+                    "code": stepforms.SCRIPT_TEMPLATES[lang],
+                }
+                if lang != "python":
+                    body = {"language": lang, **body}
+            else:
+                try:
+                    taken = {str(v).lower() for v in (op.data.get("vars") or {})}
+                    taken |= {v.lower() for v in (row_count_vars(op.job) if op.job else {})}
+                    body = stepforms.default_transform(typ, [str(t) for t in tables], cols, taken)
+                except ValueError as e:
+                    return self.render(request, "_error.html", message=str(e))
+                name = unique(stepforms.PREFIXES[typ], tables)
+            steps = doc.section("steps", list)
+            node = dag.step_id(self.put_step(steps, {"name": name, what: body}, at))
+        elif what in ("dest", "file"):
+            dests = doc.section("destinations", list)
+            n = len(dests) + 1
+            if what == "dest":
+                d = {
+                    "description": f"Destination {n}",
+                    "entity": "",
+                    "from": last,
+                    "action": "create",
+                }
+            else:
+                d = {
+                    "type": "csv",
+                    "description": f"File output {n}",
+                    "from": last,
+                    "path": f"./out/output{n}.csv",
+                }
+            append_item(dests, d)
+            node = dag.dest_id(len(dests) - 1)
+        elif what == "post":
+            action = request.query_params.get("action", "move")
+            if action not in POST_ACTIONS:
+                raise HTTPException(400, "Unknown file action")
+            item: dict[str, Any] = {"action": action, "from": "out/*.csv"}
+            if action != "delete":
+                item["to"] = "archive/"
+            posts = doc.section("post", list)
+            append_item(posts, item)
+            node = f"post:{len(posts) - 1}"
+        else:
+            raise HTTPException(400, "Unknown node kind")
+        try:
+            doc.save()
+        except (ValidationError, ValueError) as e:
+            return self.render(request, "_error.html", message="; ".join(validation_messages(e)))
+        return self.redirect(request, self.url("/jobs/edit", job=ref, node=node))
+
+    async def confirm_remove(self, request: Request) -> Response:
+        ref = self.ref(request)
+        node = request.query_params.get("node", "")
+        return self.render(
+            request,
+            "_confirm.html",
+            message="Remove this node from the job? Steps that read it will need changing.",
+            action=self.url("/jobs/remove", job=ref, node=node),
+            label="Remove",
+        )
+
+    async def remove_node(self, request: Request) -> Response:
+        await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        kind, key, _ = self.node_parts(op, request.query_params.get("node", ""))
+        if kind == "job":
+            raise HTTPException(400, "Can't remove the job itself")
+        if kind == "source":
+            del op.doc.doc["sources"][key]
+        elif kind == "post":
+            del op.doc.doc["post"][key]
+        else:
+            del op.doc.doc["steps" if kind == "step" else "destinations"][key]
+        try:
+            op.doc.save()
+        except (ValidationError, ValueError) as e:
+            return self.render(request, "_error.html", message="; ".join(validation_messages(e)))
+        return self.redirect(request, self.url("/jobs/edit", job=ref))
+
+    # previews
+
+    async def preview(self, request: Request) -> Response:
+        await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        if op.job is None:
+            return self.render(
+                request, "_error.html", message="Fix the job first: " + "; ".join(op.errors)
+            )
+        kind, key, data = self.node_parts(op, request.query_params.get("node", ""))
+        pname, prof, _ = self.profile_for(request, op.data)
+        base = self.ws.base_dir(ref)
+        kw: dict[str, Any] = {
+            "allowed_root": self.ws.root,
+            "fetch_dataverse": self.fetcher(op.job, pname, prof),
+        }
+        try:
+            if kind == "source":
+                pv = await preview_source(op.job, key, base, **kw)
+            elif kind == "step":
+                step = op.job.steps[key]
+                form = await request.form()
+                table = str(form.get("table") or step.name)
+                if table.lower() not in {o.lower() for o in step.outputs()}:
+                    table = step.name
+                pv = await preview_table(op.job, table, base, **kw)
+            elif kind == "dest":
+                d = op.job.destinations[key]
+                pv = await preview_table(op.job, d.from_, base, when=d.when, **kw)
+            else:
+                raise PreviewError("nothing to preview")
+        except Exception as e:
+            return self.render(request, "_error.html", message=describe_error(e))
+        return self.render(request, "_preview.html", pv=pv)
+
+    async def explain(self, request: Request) -> Response:
+        form = await self.form(request)
+        op = self.open(self.ref(request))
+        sql = str(form.get("f.sql") or "").strip()
+        if not sql:
+            return self.render(request, "_error.html", message="Explain works for SQL sources.")
+        pname, prof, perr = self.profile_for(request, op.data)
+        if prof is None or pname is None:
+            return self.render(request, "_error.html", message=perr or "No profile")
+        try:
+            text = await explain_query(pname, prof, sql, client_factory=self.ui.client_factory)
+        except Exception as e:
+            return self.render(request, "_error.html", message=describe_error(e))
+        return self.render(request, "_explain.html", text=text, parts=split_explain(text))
+
+    async def expr_check(self, request: Request) -> Response:
+        """Live check of one expression against the step's input columns."""
+        form = await self.form(request)
+        op = self.open(self.ref(request))
+        text = ""
+        for name in ("t.col.expr", "t.out.cond", "expr"):
+            vals = [str(v) for v in form.getlist(name)]
+            if vals:
+                text = vals[0]
+                break
+        if not text.strip():
+            return Response("")
+        table = table_ref(str(form.get("t.input") or ""))
+        if not table:
+            _, _, data = self.node_parts(op, request.query_params.get("node", ""))
+            t = data.get("transform") if isinstance(data, dict) else None
+            table = table_ref(str((t or {}).get("input") or ""))
+        cols = (await self.table_columns(request, op, [table])).get(table) or None
+        job_vars = {**(row_count_vars(op.job) if op.job else {}), **(op.data.get("vars") or {})}
+        try:
+            sql, _ = compile_expression(text, cols, set(job_vars))
+        except Untranslatable as e:
+            return Response(f'<span class="bad">{escape(str(e))}</span>', media_type="text/html")
+        note = "" if cols else " (columns not checked: unknown)"
+        return Response(
+            f'<span class="good">OK{note}</span> <code>{escape(sql)}</code>',
+            media_type="text/html",
+        )
+
+    async def confirm_to_sql(self, request: Request) -> Response:
+        ref = self.ref(request)
+        node = request.query_params.get("node", "")
+        return self.render(
+            request,
+            "_confirm.html",
+            message="Replace this transform with its generated SQL? You can then edit the SQL "
+            "freely, but the form is gone (this can't be undone here; the previous file is "
+            "kept as .bak).",
+            action=self.url("/jobs/step/to-sql", job=ref, node=node),
+            label="Convert to SQL",
+        )
+
+    async def to_sql(self, request: Request) -> Response:
+        """Turn a transform step into SQL step(s); extra outputs become steps of their own."""
+        await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        node = request.query_params.get("node", "")
+        kind, key, _ = self.node_parts(op, node)
+        if op.job is None or kind != "step" or op.job.steps[key].transform is None:
+            return self.render(request, "_error.html", message="Not a transform step.")
+        step = op.job.steps[key]
+        names = {**row_count_vars(op.job), **op.job.vars}
+        try:
+            cols = await self.table_columns(request, op, sorted(step.reads()))
+            compiled = compile_step(step, lambda t: cols.get(t.lower()) or None, names)
+        except (CompileError, NeedColumns) as e:
+            return self.render(request, "_error.html", message=f"Can't convert: {e}")
+        if not compiled.plain:
+            return self.render(
+                request,
+                "_error.html",
+                message="Can't convert: this step sets a var, checks matches, uses helper "
+                "tables or runs Python (fuzzy matching, masking keys), which plain SQL steps "
+                "can't do.",
+            )
+        steps = op.doc.doc["steps"]
+        target = steps[key]
+        (table, select), *extra = compiled.tables
+        target["sql"] = to_yaml_value(select)
+        del target["transform"]
+        for i, (t_name, t_sql) in enumerate(extra, start=1):
+            steps.insert(key + i, to_yaml_value({"name": t_name, "sql": t_sql}))
+        try:
+            op.doc.save()
+        except (ValidationError, ValueError) as e:
+            return self.render(request, "_error.html", message="; ".join(validation_messages(e)))
+        return self.redirect(request, self.url("/jobs/edit", job=ref, node=node))
+
+    # actions
+
+    async def validate(self, request: Request) -> Response:
+        form = await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        notes: list[str] = []
+        if op.job is None:
+            findings = [Finding(level="error", where="job", message=m) for m in op.errors]
+        else:
+            pname, prof, perr = self.profile_for(request, op.data)
+            offline = bool(form.get("offline")) or prof is None
+            base = self.ws.base_dir(ref)
+            if offline:
+                if perr and not form.get("offline"):
+                    notes.append(f"Metadata checks skipped: {perr}")
+                findings = await validate_job(op.job, base_dir=base)
+            else:
+                assert pname is not None and prof is not None
+                try:
+                    with open_store(pname) as store:
+                        async with self.ui.client_factory(prof) as client:
+                            cache = MetadataCache(client, store)
+
+                            async def entity_of(n: str) -> EntityMeta | None:
+                                try:
+                                    return await cache.get(n)
+                                except UnknownEntityError:
+                                    return None
+
+                            findings = await validate_job(
+                                op.job, base_dir=base, entity_of=entity_of
+                            )
+                    notes.append(f"Checked against profile '{pname}' metadata.")
+                except Exception as e:
+                    notes.append(f"Metadata checks skipped: {describe_error(e)}")
+                    findings = await validate_job(op.job, base_dir=base)
+        g, loose = self.graph(op, findings)
+        by_node: list[tuple[dag.Node, list[str], list[str]]] = [
+            (n, n.errors, n.warnings) for n in g.real_nodes() if n.errors or n.warnings
+        ]
+        return self.render(
+            request,
+            "_findings.html",
+            findings=findings,
+            by_node=by_node,
+            loose=loose,
+            notes=notes,
+            errors=sum(1 for f in findings if f.level == "error"),
+            oob_svg=self.diagram(op, None, g),
+            ref=ref,
+        )
+
+    def _start(
+        self, request: Request, op: Opened, kind: str, dry: bool, form: Any = None
+    ) -> Task | str:
+        if op.job is None:
+            return "Fix the job first: " + "; ".join(op.errors)
+        pname, prof, perr = self.profile_for(request, op.data)
+        if prof is None or pname is None:
+            return perr or "No profile"
+        opts = RunOptions(dry_run=dry, base_dir=self.ws.base_dir(op.ref), log_root=self.logs)
+        try:
+            preflight(op.job, pname, prof, opts)
+        except JobRefused as e:
+            return f"Refused: {e}"
+        return self.tasks.start(
+            kind=kind,
+            ref=op.ref,
+            job=op.job,
+            text=op.doc.original,
+            profile_name=pname,
+            profile=prof,
+            client_factory=self.ui.client_factory,
+            options=opts,
+            breakpoints=breakpoints_of(form),
+        )
+
+    async def dryrun(self, request: Request) -> Response:
+        form = await self.form(request)
+        op = self.open(self.ref(request))
+        t = self._start(request, op, "dryrun", True, form)
+        if isinstance(t, str):
+            return self.render(request, "_error.html", message=t)
+        await started(t)
+        return self.task_view(request, t)
+
+    def readonly_message(self, pname: str) -> str:
+        return (
+            f"Profile '{pname}' is read-only, so this job can't write. Writes are switched on "
+            f"from the command line only:\n\n    d365 profile set {pname} --allow-writes\n\n"
+            "Dry runs work on read-only profiles."
+        )
+
+    async def run(self, request: Request) -> Response:
+        form = await self.form(request)
+        op = self.open(self.ref(request))
+        pname, prof, perr = self.profile_for(request, op.data)
+        if prof is None or pname is None:
+            return self.render(request, "_error.html", message=perr or "No profile")
+        if not prof.allow_writes:
+            return self.render(request, "_error.html", message=self.readonly_message(pname))
+        t = self._start(request, op, "plan", True, form)
+        if isinstance(t, str):
+            return self.render(request, "_error.html", message=t)
+        await started(t)
+        return self.task_view(request, t)
+
+    async def run_confirm(self, request: Request) -> Response:
+        form = await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        plan = self.tasks.get(request.query_params.get("task", ""))
+        if (
+            plan is None
+            or plan.ref != ref
+            or plan.kind != "plan"
+            or plan.report is None
+            or not plan.report.ok
+        ):
+            return self.render(request, "_error.html", message="Do a successful dry run first.")
+        if plan.text_hash != text_hash(op.doc.original):
+            return self.render(
+                request, "_error.html", message="The job changed since the dry run; run it again."
+            )
+        pname, prof, perr = self.profile_for(request, op.data)
+        if prof is None or pname is None or pname != plan.profile:
+            return self.render(request, "_error.html", message=perr or "The profile changed.")
+        if not prof.allow_writes:
+            return self.render(request, "_error.html", message=self.readonly_message(pname))
+        t = self._start(request, op, "run", False, form)
+        if isinstance(t, str):
+            return self.render(request, "_error.html", message=t)
+        await started(t)
+        return self.task_view(request, t)
+
+    def task_view(self, request: Request, t: Task) -> Response:
+        rep = t.report
+        return self.render(
+            request,
+            "_task.html",
+            t=t,
+            rep=rep,
+            sums=summary(rep) if rep else None,
+            md=dryrun_markdown(rep) if rep and rep.dry_run else None,
+            events=t.events[-15:],
+            profile=t.profile,
+            ref=t.ref,
+        )
+
+    async def task(self, request: Request) -> Response:
+        t = self.tasks.get(request.path_params["task_id"])
+        if t is None:
+            raise HTTPException(404, "No such task")
+        return self.task_view(request, t)
+
+    async def yaml_view(self, request: Request) -> Response:
+        ref = self.ref(request)
+        path = self.ws.resolve(ref)
+        if not path.is_file():
+            raise HTTPException(404, f"No job {ref}")
+        text = path.read_text(encoding="utf-8")
+        return self.render(request, "yaml.html", ref=ref, code=yaml_highlight(text))
+
+    async def download(self, request: Request) -> Response:
+        ref = self.ref(request)
+        path = self.ws.resolve(ref)
+        if not path.is_file():
+            raise HTTPException(404, f"No job {ref}")
+        return Response(
+            path.read_bytes(),
+            media_type="application/x-yaml; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
+        )
+
+    # helpers for pickers
+
+    async def entity_options(self, request: Request) -> Response:
+        pname, prof, _ = self.profile_for(request, None)
+        rows: list[tuple[str, str, str | None]] = []
+        if prof is not None and pname is not None:
+            try:
+                with open_store(pname) as store:
+                    async with self.ui.client_factory(prof) as client:
+                        rows = await MetadataCache(client, store).list_entities()
+            except Exception:
+                rows = []
+        return self.render(request, "_options.html", options=[(r[0], r[2] or "") for r in rows])
+
+    async def attribute_options(self, request: Request) -> Response:
+        pname, prof, _ = self.profile_for(request, None)
+        entity = request.query_params.get("entity", "")
+        for k, v in request.query_params.items():
+            if k.endswith(".lookup_entity") and v:
+                entity = v
+        opts: list[tuple[str, str]] = []
+        if prof is not None and pname is not None and entity:
+            try:
+                meta = await self.entity_meta(pname, prof, entity)
+                opts = [(a.logical_name, a.display_name or "") for a in meta.attributes.values()]
+            except Exception:
+                opts = []
+        return self.render(request, "_options.html", options=sorted(opts))
+
+    async def upload(self, request: Request) -> Response:
+        form = await self.form(request)
+        f = form.get("file")
+        if not isinstance(f, UploadFile) or not f.filename:
+            return self.render(request, "_error.html", message="Choose a file to upload.")
+        try:
+            rel = self.ws.save_upload(f.filename, await f.read())
+        except PathError as e:
+            return self.render(request, "_error.html", message=str(e))
+        job = request.query_params.get("job")
+        shown = rel
+        if job:
+            base = self.ws.base_dir(self.ref(request))
+            shown = Path(os.path.relpath(self.ws.root / rel, base)).as_posix()
+        return Response(
+            f'<div class="msg ok">Uploaded. Path: <code>{escape(shown)}</code></div>',
+            media_type="text/html",
+        )
+
+    # mapping editor
+
+    async def mapping_ctx(
+        self,
+        request: Request,
+        op: Opened,
+        i: int,
+        *,
+        auto: bool = False,
+        form: FormData | None = None,
+    ) -> dict[str, Any]:
+        dests = op.data.get("destinations") or []
+        if not 0 <= i < len(dests) or not isinstance(dests[i], dict):
+            raise HTTPException(404, "No such destination")
+        d = dests[i]
+        if str(d.get("type", "dataverse")) != "dataverse":
+            raise HTTPException(400, "Only Dataverse destinations have a mapping")
+        pname, prof, perr = self.profile_for(request, op.data)
+        entity = str(d.get("entity") or "")
+        action = str(d.get("action") or "create")
+        meta: EntityMeta | None = None
+        notes: list[str] = []
+        meta_error = None
+        if not entity:
+            meta_error = "Pick the destination's entity first."
+        elif prof is None or pname is None:
+            meta_error = perr or "Pick a profile to load the entity's fields."
+        else:
+            try:
+                meta = await self.entity_meta(pname, prof, entity)
+            except Exception as e:
+                meta_error = describe_error(e)
+        pv: TablePreview | None = None
+        if op.job is not None and d.get("from"):
+            try:
+                pv = await preview_table(
+                    op.job,
+                    str(d["from"]),
+                    self.ws.base_dir(op.ref),
+                    allowed_root=self.ws.root,
+                    fetch_dataverse=self.fetcher(op.job, pname, prof),
+                    limit=MAPPING_SAMPLE,
+                    when=d.get("when"),
+                )
+                notes += pv.notes
+            except Exception as e:
+                notes.append(f"No sample of the input: {describe_error(e)}")
+        elif op.job is None:
+            notes += op.errors
+        cols = pv.columns if pv else []
+        samples = pv.dicts() if pv else []
+        rows = build_rows(meta, d.get("columns") or {})
+        if form is not None:
+            rows = rows_from_form(form, rows)
+        automapped = auto_map(rows, cols, samples) if auto else 0
+        check_rows(rows, cols, samples, action, meta)
+        used = {c.lower() for r in rows for c in r.source_columns()}
+        col_info = [(c, [s.get(c) for s in samples[:3]], c.lower() in used) for c in cols]
+        return {
+            "op": op,
+            "ref": op.ref,
+            "i": i,
+            "d": d,
+            "entity": entity,
+            "action": action,
+            "meta": meta,
+            "meta_error": meta_error,
+            "rows": rows,
+            "columns": cols,
+            "col_info": col_info,
+            "notes": notes,
+            "sample_count": len(samples),
+            "automapped": automapped,
+            "modes": MODES,
+            "mode_labels": MODE_LABELS,
+            "on_unknown": ON_UNKNOWN,
+            "on_missing": ON_MISSING,
+            "profile": pname,
+            "label": d.get("name") or d.get("description") or f"Destination {i + 1}",
+            "n_errors": sum(len(r.errors) for r in rows),
+        }
+
+    async def mapping(self, request: Request, wizard: bool = False) -> Response:
+        op = self.open(self.ref(request))
+        i = int(request.query_params.get("dest", "0") or 0)
+        ctx = await self.mapping_ctx(request, op, i, auto=bool(request.query_params.get("auto")))
+        return self.render(request, "mapping.html", wizard=wizard, step=2, message=None, **ctx)
+
+    async def save_mapping(self, request: Request, wizard: bool = False) -> Response:
+        form = await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        i = int(request.query_params.get("dest", "0") or 0)
+        ctx = await self.mapping_ctx(request, op, i, form=form)
+        message = None
+        if form.get("do") != "check":
+            columns = to_columns(ctx["rows"])
+            node = op.doc.doc["destinations"][i]
+            if "columns" in node:
+                node["columns"] = merge_value(node["columns"], columns)
+            else:
+                merge_into(node, {"columns": columns})
+            try:
+                op.doc.save()
+                message = f"Saved {len(columns)} mapped field(s)."
+            except (ValidationError, ValueError) as e:
+                ctx["notes"] = validation_messages(e) + ctx["notes"]
+            else:
+                if wizard and form.get("do") == "next":
+                    return self.redirect(request, self.url("/wizard/match", job=ref))
+        return self.render(request, "mapping.html", wizard=wizard, step=2, message=message, **ctx)
+
+    async def wizard_mapping(self, request: Request) -> Response:
+        if request.method == "POST":
+            return await self.save_mapping(request, wizard=True)
+        return await self.mapping(request, wizard=True)
+
+    # load wizard
+
+    async def wizard(self, request: Request, error: str | None = None) -> Response:
+        pname, _, _ = self.profile_for(request, None)
+        return self.render(
+            request,
+            "wizard.html",
+            step=0,
+            files=self.ws.data_files(),
+            error=error,
+            profile=pname,
+            status=400 if error else 200,
+        )
+
+    async def wizard_start(self, request: Request) -> Response:
+        form = await self.form(request)
+        f = form.get("file")
+        try:
+            if isinstance(f, UploadFile) and f.filename:
+                rel = self.ws.save_upload(f.filename, await f.read())
+            else:
+                rel = str(form.get("path") or "")
+                if not rel:
+                    raise PathError("Pick a file or upload one.")
+            path = self.ws.resolve(rel, DATA_SUFFIXES)
+            if not path.is_file():
+                raise PathError(f"{rel}: no such file")
+        except PathError as e:
+            return await self.wizard(request, error=str(e))
+        src: dict[str, Any]
+        if path.suffix.lower() == ".csv":
+            src = {"type": "csv", "path": rel, **sniff_csv(path)}
+        else:
+            src = {"type": "xlsx", "path": rel}
+        pname, _, _ = self.profile_for(request, None)
+        stem = re.sub(r"[^A-Za-z0-9_-]+", "-", path.stem).strip("-") or "load"
+        data: dict[str, Any] = {"job": f"load-{stem}"}
+        if pname:
+            data["profile"] = pname
+        data |= {"sources": {"input": src}, "steps": [], "destinations": []}
+        ref = self.ws.new_draft(data)
+        return self.redirect(request, self.url("/wizard/target", job=ref, profile=pname))
+
+    def draft(self, request: Request) -> Opened:
+        ref = self.ref(request)
+        if not self.ws.is_draft(ref):
+            raise HTTPException(400, "Not a wizard draft")
+        return self.open(ref)
+
+    async def wizard_target(self, request: Request) -> Response:
+        op = self.draft(request)
+        error = None
+        if request.method == "POST":
+            form = await self.form(request)
+            entity = str(form.get("entity") or "").strip().lower()
+            action = str(form.get("action") or "create")
+            profile = str(form.get("profile") or "")
+            name = str(form.get("name") or "").strip()
+            try:
+                if not entity:
+                    raise ValueError("Pick the entity to load into.")
+                if action not in ("create", "update", "upsert", "delete"):
+                    raise ValueError("Pick an action.")
+                profiles = load_profiles()
+                if profile not in profiles:
+                    raise ValueError("Pick a profile.")
+                meta = await self.entity_meta(profile, profiles[profile], entity)
+                job = op.job
+                assert job is not None
+                pv = await preview_source(
+                    job, "input", self.ws.base_dir(op.ref), allowed_root=self.ws.root, limit=200
+                )
+                dests = op.data.get("destinations") or []
+                old = dests[0] if dests else {}
+                columns: dict[str, Any] = old.get("columns") or {}
+                if old.get("entity") != meta.logical_name or not columns:
+                    rows = build_rows(meta, {})
+                    auto_map(rows, pv.columns, pv.dicts())
+                    columns = to_columns(rows)
+                dest = {
+                    "description": f"Load {meta.display_name or meta.logical_name}",
+                    "entity": meta.logical_name,
+                    "from": "input",
+                    "action": action,
+                    "columns": columns,
+                }
+                doc = op.doc
+                if name:
+                    doc.doc["job"] = name
+                doc.doc["profile"] = profile
+                seq = doc.section("destinations", list)
+                if seq:
+                    seq[0] = merge_value(seq[0], {**to_plain(seq[0]), **dest})
+                else:
+                    append_item(seq, dest)
+                doc.save()
+                return self.redirect(
+                    request, self.url("/wizard/mapping", job=op.ref, profile=profile)
+                )
+            except Exception as e:
+                error = (
+                    "; ".join(validation_messages(e))
+                    if isinstance(e, ValidationError)
+                    else describe_error(e)
+                )
+        pname, _, _ = self.profile_for(request, op.data)
+        pv = None
+        if op.job is not None:
+            try:
+                pv = await preview_source(
+                    op.job, "input", self.ws.base_dir(op.ref), allowed_root=self.ws.root, limit=10
+                )
+            except Exception as e:
+                error = error or describe_error(e)
+        dests = op.data.get("destinations") or [{}]
+        return self.render(
+            request,
+            "wizard.html",
+            step=1,
+            op=op,
+            ref=op.ref,
+            pv=pv,
+            d=dests[0] if dests else {},
+            error=error,
+            profile=pname,
+            status=400 if error and request.method == "POST" else 200,
+        )
+
+    async def wizard_match(self, request: Request) -> Response:
+        op = self.draft(request)
+        dests = op.data.get("destinations") or []
+        if not dests:
+            return self.redirect(request, self.url("/wizard/target", job=op.ref))
+        d = dests[0]
+        pname, prof, perr = self.profile_for(request, op.data)
+        meta = None
+        error = perr
+        if prof is not None and pname is not None:
+            try:
+                meta = await self.entity_meta(pname, prof, str(d.get("entity")))
+            except Exception as e:
+                error = describe_error(e)
+        if request.method == "POST":
+            form = await self.form(request)
+            kind = str(form.get("match") or "none")
+            match: dict[str, Any] = {}
+            if kind == "primary_key":
+                match["primary_key"] = str(form.get("primary_key") or "").strip()
+            elif kind == "alternate_key":
+                key = str(form.get("key_name") or "")
+                k = next((k for k in (meta.keys if meta else []) if k.logical_name == key), None)
+                if k is not None:
+                    ak = k.key_attributes
+                    match = {"alternate_key": ak[0] if len(ak) == 1 else ak, "key_name": key}
+            elif kind == "fields":
+                fs = [x.strip() for x in str(form.get("fields") or "").split(",") if x.strip()]
+                if fs:
+                    match["fields"] = fs[0] if len(fs) == 1 else fs
+            node = op.doc.doc["destinations"][0]
+            vals: dict[str, Any] = {"action": str(form.get("action") or d.get("action"))}
+            if match:
+                vals["match"] = match
+            errors_mode = str(form.get("errors") or "fail")
+            vals["errors"] = {"mode": errors_mode} if errors_mode != "fail" else {}
+            remove = ["match"] if not match else []
+            if errors_mode == "fail":
+                remove.append("errors")
+                vals.pop("errors")
+            merge_into(node, vals, remove=remove)
+            try:
+                op.doc.save()
+                return self.redirect(request, self.url("/wizard/dryrun", job=op.ref))
+            except (ValidationError, ValueError) as e:
+                error = "; ".join(validation_messages(e))
+        return self.render(
+            request,
+            "wizard.html",
+            step=3,
+            op=op,
+            ref=op.ref,
+            d=d,
+            meta=meta,
+            error=error,
+            profile=pname,
+        )
+
+    async def wizard_dryrun(self, request: Request) -> Response:
+        op = self.draft(request)
+        pname, prof, _ = self.profile_for(request, op.data)
+        d = (op.data.get("destinations") or [{}])[0]
+        return self.render(
+            request,
+            "wizard.html",
+            step=4,
+            op=op,
+            ref=op.ref,
+            d=d,
+            profile=pname,
+            task=self.tasks.latest_for(op.ref),
+            error=None,
+        )
+
+    async def wizard_save(self, request: Request) -> Response:
+        form = await self.form(request)
+        op = self.draft(request)
+        name = str(form.get("name") or op.data.get("job") or "").strip()
+        try:
+            new_ref = self.ws.job_ref_for(name)
+            target = self.ws.resolve(new_ref)
+            if target.exists():
+                raise PathError(f"{new_ref} already exists; pick another name")
+            op.doc.doc["job"] = name
+            op.doc.save(target, backup=False)
+            op.path.unlink(missing_ok=True)
+        except (PathError, ValidationError, ValueError) as e:
+            pname, _, _ = self.profile_for(request, op.data)
+            return self.render(
+                request,
+                "wizard.html",
+                step=4,
+                op=op,
+                ref=op.ref,
+                d=(op.data.get("destinations") or [{}])[0],
+                profile=pname,
+                task=None,
+                error="; ".join(validation_messages(e)),
+                status=400,
+            )
+        return self.redirect(request, self.url("/jobs/edit", job=new_ref, saved="1"))
+
+    async def script_action(self, request: Request) -> Response:
+        from d365tool.ui import scriptpanel
+
+        action = request.url.path.rsplit("/", 1)[-1]
+        handler = {
+            "compile": scriptpanel.compile_step,
+            "convert": scriptpanel.convert,
+            "revert": scriptpanel.revert,
+            "compare": scriptpanel.compare,
+        }[action]
+        return await handler(self, request)
+
+    def routes(self) -> list[Route]:
+        return [
+            Route("/jobs", self.workspace),
+            Route("/jobs/new", self.new_job, methods=["POST"]),
+            Route("/jobs/duplicate", self.duplicate, methods=["POST"]),
+            Route("/jobs/confirm-delete", self.confirm_delete),
+            Route("/jobs/delete", self.delete, methods=["POST"]),
+            Route("/jobs/edit", self.edit),
+            Route("/jobs/rename", self.rename, methods=["POST"]),
+            Route("/jobs/node", self.save_node, methods=["POST"]),
+            Route("/jobs/node/form", self.panel_form),
+            Route("/jobs/add", self.add_node, methods=["POST"]),
+            Route("/jobs/confirm-remove", self.confirm_remove),
+            Route("/jobs/remove", self.remove_node, methods=["POST"]),
+            Route("/jobs/preview", self.preview, methods=["POST"]),
+            Route("/jobs/explain", self.explain, methods=["POST"]),
+            Route("/jobs/expr/check", self.expr_check, methods=["POST"]),
+            Route("/jobs/step/confirm-sql", self.confirm_to_sql),
+            Route("/jobs/step/to-sql", self.to_sql, methods=["POST"]),
+            Route("/jobs/script/compile", self.script_action, methods=["POST"]),
+            Route("/jobs/script/convert", self.script_action, methods=["POST"]),
+            Route("/jobs/script/revert", self.script_action, methods=["POST"]),
+            Route("/jobs/script/compare", self.script_action, methods=["POST"]),
+            Route("/jobs/validate", self.validate, methods=["POST"]),
+            Route("/jobs/dryrun", self.dryrun, methods=["POST"]),
+            Route("/jobs/run", self.run, methods=["POST"]),
+            Route("/jobs/run/confirm", self.run_confirm, methods=["POST"]),
+            Route("/jobs/task/{task_id}", self.task),
+            Route("/jobs/yaml", self.yaml_view),
+            Route("/jobs/download", self.download),
+            Route("/jobs/mapping", self.mapping, methods=["GET"]),
+            Route("/jobs/mapping/save", self.save_mapping, methods=["POST"]),
+            Route("/jobs/meta/entities", self.entity_options),
+            Route("/jobs/meta/attributes", self.attribute_options),
+            Route("/jobs/upload", self.upload, methods=["POST"]),
+            Route("/wizard", self.wizard),
+            Route("/wizard/start", self.wizard_start, methods=["POST"]),
+            Route("/wizard/target", self.wizard_target, methods=["GET", "POST"]),
+            Route("/wizard/mapping", self.wizard_mapping, methods=["GET", "POST"]),
+            Route("/wizard/match", self.wizard_match, methods=["GET", "POST"]),
+            Route("/wizard/dryrun", self.wizard_dryrun),
+            Route("/wizard/save", self.wizard_save, methods=["POST"]),
+        ]

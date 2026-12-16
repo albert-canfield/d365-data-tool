@@ -1,0 +1,16 @@
+{% if parts.warnings %}<div class="msg warn">{{ parts.warnings }}</div>{% endif %}
+{% set tabs = [('fetchxml', 'FetchXML'), ('odata', 'OData'), ('local', 'Local (SQLite)'), ('columns', 'Columns')] | selectattr(0, 'in', parts) | list %}
+<div class="card pane explain">
+  {% if parts.head %}<pre>{{ parts.head }}</pre>{% endif %}
+  <div class="tabs" role="tablist" aria-label="Translation" data-remember="explain">
+    {% for id, label in tabs %}
+    <button type="button" role="tab" id="xtab-{{ id }}" data-tab="{{ id }}" aria-controls="xp-{{ id }}"
+      aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ 0 if loop.first else -1 }}">{{ label }}</button>
+    {% endfor %}
+  </div>
+  <div class="tabbody">
+    {% for id, label in tabs %}
+    <div role="tabpanel" id="xp-{{ id }}" aria-labelledby="xtab-{{ id }}"{{ ' hidden' if not loop.first }}><pre>{{ parts[id] }}</pre></div>
+    {% endfor %}
+  </div>
+</div>

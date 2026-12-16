@@ -1,0 +1,15 @@
+sql: SELECT name FROM account WHERE revenue / numberofemployees > 1000 AND statecode = 0
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - name
+  - revenue
+  - numberofemployees
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='name' />\n    <attribute name='revenue'\
+    \ />\n    <attribute name='numberofemployees' />\n    <filter>\n      <condition attribute='statecode'\
+    \ operator='eq' value='0' />\n    </filter>\n  </entity>\n</fetch>\n"
+local: SELECT account.name AS name FROM __t1 AS account WHERE account.revenue / account.numberofemployees
+  > 1000
+columns:
+- name

@@ -1,0 +1,28 @@
+{% from "_ui.html" import icon %}
+<div class="dataview" data-run="{{ run_id }}">
+{% if error %}<p class="muted">{{ error }}</p>
+{% elif not v.tables %}<p class="muted">Run {{ run_id }} has not staged any table yet.</p>
+{% else %}
+<form class="dv-bar" hx-get="/debug/data" hx-target="#dataview" hx-trigger="change, submit">
+  <input type="hidden" name="profile" value="{{ profile }}"><input type="hidden" name="run" value="{{ run_id }}"><input type="hidden" name="label" value="{{ label }}">
+  <label class="inline">{{ icon('table') }} <span class="sr-only">Table</span>
+    <select name="table" aria-label="Table">{% for t in v.tables %}<option {{ 'selected' if t == v.table }}>{{ t }}</option>{% endfor %}</select></label>
+  <label class="inline">Column <select name="col" aria-label="Filter column"><option value="">(any)</option>{% for c in v.columns %}<option {{ 'selected' if c == v.column }}>{{ c }}</option>{% endfor %}</select></label>
+  <input type="search" name="q" value="{{ v.text }}" placeholder="contains…" aria-label="Filter text">
+  <button type="submit" class="secondary small">{{ icon('filter') }} Filter</button>
+  <span class="muted">{% if v.missing %}No table {{ v.table }} in run {{ run_id }}.{% else %}<strong>{{ '{:,}'.format(v.total) }}</strong> row{{ '' if v.total == 1 else 's' }}{% if v.text %} matching{% endif %} &middot; job run {{ run_id }} &middot; read-only{% endif %}</span>
+  {% if v.pages and v.pages > 1 %}
+  <span class="spacer"></span>
+  <button type="submit" name="page" value="{{ v.page - 1 }}" class="ghost small"{{ ' disabled' if v.page <= 1 }}>&larr;</button>
+  <span class="muted">page {{ v.page }} / {{ v.pages }}</span>
+  <button type="submit" name="page" value="{{ v.page + 1 }}" class="ghost small"{{ ' disabled' if v.page >= v.pages }}>&rarr;</button>
+  {% endif %}
+</form>
+{% if v.columns %}
+<div class="tablewrap dv-table"><table class="results">
+  <thead><tr><th class="num">#</th>{% for c in v.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for r in v.rows %}<tr><td class="num muted">{{ (v.page - 1) * 100 + loop.index }}</td>{% for x in r %}<td>{{ x }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{ v.columns | length + 1 }}" class="muted">No rows.</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% endif %}
+</div>

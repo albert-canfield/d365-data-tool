@@ -1,0 +1,12 @@
+{# MCP switch macros: `sw(url, vals_on, vals_off, on, label_on, label_off, aria, cls, disabled, title)`. #}
+{% macro sw(url, what, on, label_on, label_off, aria, cls='', disabled=False, title='', confirm_url='', target='') -%}
+{% if disabled %}
+<button type="button" role="switch" class="switch {{ cls }}" aria-checked="{{ 'true' if on else 'false' }}" disabled aria-label="{{ aria }}" title="{{ title }}"><span class="track"></span><span>{{ label_on if on else label_off }}</span></button>
+{% elif not on and confirm_url %}
+<button type="button" role="switch" class="switch {{ cls }}" aria-checked="false" aria-label="{{ aria }}" title="{{ title }}"
+  hx-get="{{ confirm_url }}" hx-target="{{ target }}"><span class="track"></span><span>{{ label_off }}</span></button>
+{% else %}
+<button type="button" role="switch" class="switch {{ cls }}" aria-checked="{{ 'true' if on else 'false' }}" aria-label="{{ aria }}" title="{{ title }}"
+  hx-post="{{ url }}" hx-vals='{{ {"what": what, "state": "off" if on else "on"} | tojson }}'><span class="track"></span><span>{{ label_on if on else label_off }}</span></button>
+{% endif %}
+{%- endmacro %}

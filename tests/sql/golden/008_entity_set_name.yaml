@@ -1,0 +1,11 @@
+sql: |
+  SELECT name FROM accounts
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <attribute name='name'/>
+    </entity>
+  </fetch>
+odata: accounts?$select=name
+warnings:
+- entity set name

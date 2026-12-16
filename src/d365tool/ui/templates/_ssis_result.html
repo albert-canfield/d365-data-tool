@@ -1,0 +1,20 @@
+{% from "_ui.html" import icon %}
+<div class="ssis-done">
+<div class="msg ok" role="status">Imported <strong>{{ project }}</strong> into <code>{{ out }}</code>: {{ created | length }} job{{ '' if created | length == 1 else 's' }}{% if flows %}, {{ flows | length }} control flow{{ '' if flows | length == 1 else 's' }}{% endif %}.</div>
+<div class="ssis-result">
+{% if created %}
+<div><h3>Jobs</h3>
+<ul class="imported">
+  {% for name, ref, todos in created %}<li>{{ icon('workflow') }} <a href="/jobs/edit?job={{ ref | urlencode }}"><strong>{{ name }}</strong></a> <code class="muted">{{ ref }}</code>{% if todos %} <span class="badge bad">{{ todos }} TODO</span>{% endif %}</li>{% endfor %}
+</ul></div>
+{% else %}<p class="muted">No data flows were found to turn into jobs.</p>{% endif %}
+{% if flows %}
+<div><h3>Control flows</h3>
+<ul class="imported">
+  {% for ref in flows %}<li>{{ icon('layers') }} <a href="/flows/edit?flow={{ ref | urlencode }}"><strong>{{ ref.rsplit('/', 1)[-1] }}</strong></a> <code class="muted">{{ ref }}</code></li>{% endfor %}
+</ul></div>
+{% endif %}
+</div>
+{% if report %}<p class="muted">Migration report: <code>{{ report }}</code> (what was converted, what needs work).</p>{% endif %}
+<p><a class="btn secondary small" href="/jobs">Refresh the job list</a></p>
+</div>

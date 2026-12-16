@@ -1,0 +1,9 @@
+sql: |
+  SELECT * FROM account
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <all-attributes/>
+    </entity>
+  </fetch>
+odata: accounts

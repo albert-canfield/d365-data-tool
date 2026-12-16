@@ -1,0 +1,13 @@
+sql: |
+  SELECT c.fullname FROM contact c LEFT OUTER JOIN account a ON c.parentcustomerid = a.accountid WHERE a.accountid IS NULL
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition entityname='a' attribute='accountid' operator='null'/>
+      </filter>
+      <link-entity name='account' from='accountid' to='parentcustomerid' link-type='outer' alias='a'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=parentcustomerid_account/accountid eq null

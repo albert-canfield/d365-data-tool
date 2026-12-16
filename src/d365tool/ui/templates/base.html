@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{% block title %}D365 Data Tools{% endblock %}</title>
+<script>(function(){try{var d=document.documentElement,s=window.localStorage,t=s.getItem("d365.theme");if(t==="light"||t==="dark")d.setAttribute("data-theme",t);if(s.getItem("d365.nav")==="collapsed")d.classList.add("nav-collapsed");if(s.getItem("d365.density")==="compact")d.classList.add("compact");}catch(e){}})();</script>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{{ asset('app.css') }}">
+<link rel="stylesheet" href="{{ asset('flow.css') }}">
+<script src="/static/htmx.min.js"></script>
+<script src="{{ asset('app.js') }}"></script>
+<script src="{{ asset('shell.js') }}" defer></script>
+<script src="{{ asset('debugger.js') }}" defer></script>
+<script src="{{ asset('fieldhelp.js') }}" defer></script>
+</head>
+{% from "_ui.html" import icon, env_type_badge, writes_pill %}
+{% set is_bare = bare is defined and bare %}
+{% set cr = crumbs if crumbs is defined else ([(section_label, None)] if section_label else []) %}
+<body class="{% block bodyclass %}{% endblock %}{{ ' bare' if is_bare }}" hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'>
+<a class="skip-link" href="#main">Skip to content</a>
+{% if not is_bare %}
+<aside class="sidebar" id="sidebar" aria-label="Main navigation">
+  <div class="brand">
+    <a href="{{ nav_items[0][2] }}" class="brand-link" aria-label="D365 Data Tools home">
+      <span class="brand-mark">{{ icon('logo') }}</span><span class="brand-name">D365 Data Tools</span></a>
+    <button type="button" class="btn ghost icon-only nav-close" data-nav-close aria-label="Close menu">{{ icon('x') }}</button>
+  </div>
+  <nav class="nav" aria-label="Sections">
+    {% for sid, label, href, ic, group in nav_items if group != 'bottom' %}
+    {% if group and (loop.first or loop.previtem[4] != group) %}<div class="nav-label">{{ group }}</div>{% endif %}
+    <a href="{{ href }}" class="nav-item{{ ' active' if section == sid }}"{% if section == sid %} aria-current="page"{% endif %} data-tip="{{ label }}" data-nav="{{ sid }}">
+      {{ icon(ic) }}<span class="nav-text">{{ label }}</span>
+      {% if sid == 'runs' and running %}<span class="nav-badge" title="{{ running }} running now">{{ running }}</span>{% endif %}
+    </a>
+    {% endfor %}
+  </nav>
+  <div class="nav nav-bottom">
+    {% for sid, label, href, ic, group in nav_items if group == 'bottom' %}
+    <a href="{{ href }}" class="nav-item{{ ' active' if section == sid }}"{% if section == sid %} aria-current="page"{% endif %} data-tip="{{ label }}" data-nav="{{ sid }}">{{ icon(ic) }}<span class="nav-text">{{ label }}</span></a>
+    {% endfor %}
+    <button type="button" class="nav-item nav-toggle" data-nav-toggle data-tip="Expand sidebar" aria-label="Collapse sidebar">{{ icon('sidebar') }}<span class="nav-text">Collapse</span></button>
+  </div>
+</aside>
+<div class="scrim" data-nav-close hidden></div>
+{% endif %}
+<div class="frame">
+<header class="topbar">
+  {% if not is_bare %}<button type="button" class="btn ghost icon-only hamburger" data-nav-open aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">{{ icon('menu') }}</button>{% endif %}
+  {% if is_bare %}<a href="/" class="brand-link bare-brand"><span class="brand-mark">{{ icon('logo') }}</span><span class="brand-name">D365 Data Tools</span></a>{% endif %}
+  <nav class="crumbs" aria-label="Breadcrumb"><ol>
+    {% for c in cr %}<li>{% if c[1] %}<a href="{{ c[1] }}"{% if c | length > 2 %} id="{{ c[2] }}"{% endif %}>{{ c[0] }}</a>{% else %}<span{% if c | length > 2 %} id="{{ c[2] }}"{% endif %}{% if loop.last %} aria-current="page"{% endif %}>{{ c[0] }}</span>{% endif %}</li>{% endfor %}
+  </ol></nav>
+  <div class="topbar-tools">
+    {% if not is_bare %}
+    <button type="button" class="btn search-btn" data-palette-open aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" title="Search and jump (Ctrl+K)">
+      {{ icon('search') }}<span class="search-text">Search or jump to&hellip;</span><kbd class="kbd-mod" data-mod>Ctrl K</kbd></button>
+    {% endif %}
+    {% set ce = current_env %}
+    {% if ce %}
+    <details class="menu envmenu" id="envmenu">
+      <summary class="envbtn t-{{ (ce.type or 'unknown') | lower }}{{ ' writes-on' if ce.writes }}" aria-label="Environment {{ ce.name }} ({{ ce.kind_label }}{{ ', ' ~ ce.type if ce.type }}{{ ', writes enabled' if ce.writes else ', read-only' }}). Switch environment">
+        <span class="env-mark" aria-hidden="true">{{ icon('server') }}</span>
+        <span class="env-text"><span class="env-name">{{ ce.name }}</span><span class="env-meta">{{ ce.kind_label }}{% if ce.type %} &middot; {{ ce.type }}{% endif %}</span></span>
+        {% if ce.writes %}<span class="pill-writes" title="{{ ce.name }} can create, update and delete records">{{ icon('unlock') }}<span>writes enabled</span></span>{% endif %}
+        {{ icon('chevron-down', 'chev') }}
+      </summary>
+      <div class="menu-list align-right envlist" role="menu" aria-label="Switch environment">
+        <div class="menu-head">Switch environment</div>
+        {% for n, e in env_views.items() %}
+        <a role="menuitemradio" aria-checked="{{ 'true' if n == current_profile else 'false' }}" href="{{ switch_urls[n] }}" class="envitem{{ ' current' if n == current_profile }}">
+          <span class="envitem-check">{% if n == current_profile %}{{ icon('check') }}{% endif %}</span>
+          <span class="envitem-text"><strong>{{ n }}</strong><small>{{ e.kind_label }} &middot; {{ e.where }}</small></span>
+          <span class="envitem-badges">{{ env_type_badge(e.type, e.guessed) }}{% if e.writes %}<span class="badge writes" title="Writes are on">{{ icon('unlock') }}</span>{% endif %}</span>
+        </a>
+        {% endfor %}
+        <div class="menu-sep" role="separator"></div>
+        <a role="menuitem" href="/connections" class="menu-link">{{ icon('server') }} Manage environments</a>
+        <a role="menuitem" href="/welcome" class="menu-link">{{ icon('plus') }} Add environment</a>
+      </div>
+    </details>
+    {% elif not is_bare %}
+    <a class="btn" href="/welcome">{{ icon('plus') }} Add environment</a>
+    {% endif %}
+    <details class="menu prefs">
+      <summary class="btn ghost icon-only" aria-label="Appearance and help" title="Appearance and help">{{ icon('sliders') }}</summary>
+      <div class="menu-list align-right" role="menu">
+        <div class="menu-head">Theme</div>
+        <div class="seg theme-seg" role="radiogroup" aria-label="Theme">
+          <button type="button" role="radio" data-theme-set="system" aria-checked="true">{{ icon('monitor') }} System</button>
+          <button type="button" role="radio" data-theme-set="light" aria-checked="false">{{ icon('sun') }} Light</button>
+          <button type="button" role="radio" data-theme-set="dark" aria-checked="false">{{ icon('moon') }} Dark</button>
+        </div>
+        <div class="menu-sep" role="separator"></div>
+        <button type="button" id="density" class="menu-link" role="menuitemcheckbox" aria-pressed="false">{{ icon('table') }} Compact rows</button>
+        <button type="button" class="menu-link" role="menuitem" data-shortcuts-open>{{ icon('keyboard') }} Keyboard shortcuts <kbd>?</kbd></button>
+        <a class="menu-link" role="menuitem" href="/help">{{ icon('help') }} Help and about</a>
+      </div>
+    </details>
+  </div>
+</header>
+<main id="main" tabindex="-1">{% block body %}{% endblock %}</main>
+</div>
+<div class="toasts" id="toasts" aria-live="polite" aria-relevant="additions"></div>
+{% if not is_bare %}
+<dialog id="palette" class="dlg palette-dlg" aria-label="Search and jump">
+  <div class="pal-search">{{ icon('search') }}
+    <input id="pal-input" type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list"
+      aria-label="Search pages, actions, jobs and tables" placeholder="Search pages, actions, jobs and tables&hellip;" autocomplete="off" spellcheck="false">
+    <kbd>Esc</kbd></div>
+  <ul id="pal-list" role="listbox" aria-label="Results"></ul>
+  <div class="pal-foot" aria-hidden="true"><span><kbd>&uarr;</kbd><kbd>&darr;</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span><span class="pal-status" id="pal-status"></span></div>
+</dialog>
+<script type="application/json" id="palette-data">{{ cmdk | tojson }}</script>
+{% endif %}
+<dialog id="shortcuts" class="dlg shortcuts-dlg" aria-labelledby="shortcuts-title">
+  <div class="dlg-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2>
+    <button type="button" class="btn ghost icon-only" data-dlg-close aria-label="Close">{{ icon('x') }}</button></div>
+  {% include "_shortcuts.html" %}
+</dialog>
+</body>
+</html>

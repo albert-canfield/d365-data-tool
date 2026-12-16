@@ -1,0 +1,21 @@
+sql: SELECT a.name, (SELECT COUNT(*) FROM contact c WHERE c.parentcustomerid = a.accountid) AS contacts
+  FROM account a
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - parentcustomerid
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='parentcustomerid' />\n  </entity>\n\
+    </fetch>\n"
+- table: __t2
+  aggregate: false
+  columns:
+  - accountid
+  - name
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='accountid' />\n    <attribute name='name'\
+    \ />\n  </entity>\n</fetch>\n"
+local: SELECT a.name AS name, (SELECT COUNT(*) AS _col_0 FROM __t1 AS c WHERE c.parentcustomerid = a.accountid)
+  AS contacts FROM __t2 AS a
+columns:
+- name
+- contacts

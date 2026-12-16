@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block title %}FetchXML builder - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill{% endblock %}
+{% set crumbs = [('FetchXML Builder', None)] %}
+{% block body %}
+<div class="page">
+<header class="pagehead">
+  <div class="pagehead-text">
+    <h1>FetchXML builder</h1>
+    <p class="pagedesc">Pick a table, columns, filters and links; the FetchXML and SQL update as you go{{ ' (' ~ profile ~ ')' if profile }}.</p>
+  </div>
+  {% if not error %}
+  <div class="pagehead-actions fbactions" role="toolbar" aria-label="Query actions">
+    <label class="check inline" title="Rows per page">Rows
+      <select id="fb-count" aria-label="Rows per page">{% for n in page_sizes %}<option value="{{ n }}" {{ 'selected' if n == 50 }}>{{ n }}</option>{% endfor %}</select>
+    </label>
+    <button type="button" class="secondary" id="fb-to-query">{{ icon('terminal') }} Open in Query</button>
+    <details class="pop" id="fb-job-pop">
+      <summary class="btn secondary">{{ icon('workflow') }} Use as job source</summary>
+      <form id="fb-job-form" class="popform">
+        {% if jobs %}
+        <label>Job <select name="job" required>{% for j in jobs %}<option value="{{ j.ref }}">{{ j.name }} ({{ j.ref }})</option>{% endfor %}</select></label>
+        <label>Source name <input name="source" required pattern="[A-Za-z_][A-Za-z0-9_]*" placeholder="crm_accounts"></label>
+        <div class="row"><button type="submit" class="small">Add source</button></div>
+        {% else %}
+        <p class="muted">No jobs in the jobs folder yet. Create one on the <a href="/jobs{{ '?profile=' ~ (profile | urlencode) if profile }}">Jobs</a> page.</p>
+        {% endif %}
+      </form>
+    </details>
+    <details class="pop" id="fb-import-pop">
+      <summary class="btn secondary">{{ icon('upload') }} Import</summary>
+      <form id="fb-import-form" class="popform">
+        <label class="wide">Paste FetchXML <textarea name="xml" rows="8" spellcheck="false" aria-label="FetchXML to import"></textarea></label>
+        <div class="row"><button type="submit" class="small">Load into the builder</button></div>
+      </form>
+    </details>
+    <details class="menu overflow">
+      <summary class="btn ghost icon-only" aria-label="More actions" title="More actions">{{ icon('more') }}</summary>
+      <div class="menu-list align-right" role="menu">
+        <button type="button" role="menuitem" id="fb-copy-xml">{{ icon('copy') }} Copy FetchXML</button>
+        <button type="button" role="menuitem" id="fb-copy-sql">{{ icon('copy') }} Copy SQL</button>
+        <button type="button" role="menuitem" id="fb-download">{{ icon('download') }} Download .xml</button>
+        <div class="menu-sep" role="separator"></div>
+        <button type="button" role="menuitem" id="help-toggle" aria-expanded="false" aria-controls="help">{{ icon('help') }} Syntax help</button>
+        <button type="button" role="menuitem" id="fb-new">{{ icon('plus') }} New query</button>
+      </div>
+    </details>
+    <button type="button" id="fb-run" title="Run (Ctrl+Enter)">{{ icon('play') }} Run</button>
+  </div>
+  {% endif %}
+</header>
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% else %}
+{% include "_editor_assets.html" %}
+<div id="fb-msg" class="msgs" aria-live="polite"></div>
+<noscript><div class="msg warn">The builder needs JavaScript; the Query page accepts SQL without it.</div></noscript>
+<div class="fetchb grow" id="fb" data-profile="{{ profile }}">
+  <section class="card pane fbleft" id="fb-left" aria-label="Query structure">
+    <div class="fbtree" id="fb-tree"></div>
+    <div class="fbprops" id="fb-props"></div>
+  </section>
+  <div class="handle" role="separator" tabindex="0" aria-label="Resize the structure pane" data-pane="#fb-left" data-side="before" data-var-x="--fb-w" data-key="fetch"></div>
+  <section class="card pane fbright" aria-label="Query text">
+    <div class="tabs" role="tablist" aria-label="Query text" data-remember="fetchb">
+      <button type="button" role="tab" id="fbtab-xml" data-tab="xml" aria-controls="fbp-xml" aria-selected="true">FetchXML</button>
+      <button type="button" role="tab" id="fbtab-sql" data-tab="sql" aria-controls="fbp-sql" aria-selected="false" tabindex="-1">SQL</button>
+      <button type="button" role="tab" id="fbtab-edit" data-tab="edit" aria-controls="fbp-edit" aria-selected="false" tabindex="-1">Edit XML</button>
+      <button type="button" role="tab" id="fbtab-checks" data-tab="checks" aria-controls="fbp-checks" aria-selected="false" tabindex="-1">Checks <span class="badge" id="fb-check-count">0</span></button>
+    </div>
+    <div class="tabbody">
+      <div role="tabpanel" id="fbp-xml" aria-labelledby="fbtab-xml"><pre id="fb-xml" class="fbcode"></pre></div>
+      <div role="tabpanel" id="fbp-sql" aria-labelledby="fbtab-sql" hidden><div id="fb-sql-msg" class="muted"></div><pre id="fb-sql" class="fbcode"></pre></div>
+      <div role="tabpanel" id="fbp-edit" aria-labelledby="fbtab-edit" class="pane" hidden>
+        <div id="fb-edit-status" class="muted small-note" aria-live="polite">Edits here update the tree when the XML is valid.</div>
+        <textarea id="fb-edit" class="sql" spellcheck="false" aria-label="FetchXML (editable)"></textarea>
+      </div>
+      <div role="tabpanel" id="fbp-checks" aria-labelledby="fbtab-checks" hidden><ul id="fb-checks" class="checks"></ul></div>
+    </div>
+  </section>
+  <div class="handle y fbhy" role="separator" tabindex="0" aria-label="Resize the result" data-pane="#fout" data-side="after" data-var-y="--fb-h" data-key="fetch"></div>
+  <section id="fout" aria-label="Result" aria-live="polite"></section>
+</div>
+{% set help_topic = 'fetchxml' %}{% include "_help.html" %}
+<script type="application/json" id="fb-operators">{{ operators | tojson }}</script>
+<script type="application/json" id="fb-init">{{ {'xml': xml, 'sql': sql} | tojson }}</script>
+<script src="/static/fetchbuilder.js"></script>
+{% endif %}
+</div>
+{% endblock %}

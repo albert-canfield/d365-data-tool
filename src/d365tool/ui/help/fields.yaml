@@ -1,0 +1,1579 @@
+# Field help for the forms: a one-line `text` shown under the label, and for fields that
+# take a format, `format` plus `examples` shown in the "?" popover ("Use this" inserts an
+# example). Keys are dotted paths (see ui/fieldhelp.py); a missing key falls back to the
+# family (`source.<field>`, `flow.task.<field>`) and then to `common.<field>`.
+# Examples are YAML values written the way the field's box takes them; tests check that
+# each one parses and validates against the field's type. `check` adds a language check:
+# expression (job expressions: [column], @var), flow_expression (@var only), sql_where,
+# sql, fetchxml, cron. Wording: plain language, generic contoso data.
+
+# Shared by many forms
+
+common.description: A note for people reading the file; not used when running.
+common.enabled: Off skips this when the job or flow runs.
+common.todo: Work left to finish by hand, usually after an import.
+common.notes:
+  text: Free notes kept with this destination.
+  format: One note per line.
+  examples:
+    - [Owner is set by a flow in the target environment, Ask finance before changing the mapping]
+common.origin: Where this was imported from; kept for reference.
+common.origin.tool: Tool the file was imported from.
+common.origin.project: Project the file was imported from.
+common.origin.package: Package the file was imported from.
+common.origin.executable: Task inside the package this came from.
+common.checks:
+  text: Data-quality checks on this table; error checks stop the run.
+  format: A YAML list; each item has a type (row_count, not_null, unique, accepted_values, references, expression, sql, freshness) and its settings.
+  examples:
+    - label: Required and unique columns
+      value:
+        - {type: not_null, columns: [emailaddress1]}
+        - {type: unique, columns: [accountnumber], severity: warn}
+    - label: Row count and allowed values
+      value:
+        - {type: row_count, min: 1}
+        - {type: accepted_values, column: country, values: [NL, BE, DE]}
+    - label: A rule every row must meet
+      value:
+        - {type: expression, expression: '[revenue] >= 0', sample: 20}
+  check: expression
+
+# Job settings
+
+job.job: Name of the job, shown in lists and run history.
+job.profile: Environment connection used unless a source or destination names another.
+job.after:
+  text: Jobs that must finish before this one starts.
+  format: One job name per line.
+  examples:
+    - [contoso-accounts, contoso-contacts]
+job.vars:
+  text: Values steps read as :name in SQL and @name in expressions.
+  format: 'A YAML mapping: one name: value per line. Runs can override them.'
+  examples:
+    - label: Dates and limits
+      value: {since: '2024-01-01', batch_size: 500, country: NL}
+    - label: A flag and a list
+      value: {dry_mode: false, regions: [north, south]}
+  hint: 'Expected a YAML mapping, e.g. since: 2024-01-01'
+job.todo:
+  text: Logic an import couldn't convert; finish these by hand.
+  format: A YAML list; each item has component, kind and reason (original is optional).
+  examples:
+    - value:
+        - component: Derive full name
+          kind: expression
+          reason: Uses a function with no equivalent here
+          original: 'FirstName + " " + LastName'
+job.checks:
+  text: Checks on any table, run as soon as the table exists.
+  format: A YAML list like a table's checks, with `table:` naming the table checked.
+  examples:
+    - value:
+        - {type: row_count, table: contacts, min: 1}
+        - {type: references, table: contacts, column: accountnumber, to: accounts.accountnumber}
+    - label: A query that must return no rows
+      value:
+        - {type: sql, name: no_orphans, sql: 'SELECT * FROM contacts WHERE accountid IS NULL'}
+
+# Steps
+
+step.name: Table name the step makes; later steps read it by this name.
+step.sql:
+  text: SELECT that makes the table, run on this computer (SQLite).
+  format: One SQLite SELECT over earlier tables; :name reads a job var.
+  examples:
+    - |-
+      SELECT accountnumber, UPPER(name) AS name
+      FROM accounts
+      WHERE modifiedon >= :since
+  check: sql
+  docs: /help#sql
+step.todo:
+  text: Work left to finish by hand, usually after an import.
+  format: One item per line.
+  examples:
+    - [Check the date format with the finance team]
+step.script.inputs:
+  text: Tables the script reads; the first is the one processed.
+  format: One table name per line.
+  examples:
+    - [contacts, accounts]
+step.script.columns:
+  text: Output columns; empty keeps the first input's columns.
+  format: One column name per line.
+  examples:
+    - [contactid, fullname, score]
+step.script.code:
+  text: The script code (Python, C# or VB.NET, by language).
+  format: Python with a process(row, ctx) function (rows mode) or process(rows, ctx) (table mode); C# / VB.NET SSIS Script Component code.
+  examples:
+    - label: Rows mode
+      value: |-
+        def process(row, ctx):
+            row["fullname"] = f"{row['firstname']} {row['lastname']}".strip()
+            return row
+step.script.mode: 'rows: the code runs per row; table: once over every row.'
+step.script.on_error: 'What happens when a row raises an error.'
+step.script.file: A .py / .cs / .vb file with the code, relative to the job file.
+step.script.language:
+  text: Language of the code; C# and VB.NET run with the .NET script host.
+  examples: [python, csharp, vb]
+step.script.output: 'C# / VB.NET: sync passes rows on, async adds rows, none writes no rows.'
+step.script.input_name: SSIS input name; it names Input0Buffer and Input0_ProcessInputRow.
+step.script.output_name: SSIS output name; it names Output0Buffer.
+step.script.column_types:
+  text: Types of the columns the C# / VB.NET code sees (Row.X).
+  format: 'A YAML mapping of column: type (string, int, long, decimal, double, bool, datetime, guid, bytes).'
+  examples:
+    - {Quantity: int, Price: decimal, PriceOverride: bool, CreatedOn: datetime}
+step.script.var_types:
+  text: Types of job vars as Variables.X in C# / VB.NET code.
+  format: 'A YAML mapping of var: type (string, int, long, decimal, double, bool, datetime).'
+  examples:
+    - {vBatch: string, vCount: int}
+step.script.extra_outputs:
+  text: More asynchronous SSIS outputs; each makes the table <step>__<name>.
+  format: 'A YAML mapping of output name: list of columns.'
+  examples:
+    - {Errors: [CustomerID, Message]}
+step.script.path_map:
+  text: Hard-coded Windows folders in the code and the local folders they stand for.
+  format: 'A YAML mapping of Windows folder: local folder (relative to the job file).'
+  examples:
+    - {'C:\Data\Exports\': ./files/}
+    - {'D:\Reports\': .}
+step.script.connections:
+  text: Values for the SSIS connection managers the code uses.
+  format: 'A YAML mapping of connection name: file path or connection string.'
+  examples:
+    - {Output File: ./out/report.csv}
+step.script.original: The code this script was converted from, kept for reference.
+step.script.original.language: Language of the original code.
+step.script.original.file: File with the original code.
+step.script.original.code:
+  text: The original code.
+  format: C# or VB.NET source.
+  examples:
+    - |-
+      public override void Input0_ProcessInputRow(Input0Buffer Row)
+      {
+          Row.Name = Row.Name.Trim();
+      }
+
+# Sources
+
+source.connection:
+  text: Data connection the file is on; paths are then relative to it.
+  format: A data connection name, or leave empty and put a URL in the path.
+  examples: [contoso_sftp, contoso_blob]
+source.path:
+  text: The file to read.
+  format: A path relative to the jobs folder, or a URL (sftp://, s3://, azure://, ...).
+  examples: [data/contacts.csv, 'sftp://files.contoso.com/out/contacts.csv']
+source.files:
+  text: Several files read into one table, with a _file column.
+  format: A glob pattern; * matches any name part, ** any folders.
+  examples: [in/*.csv, 'exports/2024-*/orders_*.csv']
+source.description: A note for people reading the job; not used when running.
+source.delimiter:
+  text: Character between values.
+  format: 'One character, such as , ; or |.'
+  examples: [',', ';', '|']
+source.quote: Character around values that contain the delimiter.
+source.encoding:
+  text: Text encoding of the file.
+  format: An encoding name.
+  examples: [utf-8, utf-8-sig, cp1252]
+source.header: The first row holds the column names.
+source.skip_rows: Lines to skip before the header.
+source.empty_as_null: Read empty values as NULL instead of empty text.
+source.trim: Remove spaces around every value.
+source.skip_empty_rows: Leave out rows where every value is empty.
+source.compression: zip or gzip archive; empty decides by file extension.
+source.member: File inside a zip to read; empty reads its only file.
+source.infer_types: Read all-number columns as numbers.
+source.columns:
+  text: Columns to keep; empty keeps every column.
+  format: One column name per line.
+  examples:
+    - [accountnumber, name, emailaddress1]
+source.csv.columns:
+  text: Expected column names, to check the file; empty accepts any.
+  format: One column name per line.
+  examples:
+    - [accountnumber, name, emailaddress1]
+source.xlsx.columns:
+  text: Expected column names, to check the sheet; empty accepts any.
+  format: One column name per line.
+  examples:
+    - [accountnumber, name, emailaddress1]
+source.types:
+  text: Read these columns as numbers, dates or booleans; others stay text.
+  format: 'A YAML mapping of column: type (text, integer, real, decimal, boolean, date, datetime).'
+  examples:
+    - {revenue: decimal, employees: integer, createdon: datetime, active: boolean}
+source.xlsx.sheet:
+  text: Sheet name, or its position (1 = first); empty reads the first.
+  format: A sheet name or a number.
+  examples: [Contacts, 2]
+source.xlsx.header_row: Row number that holds the column names.
+source.xlsx.path:
+  text: The workbook to read.
+  format: A path relative to the jobs folder, or a URL (sftp://, s3://, azure://, ...).
+  examples: [data/contacts.xlsx, 'sharepoint://contoso.sharepoint.com/sites/Finance/Documents/budget.xlsx']
+source.records: Path to the list of records inside the document.
+source.json.records:
+  text: Where the list of records is in the document.
+  format: A dotted path; empty when the document itself is the list.
+  examples: [data.items, value]
+source.json.lines: One JSON object per line; empty decides by extension.
+source.json.max_depth: Flatten at most this many levels; deeper values stay JSON.
+source.json.separator: Joins nested names when flattening (address_city).
+source.xml.records:
+  text: Which elements are the records.
+  format: An element path; prefixes come from Namespaces.
+  examples: [Orders/Order, './/Order', 'c:Customers/c:Customer']
+source.xml.namespaces:
+  text: Namespace prefixes used in Records.
+  format: One prefix = namespace URI per line.
+  examples:
+    - {c: 'urn:contoso:customers'}
+source.xml.encoding: Override the document's own encoding.
+source.profile: Environment connection to read from instead of the job's.
+source.dataverse.sql:
+  text: A SELECT on Dataverse tables, sent as FetchXML.
+  format: SQL with logical names; use either SQL or FetchXML.
+  examples:
+    - |-
+      SELECT accountid, name, accountnumber
+      FROM account
+      WHERE statecode = 0
+    - label: With a join
+      value: |-
+        SELECT c.fullname, a.name AS company
+        FROM contact c
+        JOIN account a ON c.parentcustomerid = a.accountid
+  check: sql
+  docs: /help#sql
+source.dataverse.fetchxml:
+  text: The query as FetchXML instead of SQL.
+  format: A <fetch> document with logical names; use either SQL or FetchXML.
+  examples:
+    - |-
+      <fetch>
+        <entity name="account">
+          <attribute name="name" />
+          <filter><condition attribute="statecode" operator="eq" value="0" /></filter>
+        </entity>
+      </fetch>
+  check: fetchxml
+  docs: /help#fetchxml
+source.dataverse.key_filter: Read only records whose key appears in another table.
+source.dataverse.key_filter.attribute: Attribute matched against the values.
+source.dataverse.key_filter.from:
+  text: Table holding the values to look for.
+  format: A source or step name.
+  examples: [contacts_in]
+source.dataverse.key_filter.column: Column of that table with the values.
+source.dataverse.key_filter.batch_size: Values sent per request.
+source.dataverse_changes.columns:
+  text: Attributes to read; empty reads every attribute.
+  format: One logical name per line.
+  examples:
+    - [fullname, emailaddress1, parentcustomerid]
+source.dataverse_audit.attributes:
+  text: Only changes to these attributes; empty includes all.
+  format: One logical name per line.
+  examples:
+    - [statuscode, ownerid]
+source.dataverse_audit.since:
+  text: Changes from this date or time on.
+  format: An ISO date or date-time, or :name for a job var.
+  examples: ['2024-01-01', ':since']
+source.dataverse_audit.until:
+  text: Changes before this date or time.
+  format: An ISO date or date-time, or :name for a job var.
+  examples: ['2024-02-01T00:00:00', ':until']
+source.dataverse_metadata.entities:
+  text: Entities to describe; empty lists every entity.
+  format: One logical name per line.
+  examples:
+    - [account, contact]
+source.sqlserver.connection:
+  text: ODBC connection string for the database.
+  format: 'Key=value pairs separated by ;. Put secrets in ${keychain:service/name}.'
+  examples:
+    - 'Driver={ODBC Driver 18 for SQL Server};Server=tcp:contoso.database.windows.net;Database=sales;Encrypt=yes'
+source.sqlserver.auth: How to sign in to the database.
+source.sqlserver.password:
+  text: Where the password is kept (never the password itself).
+  format: 'A keychain reference: keychain:<service>/<name>.'
+  examples: ['keychain:d365tool/sales-sql']
+source.sqlserver.query:
+  text: SELECT to run; ? takes the parameters in order.
+  format: A T-SQL SELECT with ? placeholders.
+  examples:
+    - SELECT AccountNumber, Name FROM dbo.Accounts WHERE ModifiedOn >= ?
+source.sqlserver.params:
+  text: Values for the ? placeholders, in order.
+  format: A YAML list; ':name' reads a job var.
+  examples:
+    - [':since', 500]
+source.sqlserver.timeout: Seconds to wait when signing in.
+source.db.connection:
+  text: A named data connection, or a connection string (DSN).
+  format: 'A connection name, or a DSN; secrets as ${keychain:service/name}.'
+  examples: [contoso_pg, 'postgresql://contoso-db/sales', 'contoso-db:1521/SALES']
+source.db.password:
+  text: Where the password is kept (never the password itself).
+  format: 'keychain:<service>/<name>, or env:NAME for an environment variable.'
+  examples: ['keychain:d365tool/sales-db', 'env:SALES_DB_PASSWORD']
+source.db.query:
+  text: SELECT to run on the database.
+  format: SQL with %s placeholders (postgres, mysql) or :1, :2 (oracle).
+  examples:
+    - SELECT id, name FROM public.accounts WHERE updated_at >= %s
+source.db.params:
+  text: Values for the placeholders, in order.
+  format: A YAML list; ':name' reads a job var.
+  examples:
+    - [':since']
+source.db.port: Port; empty uses the database type's default.
+source.db.timeout: Seconds to wait when connecting.
+source.http.url:
+  text: Address of the API to read.
+  format: A full URL, or a path under the connection's base URL.
+  examples: ['https://api.contoso.com/v1/customers', /customers]
+source.http.connection: HTTP data connection with the base URL and sign-in.
+source.http.method: HTTP method of the request.
+source.http.headers:
+  text: Extra request headers.
+  format: 'One Name = value per line; secrets as ${keychain:service/name}.'
+  examples:
+    - {Accept: application/json, x-api-key: '${keychain:d365tool/contoso-api}'}
+source.http.params:
+  text: Query string parameters added to the URL.
+  format: 'A YAML mapping of name: value.'
+  examples:
+    - {status: active, pageSize: 100}
+source.http.body:
+  text: JSON body sent with a POST.
+  format: YAML or JSON; it is sent as JSON.
+  examples:
+    - {filter: {country: NL}, fields: [id, name]}
+source.http.records:
+  text: Where the list of records is in the response.
+  format: A dotted path.
+  examples: [data.items, value]
+source.http.separator: Joins nested names when flattening (address_city).
+source.http.max_depth: Flatten at most this many levels; deeper values stay JSON.
+source.http.pagination: How to ask for the next page of results.
+source.http.pagination.kind: 'next_link: the response has the next URL; page or offset: a parameter.'
+source.http.pagination.next_link:
+  text: Where the next page's URL is in the response.
+  format: A dotted path.
+  examples: [links.next, '@odata.nextLink']
+source.auth: How requests sign in, beyond fixed headers.
+source.http.auth.type: Sign-in method for the API.
+source.http.auth.secret_ref:
+  text: Where the secret is kept (never the secret itself).
+  format: 'keychain:<service>/<name>, or env:NAME for an environment variable.'
+  examples: ['keychain:d365tool/contoso-api', 'env:CONTOSO_API_KEY']
+source.http.auth.refresh_token_ref:
+  text: Where the refresh token is kept.
+  format: 'keychain:<service>/<name>, or env:NAME.'
+  examples: ['keychain:d365tool/contoso-refresh']
+source.http.auth.params:
+  text: Extra fields sent with the token request.
+  format: One name = value per line.
+  examples:
+    - {audience: 'https://api.contoso.com'}
+source.http.auth.client_auth: Send the client credentials in the body or as basic auth.
+source.odata.select:
+  text: Fields to read; empty reads every field.
+  format: One field name per line.
+  examples:
+    - [CustomerAccount, OrganizationName]
+source.odata.filter:
+  text: OData filter on the rows read.
+  format: An OData $filter expression.
+  examples: ["CustomerGroupId eq '10'"]
+source.odata.columns:
+  text: Columns to keep; empty keeps every column.
+  format: One column name per line.
+  examples:
+    - [CustomerAccount, OrganizationName]
+
+source.odata.top: Read at most this many rows.
+source.odata.expand_mode: 'table: expanded lists become child tables; rows: one row per line.'
+source.odata.orderby:
+  text: Sort order of the rows read.
+  format: An OData $orderby expression.
+  examples: ['CustomerAccount asc', 'number desc']
+source.odata.sql:
+  text: A SELECT over entity sets instead of one entity.
+  format: SQL over entity set names.
+  examples: ['SELECT number, displayName FROM customers WHERE blocked = 0']
+  check: sql
+source.odata.expand:
+  text: Related records to read with each row (Business Central and Finance & Operations).
+  format: 'A YAML list of navigations, or navigation: [fields].'
+  examples:
+    - [salesOrderLines]
+    - {salesOrderLines: [lineObjectNumber, quantity]}
+
+# Destinations
+
+destination.name: Names the rows written, so later steps can read the result.
+destination.from:
+  text: Table whose rows are written.
+  format: A source or step name; step.output for one output of a split or lookup.
+  examples: [contacts, split_country.nl]
+destination.when:
+  text: Write only rows where this condition is true.
+  format: A SQL condition over the input's columns.
+  examples: [statecode = 0, "emailaddress1 IS NOT NULL AND country = 'NL'"]
+  check: sql_where
+destination.connection:
+  text: Data connection the file is written to; the path is relative to it.
+  format: A data connection name, or leave empty and put a URL in the path.
+  examples: [contoso_sftp, contoso_blob]
+destination.path:
+  text: The file to write.
+  format: A path relative to the jobs folder, or a URL (sftp://, s3://, azure://, ...).
+  examples: [out/contacts.csv, 'sftp://files.contoso.com/in/contacts.xlsx']
+destination.sheet: Sheet to write in a workbook; empty uses Sheet1.
+destination.delimiter:
+  text: Character between values.
+  format: 'One character, such as , ; or |.'
+  examples: [',', ';']
+destination.encoding:
+  text: Text encoding of the file.
+  format: An encoding name.
+  examples: [utf-8, utf-8-sig, cp1252]
+destination.file.skip_if_empty: Write no file when there are no rows.
+destination.xml.skip_if_empty: Write no file when there are no rows.
+destination.email.skip_if_empty: Send nothing when there are no rows (summary).
+destination.compression: zip or gzip archive; empty decides by the path's extension.
+destination.member: File name inside the zip; empty uses the path without .zip.
+destination.file.mode: Replace the file or add rows to it.
+destination.xml.mode: Replace the file or add rows to it.
+destination.sqlserver.mode: 'insert adds rows, upsert updates matches by key, truncate_insert empties first.'
+destination.notes:
+  text: Free notes kept with this destination.
+  format: One note per line.
+  examples:
+    - [Owner is set by a flow in the target environment]
+destination.todo:
+  text: Work left to finish by hand, usually after an import.
+  format: One item per line.
+  examples:
+    - [Map the account lookup once the key exists]
+destination.columns:
+  text: Output column names and the input columns they come from.
+  format: One output = input per line; empty writes every column.
+  examples:
+    - {Account number: accountnumber, Name: name, Email: emailaddress1}
+destination.dataverse.entity: Table to write, by logical name.
+destination.dataverse.action: What to do with each row.
+destination.dataverse.columns:
+  text: Which input column (or value) fills each attribute.
+  format: 'A YAML mapping of attribute: input column, or attribute: {value | expression | lookup | optionset}. Expressions are SQL.'
+  examples:
+    - label: Plain columns
+      value: {name: company_name, accountnumber: account_no, emailaddress1: email}
+    - label: Constant, expression and lookup
+      value:
+        address1_country: {value: Netherlands}
+        description: {expression: "address1_city || ', ' || address1_country"}
+        parentaccountid: {lookup: {entity: account, by: accountnumber, value: parent_no}}
+    - label: Choice by label
+      value:
+        industrycode: {optionset: {from_label: industry, on_unknown: 'null'}}
+  check: sql_expr
+destination.dataverse.match: How each row finds the existing record.
+destination.dataverse.match.primary_key: Input column with the record's GUID.
+destination.dataverse.match.alternate_key:
+  text: Input columns that make up an alternate key.
+  format: Column names, comma-separated, in the key's order.
+  examples: [[accountnumber], [firstname, lastname, birthdate]]
+destination.dataverse.match.key_name: The alternate key's name, when the table has several.
+destination.dataverse.match.fields:
+  text: Attributes looked up before writing to find the record.
+  format: Attribute names, comma-separated.
+  examples: [emailaddress1, [firstname, lastname]]
+destination.dataverse.match.on_multiple: What to do when several records match.
+destination.dataverse.match.on_duplicate_input: What to do when several rows address one record.
+destination.dataverse.options: Batching, speed and business-logic switches for the writes.
+destination.dataverse.options.batch_size: Records per request batch.
+destination.dataverse.options.concurrency:
+  text: Batches sent at the same time.
+  format: auto, or a number from 1 up.
+  examples: [auto, 4]
+destination.dataverse.options.ignore_unchanged: Skip updates that change nothing.
+destination.dataverse.options.ignore_nulls: Leave attributes unchanged where the input is empty.
+destination.dataverse.options.bypass: Business logic to skip while writing.
+destination.dataverse.options.disable_plugins: Turn plug-ins off during the run, then back on.
+destination.dataverse.options.disable_workflows: Turn workflows off during the run, then back on.
+destination.dataverse.options.disable_auditing: Turn auditing off during the run, then back on.
+destination.dataverse.options.duplicate_detection: Let duplicate detection rules reject rows.
+destination.dataverse.options.max_records: Stop after writing this many records.
+destination.dataverse.options.empty_as_null: Write empty text as an empty value.
+destination.dataverse.options.deterministic_ids: Give new records ids that a retry can't duplicate.
+destination.dataverse.errors: What happens to rows that fail.
+destination.errors.mode: 'fail: stop; redirect: keep failed rows; ignore: count and go on.'
+destination.errors.file:
+  text: File for the failed rows (redirect).
+  format: A path relative to the jobs folder.
+  examples: [errors/contacts_failed.csv]
+destination.dataverse.output: Names of the columns this destination adds to its output.
+destination.dataverse.output.record_id: Output column with each record's GUID.
+destination.dataverse.output.is_new: Output column that is true for created records.
+destination.dataverse.verify: Read back what was written and compare.
+destination.dataverse.verify.count: Check that every written record exists.
+destination.dataverse.verify.sample: Records to read back and compare value by value.
+destination.dataverse.verify.severity: 'error: a mismatch fails the run; warn: only reported.'
+destination.dataverse.params: Settings for actions other than create, update, upsert and delete.
+destination.dataverse.params.access: Rights to give or change (sharing actions).
+destination.dataverse.params.parameters:
+  text: Parameters of the custom action or request.
+  format: 'A YAML mapping of parameter: input column, or parameter: {value: ..., type: ...}.'
+  examples:
+    - {Target: accountid, Reason: {value: Yearly review, type: string}}
+destination.dataverse.params.fetchxml:
+  text: FetchXML of the records to delete.
+  format: A <fetch> document.
+  examples:
+    - |-
+      <fetch>
+        <entity name="contact">
+          <filter><condition attribute="statecode" operator="eq" value="1" /></filter>
+        </entity>
+      </fetch>
+  check: fetchxml
+  docs: /help#fetchxml
+destination.xml.root: Name of the document element.
+destination.xml.record: Name of each row's element.
+destination.xml.attributes:
+  text: Columns written as attributes of the row element.
+  format: One column name per line; other columns become child elements.
+  examples:
+    - [id, status]
+destination.sqlserver.connection:
+  text: ODBC connection string for the database.
+  format: 'Key=value pairs separated by ;. Put secrets in ${keychain:service/name}.'
+  examples:
+    - 'Driver={ODBC Driver 18 for SQL Server};Server=tcp:contoso.database.windows.net;Database=sales;Encrypt=yes'
+destination.sqlserver.auth: How to sign in to the database.
+destination.sqlserver.password:
+  text: Where the password is kept (never the password itself).
+  format: 'A keychain reference: keychain:<service>/<name>.'
+  examples: ['keychain:d365tool/sales-sql']
+destination.sqlserver.timeout: Seconds to wait when signing in.
+destination.sqlserver.table:
+  text: Table to write to.
+  format: schema.table
+  examples: [dbo.Contacts]
+destination.keys:
+  text: Target columns that identify a row (upsert).
+  format: One column name per line.
+  examples:
+    - [AccountNumber]
+destination.sqlserver.batch_size: Rows sent per database call.
+destination.db.batch_size: Rows sent per database call.
+destination.db.connection:
+  text: A named data connection, or a connection string (DSN).
+  format: 'A connection name, or a DSN; secrets as ${keychain:service/name}.'
+  examples: [contoso_pg, 'postgresql://contoso-db/sales']
+destination.db.password:
+  text: Where the password is kept (never the password itself).
+  format: 'keychain:<service>/<name>, or env:NAME for an environment variable.'
+  examples: ['keychain:d365tool/sales-db', 'env:SALES_DB_PASSWORD']
+destination.db.mode: 'insert adds rows, upsert updates matches by key, truncate_insert empties first.'
+destination.db.port: Port; empty uses the database type's default.
+destination.db.timeout: Seconds to wait when connecting.
+destination.db.table:
+  text: Table to write to.
+  format: schema.table
+  examples: [public.contacts, SALES.CONTACTS]
+destination.http.url:
+  text: Address the rows are sent to.
+  format: A full URL, or a path under the connection's base URL.
+  examples: ['https://api.contoso.com/v1/orders', /orders]
+destination.http.connection: HTTP data connection with the base URL and sign-in.
+destination.http.method: HTTP method of each request.
+destination.http.headers:
+  text: Extra request headers.
+  format: 'One Name = value per line; secrets as ${keychain:service/name}.'
+  examples:
+    - {Content-Type: application/json, x-api-key: '${keychain:d365tool/contoso-api}'}
+destination.http.columns:
+  text: JSON field names and the input columns they come from.
+  format: One field = input column per line; empty sends every column.
+  examples:
+    - {customerId: accountnumber, name: name}
+destination.http.timeout: Seconds to wait for each request.
+destination.http.errors: 'A request that still fails: stop the job, or go on.'
+destination.auth: How requests sign in, beyond fixed headers.
+destination.http.auth.type: Sign-in method for the API.
+destination.http.auth.secret_ref:
+  text: Where the secret is kept (never the secret itself).
+  format: 'keychain:<service>/<name>, or env:NAME for an environment variable.'
+  examples: ['keychain:d365tool/contoso-api', 'env:CONTOSO_API_KEY']
+destination.http.auth.refresh_token_ref:
+  text: Where the refresh token is kept.
+  format: 'keychain:<service>/<name>, or env:NAME.'
+  examples: ['keychain:d365tool/contoso-refresh']
+destination.http.auth.params:
+  text: Extra fields sent with the token request.
+  format: One name = value per line.
+  examples:
+    - {audience: 'https://api.contoso.com'}
+destination.http.auth.client_auth: Send the client credentials in the body or as basic auth.
+destination.email.connection: SMTP data connection that sends the mail.
+destination.email.to:
+  text: Who receives the message.
+  format: One address per line.
+  examples:
+    - [ops@contoso.com, data@contoso.com]
+destination.email.cc:
+  text: Copy recipients.
+  format: One address per line.
+  examples:
+    - [manager@contoso.com]
+destination.email.bcc:
+  text: Blind copy recipients.
+  format: One address per line.
+  examples:
+    - [archive@contoso.com]
+destination.email.subject:
+  text: Subject line; placeholders fill in values.
+  format: 'Text with {rows}, {job}, {date} (summary) or {column} (per row).'
+  examples: ['{job}: {rows} contacts loaded on {date}']
+destination.email.mode: 'summary: one message for all rows; per_row: one per row.'
+destination.email.columns:
+  text: Columns in the attachment, and the input columns they come from.
+  format: One output = input per line; empty uses every column.
+  examples:
+    - {Name: fullname, Email: emailaddress1}
+destination.email.errors: 'A message that can''t be sent: stop the job, or go on.'
+
+destination.odata.action: What to do with each row.
+destination.odata.errors: What happens to rows that fail.
+destination.odata.keys:
+  text: Fields that find the record; empty uses the entity key.
+  format: One field name per line.
+  examples:
+    - [CustomerAccount, dataAreaId]
+destination.odata.columns:
+  text: Entity fields and the input columns they come from.
+  format: One field = input column per line; empty matches by name.
+  examples:
+    - {displayName: name, email: emailaddress1}
+destination.odata.etag_column: Input column with each record's etag (bc).
+destination.odata.invoke: Bound action called once per row (bc).
+destination.odata.invoke.params:
+  text: Fixed parameters of the action.
+  format: 'A YAML mapping of parameter: value.'
+  examples:
+    - {postingDate: '2024-01-31'}
+destination.odata.invoke.param_columns:
+  text: Action parameters filled from input columns.
+  format: One parameter = input column per line.
+  examples:
+    - {documentDate: doc_date}
+destination.odata.lines: Create each row together with its lines (bc).
+destination.odata.lines.link:
+  text: Parent columns matched to lines columns.
+  format: One parent column = lines column per line.
+  examples:
+    - {order_no: order_no}
+destination.odata.lines.columns:
+  text: Line fields and the lines columns they come from.
+  format: One field = column per line; empty matches by name.
+  examples:
+    - {itemId: item, quantity: qty}
+destination.odata.parent: Write under a parent record (bc).
+destination.odata.content: Upload a file after writing the record (bc).
+destination.odata.content.field: Stream property that receives the file.
+destination.odata.content.content_type: MIME type of the uploaded file.
+
+# After the job (file actions)
+
+post.action: What to do with the files.
+post.from:
+  text: Files to act on.
+  format: A path, a glob, or a URL; relative to the connection if set.
+  examples: [in/contacts.csv, 'in/*.csv', 'sftp://files.contoso.com/in/*.csv']
+post.to:
+  text: Where the files go; end with / for a folder.
+  format: A path or URL; a folder keeps the file names.
+  examples: [archive/, 'archive/contacts_done.csv']
+post.connection: Data connection the files are on.
+post.to_connection: Data connection for the target; empty uses the same.
+post.if_exists: What to do when the target already exists.
+post.if_missing: What to do when nothing matches.
+
+# Transforms (designer forms and step YAML)
+
+step.transform.input:
+  text: Table this step reads.
+  format: A source or step name; step.output for one output of a split or lookup.
+  examples: [contacts, split_country.nl]
+step.transform.expression:
+  text: A value computed from the row's columns.
+  format: 'Columns as [name], job vars as @name, text in quotes; functions like UPPER, ISNULL.'
+  examples: ["[firstname] + ' ' + [lastname]", 'ISNULL([revenue], 0) * 1.21', "UPPER(TRIM([country]))"]
+  check: expression
+step.transform.condition:
+  text: Rows where this is true go to the output.
+  format: 'A true/false expression: columns as [name], job vars as @name.'
+  examples: ["[country] == 'NL'", '[revenue] > 1000 AND NOT ISNULL([email])', '@full_load']
+  check: expression
+step.transform.derived_column.columns:
+  text: New or replaced columns and the expression for each.
+  format: One name = expression per line.
+  examples:
+    - {fullname: "[firstname] + ' ' + [lastname]", vat: '[amount] * 0.21'}
+  check: expression
+step.transform.conditional_split.outputs:
+  text: Named outputs and their conditions, checked in order.
+  format: 'A YAML list of {name, condition}; a row goes to the first true one.'
+  examples:
+    - - {name: dutch, condition: "[country] == 'NL'"}
+      - {name: large, condition: '[revenue] >= 100000'}
+  check: expression
+step.transform.conditional_split.default_output: Output for rows that match no condition.
+step.transform.lookup.keys:
+  text: Input columns matched to reference columns.
+  format: One input column = reference column per line.
+  examples:
+    - {accountnumber: account_no}
+step.transform.lookup.match: What to do when several reference rows match.
+step.transform.lookup.no_match: What to do with rows that find no match.
+step.transform.lookup.columns:
+  text: Reference columns copied onto each row.
+  format: One output name = reference column per line; empty copies the rest.
+  examples:
+    - {account_name: name, account_city: address1_city}
+step.transform.sort.by:
+  text: Columns to sort by, in order.
+  format: One column per line; add ' desc' for descending.
+  examples:
+    - [country, revenue desc]
+step.transform.aggregate.group_by:
+  text: Columns to group by; empty makes one row for all input.
+  format: One column per line.
+  examples:
+    - [country, city]
+step.transform.aggregate.aggregations:
+  text: Computed columns, after the group-by columns.
+  format: 'A YAML list of {name, function, column}; functions: count, count_all, count_distinct, sum, avg, min, max.'
+  examples:
+    - - {name: contacts, function: count_all}
+      - {name: total_revenue, function: sum, column: revenue}
+step.transform.merge_join.keys:
+  text: Left columns matched to right columns.
+  format: One left column = right column per line.
+  examples:
+    - {accountid: parentcustomerid}
+step.transform.merge_join.left_columns:
+  text: Left columns to output; empty outputs all.
+  format: One column per line.
+  examples:
+    - [accountid, name]
+step.transform.merge_join.right_columns:
+  text: Right columns to output; empty adds the new names.
+  format: One column per line.
+  examples:
+    - [fullname, emailaddress1]
+step.transform.union_all.inputs:
+  text: Tables to stack, in order.
+  format: One table name per line.
+  examples:
+    - [contacts_nl, contacts_be]
+step.transform.union_all.columns:
+  text: Output columns; empty uses the first input's columns.
+  format: One column name per line.
+  examples:
+    - [id, name, email]
+step.transform.union_all.mapping:
+  text: Per input, output columns whose input column has another name.
+  format: 'A YAML mapping: input table, then output column: input column.'
+  examples:
+    - {contacts_be: {email: mail_address, name: full_name}}
+step.transform.data_conversion.conversions:
+  text: Columns to convert and their new type.
+  format: 'A YAML list of {column, to}; add name for a new column, scale for decimals.'
+  examples:
+    - - {column: revenue, to: decimal, scale: 2}
+      - {column: createdon, to: date, name: created_date}
+step.transform.pivot.keys:
+  text: Columns that identify an output row.
+  format: One column per line.
+  examples:
+    - [accountid]
+step.transform.pivot.values:
+  text: Values of the pivot column that become columns.
+  format: One value per line, in order.
+  examples:
+    - [Q1, Q2, Q3, Q4]
+step.transform.pivot.names:
+  text: Column names for pivot values, where not prefix + value.
+  format: One value = column name per line.
+  examples:
+    - {Q1: first_quarter, Q2: second_quarter}
+step.transform.unpivot.columns:
+  text: Columns to turn into rows.
+  format: One column per line.
+  examples:
+    - [phone_home, phone_work, phone_mobile]
+step.transform.unpivot.keep:
+  text: Columns copied to every output row; empty keeps the others.
+  format: One column per line.
+  examples:
+    - [contactid]
+step.transform.unpivot.labels:
+  text: Text put in the name column, where not the column name.
+  format: One column = label per line.
+  examples:
+    - {phone_home: Home, phone_work: Work}
+step.transform.row_count.variable:
+  text: Job var that receives the count.
+  format: 'A name: letters, digits and _; later steps read @name or :name.'
+  examples: [contact_count]
+step.transform.select_columns.columns:
+  text: Columns to keep, in output order; empty keeps all.
+  format: One column per line.
+  examples:
+    - [accountnumber, name, emailaddress1]
+step.transform.select_columns.drop:
+  text: Columns to leave out.
+  format: One column per line.
+  examples:
+    - [internal_notes]
+step.transform.select_columns.rename:
+  text: Columns to rename.
+  format: One old = new per line.
+  examples:
+    - {emailaddress1: email, telephone1: phone}
+step.transform.distinct.columns:
+  text: Columns that define a duplicate; empty compares every column.
+  format: One column per line.
+  examples:
+    - [emailaddress1]
+
+step.transform.compare.compare_to:
+  text: Table with the existing data, e.g. records read from the target.
+  format: A source or step name.
+  examples: [target_accounts]
+step.transform.compare.keys:
+  text: Columns that identify a row; both tables have them.
+  format: One column per line.
+  examples:
+    - [accountnumber]
+    - [firstname, lastname, birthdate]
+step.transform.compare.columns:
+  text: Columns compared; empty compares every non-key column both tables have.
+  format: One column per line.
+  examples:
+    - [name, telephone1, emailaddress1]
+step.transform.compare.changes_column:
+  text: Adds a column to changed rows listing the changed columns, comma-separated.
+  format: A column name; empty adds nothing.
+  examples: [_changed_columns]
+step.transform.fingerprint.columns:
+  text: Columns hashed, in this order; empty hashes every column.
+  format: One column per line. The order matters.
+  examples:
+    - [name, telephone1, emailaddress1, address1_postalcode]
+step.transform.fingerprint.name: Output column with the hash (replaced if it exists).
+step.transform.mask.columns:
+  text: Columns to mask and how; each is replaced in place.
+  format: 'A YAML list of {column, strategy} plus the strategy''s settings: fake_name (part), fake_email (keep_domain), fake_phone (keep_country_code), hash, redact (text), partial (keep_first, keep_last, mask_char), shift_date (days, key_column), random_number_in_range (min, max, decimals), null.'
+  examples:
+    - label: Contacts for a test environment
+      value:
+        - {column: fullname, strategy: fake_name}
+        - {column: emailaddress1, strategy: fake_email, keep_domain: true}
+        - {column: telephone1, strategy: fake_phone, keep_country_code: true}
+        - {column: birthdate, strategy: shift_date, days: 60, key_column: contactid}
+    - label: Partial, redact and numbers
+      value:
+        - {column: iban, strategy: partial, keep_first: 4, keep_last: 2}
+        - {column: notes, strategy: redact, text: '(removed)'}
+        - {column: creditlimit, strategy: random_number_in_range, min: 1000, max: 50000}
+step.transform.mask.seed:
+  text: Secret that makes masking repeatable; never the secret itself.
+  format: 'keychain:<service>/<name> (the OS keyring), env:NAME (an environment variable) or @var (a job var, e.g. from --var).'
+  examples: ['env:D365TOOL_MASK_SEED', 'keychain:d365tool/mask-seed', '@mask_seed']
+step.transform.mask.settings:
+  text: Settings of the row's strategy, as name, value pairs.
+  format: 'name: value, separated by commas; quote text that holds : , [ ] { }.'
+  examples:
+    - 'keep_domain: true'
+    - 'keep_first: 2, keep_last: 2, mask_char: "#"'
+    - 'days: 30, key_column: contactid'
+    - 'min: 0, max: 100, decimals: 2'
+    - 'part: first'
+step.transform.validate.rules:
+  text: Rules checked on every row; every rule but required passes empty values.
+  format: 'A YAML list of {column, rule} plus settings: required, email, phone, uk_postcode, vat, regex (pattern), range (min, max), length (min, max), in_list (values, ignore_case); message replaces the error text.'
+  examples:
+    - label: Contact checks
+      value:
+        - {column: lastname, rule: required}
+        - {column: emailaddress1, rule: email}
+        - {column: telephone1, rule: phone}
+        - {column: address1_postalcode, rule: uk_postcode, message: Postcode is not a UK postcode}
+    - label: Ranges, lengths and lists
+      value:
+        - {column: creditlimit, rule: range, min: 0, max: 1000000}
+        - {column: accountnumber, rule: regex, pattern: '[A-Z]{3}-\d{4}'}
+        - {column: name, rule: length, max: 160}
+        - {column: country, rule: in_list, values: [NL, BE, GB], ignore_case: true}
+        - {column: vatnumber, rule: vat}
+step.transform.validate.settings:
+  text: Settings of the row's rule, as name, value pairs.
+  format: 'name: value, separated by commas; quote patterns and text that hold : , [ ] { }.'
+  examples:
+    - "pattern: '[A-Z]{3}-\\d{4}'"
+    - 'min: 1, max: 10'
+    - 'values: [NL, BE, GB], ignore_case: true'
+    - 'message: Enter a UK postcode'
+step.transform.validate.errors_column: Column listing the failed rules (empty when the row is valid).
+step.transform.dedupe.keys:
+  text: Columns that identify a duplicate.
+  format: One column per line.
+  examples:
+    - [emailaddress1]
+    - [firstname, lastname]
+step.transform.dedupe.order_by:
+  text: Order within a key; the first (or last) row is kept.
+  format: One column per line; add ' desc' for descending.
+  examples:
+    - [modifiedon desc]
+step.transform.row_number.partition_by:
+  text: Columns that restart the numbering; empty numbers all rows.
+  format: One column per line.
+  examples:
+    - [accountid]
+step.transform.row_number.order_by:
+  text: Order within a partition.
+  format: One column per line; add ' desc' for descending.
+  examples:
+    - [createdon]
+    - [amount desc, orderdate]
+step.transform.row_number.columns:
+  text: Columns to add.
+  format: 'A YAML list of {name, function}: row_number, rank, dense_rank, running_sum, running_count, running_avg (with column), lag, lead (with column, offset, default).'
+  examples:
+    - - {name: order_no, function: row_number}
+      - {name: running_total, function: running_sum, column: amount}
+      - {name: previous_amount, function: lag, column: amount, default: 0}
+    - - {name: position, function: rank}
+step.transform.row_number.settings:
+  text: Settings of the row's function, as name, value pairs.
+  format: 'offset: rows back or ahead (lag, lead); default: the value past the edge.'
+  examples:
+    - 'offset: 1, default: 0'
+step.transform.split_rows.column: Column with the delimited text.
+step.transform.split_rows.separator: Text between the parts, e.g. ; or a comma.
+step.transform.split_rows.name: Output column for a part; empty replaces the column in place.
+step.transform.split_rows.position_column: Column with each part's position, from 1; empty adds none.
+step.transform.join_rows.group_by:
+  text: Columns that make a group; empty joins every row.
+  format: One column per line.
+  examples:
+    - [accountid]
+step.transform.join_rows.order_by:
+  text: Order of the joined values; empty keeps the input order.
+  format: One column per line; add ' desc' for descending.
+  examples:
+    - [createdon desc]
+step.transform.json_extract.fields:
+  text: Output columns and the JSON path each reads.
+  format: 'One output column = path per line: $.a.b, $.items[0].sku, $."key with spaces"; objects and arrays come out as JSON text.'
+  examples:
+    - {city: $.address.city, first_sku: '$.lines[0].sku'}
+step.transform.json_build.fields:
+  text: JSON keys and the input column each takes its value from.
+  format: One JSON key = input column per line.
+  examples:
+    - {name: fullname, email: emailaddress1}
+step.transform.json_build.name: Output column with the JSON text.
+step.transform.xml_extract.fields:
+  text: Output columns and the path each reads.
+  format: 'One output column = path per line: a/b, .//b, /root/a, a/@attr, b[@type=''work''], a/text().'
+  examples:
+    - {name: customer/name, customer_id: customer/@id, work_phone: ".//phone[@type='work']"}
+step.transform.audit_columns.columns:
+  text: Output columns and the run detail each holds.
+  format: 'A YAML mapping of column: run_id, run_started, job, step, profile, user, host, source_file or now.'
+  examples:
+    - {_run_id: run_id, _loaded_at: run_started, _job: job, _source_file: source_file}
+    - {_loaded_by: user, _machine: host, _step: step, _now: now}
+step.transform.fuzzy_lookup.reference: Table to match against, e.g. accounts read from the target.
+step.transform.fuzzy_lookup.match:
+  text: Input columns compared fuzzily with reference columns.
+  format: One input column = reference column per line.
+  examples:
+    - {company: name}
+    - {company: name, city: address1_city}
+step.transform.fuzzy_lookup.block:
+  text: Columns that must be equal, which also makes matching faster.
+  format: One input column = reference column per line.
+  examples:
+    - {postcode: address1_postalcode}
+step.transform.fuzzy_lookup.threshold:
+  text: Lowest similarity that counts as a match, from 0 to 1.
+  format: 'A number from 0 to 1; 0.8 suits names with typos, 0.9 is strict.'
+  examples: [0.8, 0.9]
+step.transform.fuzzy_lookup.columns:
+  text: Reference columns copied onto matched rows.
+  format: One output name = reference column per line; empty copies all with the prefix.
+  examples:
+    - {matched_accountid: accountid, matched_name: name}
+step.transform.fuzzy_lookup.stopwords:
+  text: More words to ignore when comparing.
+  format: One word per line.
+  examples:
+    - [group, holdings, international]
+step.transform.fuzzy_lookup.weights:
+  text: How much each compared column counts in the score; default 1.
+  format: 'A YAML mapping of input column: weight.'
+  examples:
+    - {company: 2, city: 1}
+step.transform.fuzzy_group.columns:
+  text: Text columns compared to find near duplicates.
+  format: One column per line.
+  examples:
+    - [fullname]
+    - [firstname, lastname]
+step.transform.fuzzy_group.block:
+  text: Columns that must be equal within a group, which also makes grouping faster.
+  format: One column per line.
+  examples:
+    - [address1_postalcode]
+step.transform.fuzzy_group.order_by:
+  text: Which row of a group is canonical; the first in this order.
+  format: One column per line; add ' desc' for descending.
+  examples:
+    - [modifiedon desc]
+step.transform.fuzzy_group.threshold:
+  text: Lowest similarity to join a group, from 0 to 1.
+  format: A number from 0 to 1; higher is stricter.
+  examples: [0.85, 0.92]
+step.transform.fuzzy_group.stopwords:
+  text: More words to ignore when comparing.
+  format: One word per line.
+  examples:
+    - [mr, mrs, dr]
+step.transform.fuzzy_group.weights:
+  text: How much each compared column counts in the score; default 1.
+  format: 'A YAML mapping of column: weight.'
+  examples:
+    - {lastname: 2, firstname: 1}
+step.transform.fuzzy_group.clean_suffix: Adds each compared column's canonical value as a column ending in this.
+step.transform.fuzzy_group.row_column: Adds each row's number; group ids refer to these numbers.
+
+# Checks (the checks: editor)
+
+check.type: What the check tests.
+check.name: Label shown in events and the report.
+check.severity: 'error: stops the run; warn: only reported.'
+check.table: Table checked (job-level checks).
+check.min: Fewest rows allowed.
+check.max: Most rows allowed.
+check.columns:
+  text: Columns the check looks at.
+  format: One column per line.
+  examples:
+    - [emailaddress1]
+check.column: Column the check looks at.
+check.values:
+  text: Values the column may hold.
+  format: A YAML list.
+  examples:
+    - [NL, BE, DE]
+check.to:
+  text: Table and column the value must exist in.
+  format: table.column
+  examples: [accounts.accountnumber]
+check.expression:
+  text: A condition every row must meet.
+  format: 'A true/false expression: columns as [name], job vars as @name.'
+  examples: ['[revenue] >= 0', 'NOT ISNULL([emailaddress1])']
+  check: expression
+check.sql:
+  text: A query that must return no rows.
+  format: A SQLite SELECT over the job's tables.
+  examples: ['SELECT * FROM contacts WHERE accountid IS NULL']
+  check: sql
+check.max_age:
+  text: How old the newest date may be.
+  format: A number and a unit (m, h, d, w).
+  examples: [30m, 12h, 2d]
+check.sample: Failing rows saved for review.
+check.rule:
+  text: What the check compares against; depends on the type.
+  format: 'accepted values: comma-separated values; references: table.column; expression: a true/false expression; sql: a query that must return no rows; freshness: an age like 2d.'
+  examples:
+    - label: accepted values
+      value: NL, BE, DE
+    - label: references
+      value: accounts.accountnumber
+    - label: expression
+      value: '[revenue] >= 0 AND NOT ISNULL([emailaddress1])'
+    - label: sql
+      value: SELECT * FROM contacts WHERE accountid IS NULL
+    - label: freshness
+      value: 12h
+
+# Flows
+
+flow.flow: Name of the flow, shown in lists and run history.
+flow.profile: Environment connection used by job tasks unless they name another.
+flow.params:
+  text: Inputs set per environment or when starting a run.
+  format: 'A YAML mapping: name: default, or name: {type, default, required, description}.'
+  examples:
+    - label: Defaults only
+      value: {inbox: in/, batch_size: 500}
+    - label: Typed and required
+      value:
+        since: {type: date, required: true, description: First day to load}
+  hint: 'Expected a YAML mapping, e.g. inbox: in/'
+flow.vars:
+  text: Working values that tasks read as @name and change while running.
+  format: 'A YAML mapping: name: starting value, or name: {type, default}.'
+  examples:
+    - {loaded: 0, files_seen: []}
+    - label: Typed
+      value:
+        last_status: {type: str, default: pending}
+  hint: 'Expected a YAML mapping, e.g. loaded: 0'
+flow.tasks:
+  text: Tasks of the flow, in order; easier to edit on the canvas.
+  format: A YAML list of tasks, each with name and type.
+  examples:
+    - - {name: load_contacts, type: job, job: contacts.yaml}
+      - {name: report, type: mail, connection: contoso_smtp, to: ops@contoso.com, subject: 'Loaded {loaded}'}
+flow.on_error:
+  text: Tasks run when the flow fails.
+  format: A YAML list of tasks; easier to add on the canvas.
+  examples:
+    - - {name: tell_ops, type: mail, connection: contoso_smtp, to: ops@contoso.com, subject: 'Failed: {error_message}'}
+flow.on_success:
+  text: Tasks run when the flow succeeds.
+  format: A YAML list of tasks; easier to add on the canvas.
+  examples:
+    - - {name: archive, type: file, action: move, path: 'in/*.csv', to: archive/}
+flow.on_finish:
+  text: Tasks run when the flow ends, either way.
+  format: A YAML list of tasks; easier to add on the canvas.
+  examples:
+    - - {name: cleanup, type: file, action: delete, path: 'tmp/*'}
+flow.todo:
+  text: Logic an import couldn't convert; finish these by hand.
+  format: A YAML list; each item has component, kind and reason (original is optional).
+  examples:
+    - - {component: Send report, kind: task, reason: Script task needs review}
+flow.var.type: Type values are converted to.
+flow.var.default:
+  text: Starting value.
+  format: A YAML value of the declared type.
+  examples: [0, in/, [NL, BE]]
+flow.var.required: The run fails without a value (params only).
+
+flow.task.name: Unique among its siblings; letters, digits, _ . -
+flow.task.after:
+  text: Tasks this one waits for, and how they must end.
+  format: 'A YAML list: task name, task:outcome, or {task, on, when}. Empty list: start right away.'
+  examples:
+    - label: After two tasks succeed
+      value: [extract, transform]
+    - label: Only when a task failed
+      value: ['load:failure']
+    - label: With a condition
+      value:
+        - {task: load, when: '@loaded > 0'}
+  check: flow_expression
+flow.task.after_mode: 'all: every constraint must hold; any: one is enough.'
+flow.task.retry: Try again when the task fails.
+flow.task.retry.attempts: Tries in total; 1 means no retry.
+flow.task.retry.delay: Seconds before the first retry.
+flow.task.retry.backoff: Multiply the delay by this after each try.
+flow.task.timeout: Seconds before an attempt is stopped.
+flow.task.on_error:
+  text: Tasks run when this one fails.
+  format: A YAML list of tasks; easier to add on the canvas.
+  examples:
+    - - {name: tell_ops, type: mail, connection: contoso_smtp, to: ops@contoso.com, subject: 'Load failed: {error_message}'}
+flow.task.on_success:
+  text: Tasks run when this one succeeds.
+  format: A YAML list of tasks; easier to add on the canvas.
+  examples:
+    - - {name: archive, type: file, action: move, path: 'in/*.csv', to: archive/}
+flow.task.on_finish:
+  text: Tasks run when this one ends, either way.
+  format: A YAML list of tasks; easier to add on the canvas.
+  examples:
+    - - {name: pause, type: wait, seconds: 5}
+flow.task.todo:
+  text: Logic an import couldn't convert; finish these by hand.
+  format: A YAML list; each item has component, kind and reason (original is optional).
+  examples:
+    - - {component: Notify finance, kind: task, reason: Uses a custom component}
+flow.task.tasks:
+  text: Tasks inside this container; easier to edit on the canvas.
+  format: A YAML list of tasks, each with name and type.
+  examples:
+    - - {name: import, type: job, job: contacts.yaml, vars: {path: '{file}'}}
+flow.task.sql.result_var: Flow var that receives the query result.
+flow.task.process.success_codes:
+  text: Exit codes that count as success.
+  format: A YAML list of numbers.
+  examples:
+    - [0, 1]
+flow.task.http.success_codes:
+  text: HTTP statuses that count as success; empty accepts any 2xx.
+  format: A YAML list of numbers.
+  examples:
+    - [200, 201, 204]
+flow.task.job.job:
+  text: Job file to run, relative to the flow file.
+  format: A path to a job YAML file.
+  examples: [contacts.yaml, jobs/accounts.yaml]
+flow.task.job.vars:
+  text: Values for the job's vars in this run.
+  format: 'A YAML mapping of var: value; text takes {name} placeholders.'
+  examples:
+    - {path: '{file}', since: '{run_date}'}
+flow.task.job.set:
+  text: Flow vars filled from the job's result.
+  format: 'A YAML mapping of flow var: status, run_id, rows_read, rows_written or rows_failed.'
+  examples:
+    - {loaded: rows_written, last_run: run_id}
+flow.task.foreach.over: What the loop walks; set exactly one.
+flow.task.foreach.over.files:
+  text: Files to loop over.
+  format: A glob pattern, local or on the connection; {name} placeholders allowed.
+  examples: ['in/*.csv', '{inbox}orders_*.xml']
+flow.task.foreach.over.items:
+  text: A fixed list of values to loop over.
+  format: A YAML list.
+  examples:
+    - [NL, BE, DE]
+flow.task.foreach.over.range:
+  text: Numbers to loop over; the end is included.
+  format: '[from, to] or [from, to, step].'
+  examples:
+    - [1, 12]
+    - [0, 100, 10]
+flow.task.foreach.over.query:
+  text: A SELECT whose rows are looped over.
+  format: SQL for the database connection.
+  examples: ['SELECT region, owner FROM regions WHERE active = 1']
+flow.task.foreach.over.params:
+  text: Values for the query's placeholders, in order.
+  format: A YAML list; {name} placeholders allowed.
+  examples:
+    - ['{country}']
+flow.task.foreach.over.source:
+  text: A file whose rows are looped over.
+  format: A source definition, like a job's sources.
+  examples:
+    - {type: csv, path: data/regions.csv}
+flow.task.foreach.as:
+  text: Variable holding the current value.
+  format: A name; a row's columns are {name.column}.
+  examples: [file, row]
+flow.task.foreach.columns:
+  text: Row columns copied to flow vars each time round.
+  format: One column = flow var per line.
+  examples:
+    - {region: current_region}
+flow.task.for.init:
+  text: Vars set once before the loop.
+  format: 'A YAML mapping of var: expression.'
+  examples:
+    - {i: 1}
+  check: flow_expression
+flow.task.for.condition:
+  text: The loop runs while this is true.
+  format: An expression over flow vars (@name).
+  examples: ['@i <= 3', '@loaded < @limit']
+  check: flow_expression
+flow.task.for.increment:
+  text: Vars updated after each time round.
+  format: 'A YAML mapping of var: expression.'
+  examples:
+    - {i: '@i + 1'}
+  check: flow_expression
+flow.task.if.condition:
+  text: Runs Then when true, Else otherwise.
+  format: An expression over flow vars (@name).
+  examples: ['@row_count > 0', "@env == 'prod' AND NOT @dry_run"]
+  check: flow_expression
+flow.task.if.then:
+  text: Tasks run when the condition is true.
+  format: A YAML list of tasks; easier to add on the canvas.
+  examples:
+    - - {name: load, type: job, job: contacts.yaml}
+flow.task.if.else:
+  text: Tasks run when the condition is false.
+  format: A YAML list of tasks; easier to add on the canvas.
+  examples:
+    - - {name: nothing_to_do, type: succeed, message: No new files}
+flow.task.parallel.max_concurrency: Tasks running at once; empty runs all together.
+flow.task.file.action: What to do with the files.
+flow.task.file.path:
+  text: Files or folder to act on.
+  format: A path, glob or URL; {name} placeholders allowed.
+  examples: ['in/*.csv', '{file}', 'sftp://files.contoso.com/out/']
+flow.task.file.to:
+  text: Where the files go; end with / for a folder.
+  format: A path or URL; {name} placeholders allowed.
+  examples: [archive/, 'archive/{run_id}.zip']
+flow.task.mail.to:
+  text: Who receives the message.
+  format: Addresses, comma-separated.
+  examples: [ops@contoso.com, [ops@contoso.com, data@contoso.com]]
+flow.task.mail.cc:
+  text: Copy recipients.
+  format: Addresses, comma-separated.
+  examples: [manager@contoso.com]
+flow.task.mail.bcc:
+  text: Blind copy recipients.
+  format: Addresses, comma-separated.
+  examples: [archive@contoso.com]
+flow.task.mail.subject:
+  text: Subject line; {name} fills in flow vars.
+  format: Text with {name} placeholders.
+  examples: ['Contacts loaded: {loaded}', 'Flow {flow_name} failed: {error_message}']
+flow.task.mail.body: Message text; {name} fills in flow vars.
+flow.task.mail.html: The body is HTML.
+flow.task.mail.attach:
+  text: Files to attach.
+  format: One path or URL per line.
+  examples:
+    - [out/report.csv, 'logs/{run_id}.txt']
+flow.task.process.command: Program to run, by path or name.
+flow.task.process.args:
+  text: Arguments passed to the program, one each.
+  format: One argument per line; {name} placeholders allowed.
+  examples:
+    - ['--input', '{file}', '--verbose']
+flow.task.process.env:
+  text: Extra environment variables for the program.
+  format: One NAME = value per line.
+  examples:
+    - {CONTOSO_MODE: nightly, LOG_LEVEL: info}
+flow.task.process.exit_code_var: Flow var that receives the exit code.
+flow.task.sql.query:
+  text: SQL to run on the database.
+  format: SQL; placeholders take the params in order.
+  examples: ['UPDATE etl_log SET finished = CURRENT_TIMESTAMP WHERE run_id = ?']
+flow.task.sql.params:
+  text: Values for the query's placeholders, in order.
+  format: A YAML list; {name} placeholders allowed.
+  examples:
+    - ['{run_id}']
+flow.task.sql.result: What to keep in the result var.
+flow.task.http.method: HTTP method of the request.
+flow.task.http.url:
+  text: Address to call.
+  format: A full URL, or a path under the connection's base URL.
+  examples: ['https://api.contoso.com/v1/jobs/{run_id}', /status]
+flow.task.http.headers:
+  text: Extra request headers.
+  format: 'One Name = value per line; secrets as ${keychain:service/name}.'
+  examples:
+    - {Accept: application/json}
+flow.task.http.json:
+  text: JSON body of the request.
+  format: YAML or JSON; text takes {name} placeholders.
+  examples:
+    - {run: '{run_id}', loaded: '{loaded}'}
+flow.task.http.status_var: Flow var that receives the HTTP status.
+flow.task.set.var: Flow var to set.
+flow.task.set.expression:
+  text: Expression whose result is stored.
+  format: An expression over flow vars (@name).
+  examples: ['@loaded + 1', "@env + '-' + @run_id"]
+  check: flow_expression
+flow.task.set.value:
+  text: A fixed value instead of an expression.
+  format: A YAML value; text takes {name} placeholders.
+  examples: [done, 0, [a, b]]
+flow.task.wait.seconds: Seconds to wait.
+flow.task.wait.until_file:
+  text: Wait until this file exists.
+  format: A path or glob; {name} placeholders allowed.
+  examples: ['in/ready.flag', 'in/*.csv']
+flow.task.script.code:
+  text: Python code that changes flow vars.
+  format: A process(rows, ctx) function returning a dict of vars to change.
+  examples:
+    - |-
+      def process(rows, ctx):
+          return {"loaded": rows[0]["loaded"] + 1}
+flow.task.script.language:
+  text: Language of the code; C# and VB.NET are SSIS Script Task code.
+  examples: [python, csharp, vb]
+flow.task.script.path_map:
+  text: Hard-coded Windows folders in the code and the local folders they stand for.
+  format: 'A YAML mapping of Windows folder: local folder (relative to the flow file).'
+  examples:
+    - {'C:\Data\Exports\': ./files/}
+flow.task.script.connections:
+  text: Values for the connection managers the code uses (Dts.Connections).
+  format: 'A YAML mapping of connection name: file path or connection string.'
+  examples:
+    - {Output File: ./out/report.csv}
+flow.task.script.var_types:
+  text: Types of flow vars in Dts.Variables (default from their values).
+  format: 'A YAML mapping of var: type (string, int, long, decimal, double, bool, datetime).'
+  examples:
+    - {loaded: int, run_date: datetime}
+flow.task.fail.message: Error message; {name} fills in flow vars.
+flow.task.succeed.message: Message logged when the flow ends here.
+
+# Schedules
+
+schedule.name: Letters, digits, dot, dash and underscore.
+schedule.cron:
+  text: When it runs, as a five-field cron expression.
+  format: 'minute hour day-of-month month weekday; * means every, */15 every 15th, 1-5 Monday to Friday.'
+  examples:
+    - label: Every day at 02:00
+      value: '0 2 * * *'
+    - label: Every 15 minutes on weekdays
+      value: '*/15 * * * 1-5'
+    - label: First of the month at 06:30
+      value: '30 6 1 * *'
+  check: cron
+schedule.profile: Overrides the environment connection named in the jobs.
+schedule.env: Flow parameter values from environments/<name>.yaml.
+schedule.webhook:
+  text: Teams or Slack incoming webhook; optional.
+  format: An https:// URL from the chat's incoming webhook settings.
+  examples: ['https://contoso.webhook.office.com/webhookb2/...']
+schedule.email_to:
+  text: Who gets the summary; optional.
+  format: Addresses, comma-separated.
+  examples: ['ops@contoso.com, data@contoso.com']
+
+# Mapping editor
+
+mapping.from:
+  text: Where each field's value comes from.
+  format: 'An input column, a fixed value, a SQL expression over the input columns, a lookup by another field, or a choice label.'
+  examples:
+    - label: SQL expression
+      value: upper("name")
+    - label: Joined text
+      value: "address1_city || ', ' || address1_country"
+  check: sql_expr
+
+# Environments and data connections
+
+environment.url:
+  text: Address of the environment.
+  format: The https:// address of the organization.
+  examples: ['https://contoso.crm4.dynamics.com']
+environment.secret_ref:
+  text: Point at a secret you stored yourself.
+  format: 'keychain:<service>/<name>, or env:NAME for an environment variable.'
+  examples: ['keychain:d365tool/contoso-app', 'env:CONTOSO_CLIENT_SECRET']
+dataconn.connection:
+  text: ODBC connection string for the database.
+  format: 'Key=value pairs separated by ;. Put secrets in ${keychain:service/name}.'
+  examples:
+    - 'Driver={ODBC Driver 18 for SQL Server};Server=tcp:contoso.database.windows.net;Database=sales;Encrypt=yes'
+dataconn.headers:
+  text: Headers sent with every request.
+  format: 'One Name: value per line; secrets as ${keychain:service/name}.'
+  examples:
+    - "Accept: application/json\nx-api-key: ${keychain:d365tool/contoso-api}"
+dataconn.secret_ref:
+  text: Use a secret you stored yourself instead of pasting it.
+  format: 'keychain:<service>/<name>, or env:NAME for an environment variable.'
+  examples: ['keychain:d365tool/contoso-sftp', 'env:CONTOSO_SFTP_PASSWORD']
+
+# Integrations > MCP
+
+mcp.require_approval:
+  text: execute_plan waits until someone approves the plan on this page.
+  format: 'On: the client gets "waiting for approval" and polls plan_status; the plan runs when you approve it here. Off: execute_plan writes at once.'
+mcp.plan_ttl_minutes:
+  text: A plan not run within this time expires and must be planned again.
+  format: Whole minutes, 1 to 240.
+  examples: [15, 60]
+mcp.plan_row_cap:
+  text: plan_write refuses inputs with more rows than this.
+  format: A whole number of rows, 1 to 100000.
+  examples: [1000, 50]
+mcp.server_name:
+  text: The name your MCP client lists this server under; used as the key in every snippet.
+  format: Letters, digits, '-' and '_'.
+  examples: [d365, contoso-crm]
+mcp.retention_days:
+  text: Calls older than this are removed from the log.
+  format: Whole days, 1 to 3650.
+  examples: [30, 365]
+
+# Dataverse: impersonation, duplicate rules, time zones, file downloads
+
+destination.dataverse.options.impersonate:
+  text: Write as another user; needs the Delegate role (Act on Behalf of Another User).
+  format: 'A systemuser id, or domainname:, email: or fullname: followed by the value.'
+  examples:
+    - 'email:ana.lopez@contoso.com'
+    - 'domainname:ana.lopez@contoso.onmicrosoft.com'
+    - 'fullname:Ana Lopez'
+    - '3f2504e0-4f89-11d3-9a0c-0305e82c3301'
+destination.dataverse.options.input_time_zone:
+  text: Time zone of date/times without an offset; empty means UTC.
+  format: 'An IANA name, a fixed offset like +01:00, utc, or user (the writing user''s time zone).'
+  examples: ['Europe/London', '+01:00', 'utc', 'user']
+destination.dataverse.match.duplicate_rule:
+  text: Find existing records with a duplicate detection rule's conditions.
+  format: The rule's name or id; the rule must compare the destination table with itself.
+  examples: ['Accounts with the same Account Name', 'Contacts with the same e-mail address']
+destination.dataverse.match.on_none:
+  text: What to do when no record matches; empty uses the action's default.
+  format: 'error, skip or create (create: update and upsert only).'
+  examples: [skip, create]
+source.dataverse_files.columns:
+  text: File or image columns to download; empty downloads them all.
+  format: One logical name per line; for notes (annotation) use documentbody.
+  examples:
+    - [contoso_contract, entityimage]
+    - [documentbody]
+source.dataverse_files.filter:
+  text: OData filter choosing the records whose files to download.
+  format: 'An OData $filter expression with logical names.'
+  examples: ["statecode eq 0 and modifiedon ge 2024-01-01T00:00:00Z", "_objectid_value eq 3f2504e0-4f89-11d3-9a0c-0305e82c3301"]
+source.dataverse_files.fetchxml:
+  text: FetchXML choosing the records instead of a filter.
+  format: A <fetch> document on the same table; the id and file columns are added.
+  examples:
+    - |-
+      <fetch>
+        <entity name="account">
+          <filter><condition attribute="statecode" operator="eq" value="0" /></filter>
+        </entity>
+      </fetch>
+  check: fetchxml
+source.dataverse_files.target:
+  text: Folder the files are saved into.
+  format: A local folder or a storage URL (s3://, sftp://, azure://, sharepoint://).
+  examples: ['exports/files', 's3://contoso-archive/crm/files', 'sftp://files.contoso.com/out/crm']
+source.dataverse_files.path_template:
+  text: Path of each file under the target folder.
+  format: 'Text with {entity}, {id}, {column} and {file_name}.'
+  examples: ['{entity}/{id}/{column}/{file_name}', '{column}/{id}_{file_name}']

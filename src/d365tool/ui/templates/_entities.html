@@ -1,0 +1,7 @@
+{% if refreshed %}<div class="msg ok" data-toast data-toast-remove>Table list refreshed.</div>{% endif %}
+<div class="entcount">{{ matched }} of {{ total }} tables{% if matched > rows | length %} &middot; showing {{ rows | length }}, type to narrow{% endif %}</div>
+{% for logical, set_name, display in rows %}
+<a href="/explorer?profile={{ profile | urlencode }}&amp;entity={{ logical | urlencode }}" hx-get="/explorer/entity/{{ logical | urlencode }}?profile={{ profile | urlencode }}"
+   hx-target="#detail" hx-push-url="/explorer?profile={{ profile | urlencode }}&amp;entity={{ logical | urlencode }}"><span>{{ display or logical }}</span> <small>{{ logical }}</small></a>
+{% endfor %}
+{% if not rows %}<p class="muted" style="padding:8px">No tables match.</p>{% endif %}

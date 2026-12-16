@@ -1,0 +1,15 @@
+sql: |
+  SELECT fullname FROM contact WHERE parentcustomerid = '11111111-2222-3333-4444-555555555555' OR ownerid IN ('11111111-2222-3333-4444-555555555555')
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter type='or'>
+        <condition attribute='parentcustomerid' operator='eq' value='11111111-2222-3333-4444-555555555555'/>
+        <condition attribute='ownerid' operator='in'>
+          <value>11111111-2222-3333-4444-555555555555</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=(_parentcustomerid_value eq 11111111-2222-3333-4444-555555555555 or _ownerid_value eq 11111111-2222-3333-4444-555555555555)

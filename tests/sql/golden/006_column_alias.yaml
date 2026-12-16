@@ -1,0 +1,13 @@
+sql: |
+  SELECT fullname AS [Full Name], c.emailaddress1 email FROM contact c
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <attribute name='emailaddress1'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname,emailaddress1
+columns:
+- Full Name: fullname
+- email: emailaddress1

@@ -1,0 +1,20 @@
+<div id="signin-{{ t.id }}" {% if not t.done %}hx-get="/welcome/signin/{{ t.id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+{% if t.status == 'running' %}
+  {% if t.device %}
+  <div class="msg warn devcode">
+    <p>Open <a href="{{ t.device.uri }}" target="_blank" rel="noopener">{{ t.device.uri }}</a> on any device and enter this code:</p>
+    <p class="code"><code>{{ t.device.code }}</code> <button type="button" class="secondary small" data-copy="{{ t.device.code }}">Copy</button></p>
+    {% if t.device.expires %}<p class="muted">The code works until {{ t.device.expires }}.</p>{% endif %}
+  </div>
+  {% elif t.mode == 'device-code' %}
+  <div class="msg"><span class="spinner" aria-hidden="true"></span> Getting a sign-in code&hellip;</div>
+  {% else %}
+  <div class="msg"><span class="spinner" aria-hidden="true"></span> Waiting for you to finish signing in in your browser&hellip; If no page opened, use &ldquo;Sign in with a code instead&rdquo;.</div>
+  {% endif %}
+{% elif t.status == 'done' %}
+  <div class="msg ok">Signed in as <strong>{{ t.username }}</strong>. Looking for your environments&hellip;</div>
+  <div hx-get="/welcome/environments?client_id={{ t.client_id | urlencode }}&username={{ t.username | urlencode }}&cloud={{ t.cloud | urlencode }}" hx-trigger="load" hx-target="#flow"></div>
+{% else %}
+  <div class="msg err" role="alert">{{ t.error }}</div>
+{% endif %}
+</div>

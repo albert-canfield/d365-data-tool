@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% block title %}Welcome - D365 Data Tools{% endblock %}
+{% set bare = not has_profiles %}
+{% set crumbs = [('Environments', '/connections'), ('Add environment', None)] if has_profiles else [] %}
+{% block body %}
+<div class="page narrow welcome">
+{% if has_profiles %}
+<a class="back" href="/connections">{{ icon('arrow-right') }} Environments</a>
+{% call page_header('Add an environment', 'Sign in with Microsoft and pick from the environments your account can open.') %}
+  <a class="btn ghost" href="/connections/new">{{ icon('pencil') }} Enter details instead</a>
+{% endcall %}
+{% else %}
+<div class="welcome-hero">
+  <span class="brand-mark">{{ icon('logo') }}</span>
+  <div>
+    <h1>Welcome to D365 Data Tools</h1>
+    <p class="lead" style="margin:0">Explore, query and load data in Dynamics 365. Sign in with your work account, pick an environment, and you're ready. Nothing changes in your environment until you switch writes on.</p>
+  </div>
+</div>
+{% endif %}
+<ol class="wsteps" id="steps">
+  <li class="cur">Sign in</li><li>Choose an environment</li><li>Start</li>
+</ol>
+
+<div id="flow">
+<section class="card">
+  <div class="card-head"><h2>1. Sign in with Microsoft</h2></div>
+  {% if accounts %}
+  <p>Already signed in:</p>
+  <ul class="accounts">
+  {% for a in accounts %}
+    <li><button class="secondary" hx-get="/welcome/environments?client_id={{ a.client_id | urlencode }}&username={{ a.username | urlencode }}&cloud={{ 'public' }}" hx-target="#flow">{{ icon('user') }} Continue as {{ a.username }}</button>
+      <form method="post" action="/welcome/forget" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client_id" value="{{ a.client_id }}"><input type="hidden" name="username" value="{{ a.username }}"><button class="linkish small" type="submit">forget</button></form></li>
+  {% endfor %}
+  </ul>
+  <p class="muted">Or sign in with another account:</p>
+  {% endif %}
+  <form hx-post="/welcome/signin" hx-target="#signin" data-cond>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="row">
+      <button type="submit" name="mode" value="browser">{{ icon('user') }} Sign in with Microsoft</button>
+      <button type="submit" name="mode" value="device-code" class="secondary">Sign in with a code instead</button>
+    </div>
+    <p class="muted">A Microsoft sign-in page opens in your browser. Use &ldquo;a code&rdquo; if the browser can't open on this computer.</p>
+    <details class="help">
+      <summary>Options: cloud, tenant, your own app registration</summary>
+      <div class="grid" style="margin-top:10px">
+        <label>Cloud
+          <select name="cloud">{% for k, c in clouds.items() %}<option value="{{ k }}">{{ c.label }}</option>{% endfor %}</select></label>
+        <label>Tenant<input name="tenant" placeholder="contoso.onmicrosoft.com"><small class="help">Optional.</small></label>
+        <label>App (client) id<input name="client_id" placeholder="leave empty for the default sign-in app"><small class="help">Optional.</small></label>
+      </div>
+      {% include "_own_app_help.html" %}
+    </details>
+  </form>
+  <div id="signin" aria-live="polite"></div>
+</section>
+</div>
+
+<p class="muted skip">Prefer to set things up by hand (F&amp;O, Business Central, app registrations, certificates)? <a href="/welcome/skip">Skip to advanced setup</a>.</p>
+</div>
+{% endblock %}

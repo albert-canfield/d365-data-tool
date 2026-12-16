@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% from "_fieldhelp.html" import field_help %}
+{% block title %}{{ 'Edit ' ~ editing if editing else 'Add environment' }} - D365 Data Tools{% endblock %}
+{% set crumbs = [('Environments', '/connections'), (editing or 'Enter details', None)] %}
+{% block body %}
+{% set v = form %}
+<div class="page form">
+<a class="back" href="/connections">{{ icon('arrow-right') }} Environments</a>
+{% if editing %}
+{% set p = profiles.get(editing) %}
+{% call page_header('Edit ' ~ editing, 'Change how the tool reaches this environment. Secrets stay in the system keychain.') %}
+  {% if p %}{% with n = editing, i = 'edit', next = '/connections/' ~ editing ~ '/edit' %}{% include "_writes_switch.html" %}{% endwith %}{% endif %}
+  <button type="button" class="btn secondary" hx-post="/connections/{{ editing | urlencode }}/test" hx-target="#edit-test" hx-swap="innerHTML">{{ icon('refresh') }} Test connection</button>
+{% endcall %}
+<div id="edit-test" aria-live="polite"></div>
+{% else %}
+{% call page_header('Add an environment', 'Enter the details yourself. For Dataverse, signing in with Microsoft finds your environments for you.') %}
+  <a class="btn secondary" href="/welcome">{{ icon('user') }} Sign in and find environments</a>
+{% endcall %}
+{% endif %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="{{ '/connections/' ~ (editing | urlencode) ~ '/edit' if editing else '/connections/add' }}" class="card form-card connform" data-cond>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">Environment</span><span class="fsec-desc">What it is and where it lives.</span></legend>
+    <div class="grid">
+      {% if not editing %}<label>Name <span class="req" aria-hidden="true">*</span>
+        <input name="name" required pattern="[A-Za-z0-9._\-]+" maxlength="64" placeholder="contoso-dev" value="{{ v.get('name', '') }}">
+        <small class="help">How it shows in this tool. Letters, digits, dot, dash, underscore.</small></label>{% endif %}
+      <label>Product
+        <select name="kind">{% for k, lbl in kinds %}<option value="{{ k }}" {{ 'selected' if k == v.get('kind', 'dataverse') }}>{{ lbl }}</option>{% endfor %}</select></label>
+      <label>Environment type
+        <select name="env_type">
+          <option value="">Not set</option>
+          {% for t in env_types %}<option {{ 'selected' if t == v.get('env_type') }}>{{ t }}</option>{% endfor %}
+        </select>
+        <small class="help">Production is shown in red everywhere, so it's hard to miss.</small></label>
+      <label data-when="kind=dataverse fo" class="span-all" for="env-url">Environment URL <span class="req" aria-hidden="true">*</span>{{ field_help('environment.url', 'env-url', title='Environment URL') }}
+        <input id="env-url" name="url" placeholder="https://contoso.crm.dynamics.com" value="{{ v.get('url', '') }}" inputmode="url" spellcheck="false"></label>
+    </div>
+    <div data-when="kind=bc">
+      <div class="grid">
+        <label>Business Central environment <span class="req" aria-hidden="true">*</span><input name="environment" list="bc-envs" placeholder="production" value="{{ v.get('environment', '') }}"></label>
+        <label>Company<input name="company" list="bc-companies" placeholder="CRONUS USA, Inc." value="{{ v.get('company', '') }}"></label>
+        <label>Custom API route<input name="api" placeholder="publisher/group/v1.0" value="{{ v.get('api', '') }}">
+          <small class="help">Optional. Leave empty for the standard API.</small></label>
+      </div>
+      <div class="row">
+        <button type="button" class="secondary small" hx-get="/connections/bc/environments" hx-include="[name=client_id],[name=account]" hx-target="#bc-envs-out">{{ icon('search') }} List environments</button>
+        <button type="button" class="secondary small" hx-get="/connections/bc/companies" hx-include="[name=client_id],[name=account],[name=tenant],[name=environment]" hx-target="#bc-companies-out">{{ icon('search') }} List companies</button>
+      </div>
+      <div id="bc-envs-out"></div><div id="bc-companies-out"></div>
+    </div>
+    <div class="grid" data-when="kind=fo">
+      <label>Default company (dataAreaId)<input name="fo_company" placeholder="usmf" value="{{ v.get('fo_company', v.get('company', '')) }}">
+        <small class="help">Used when a written row doesn't say which company.</small></label>
+      <label class="check" style="align-self:center"><input type="checkbox" name="cross_company" value="1" {{ 'checked' if v.get('cross_company') }}> Read and write across all companies</label>
+    </div>
+  </fieldset>
+
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">Sign-in</span><span class="fsec-desc">How the tool gets a token for this environment.</span></legend>
+    <div class="grid">
+      <label>Method
+        <select name="auth">{% for m, lbl in auth_labels.items() %}<option value="{{ m.value }}" {{ 'selected' if m.value == v.get('auth', 'browser') }}>{{ lbl }}</option>{% endfor %}</select></label>
+      <label data-when="auth=browser device-code">Account
+        <select name="account">
+          <option value="">(the most recent sign-in)</option>
+          {% for a in accounts %}<option value="{{ a.username }}" {{ 'selected' if a.username == v.get('account') }}>{{ a.username }}</option>{% endfor %}
+        </select></label>
+      <label>Tenant id<span data-when="auth=browser device-code azcli managed-identity" class="muted"> (optional)</span>
+        <input name="tenant" placeholder="contoso.onmicrosoft.com or a GUID" value="{{ v.get('tenant', '') }}"></label>
+      <label data-when="auth=browser device-code service-principal service-principal-cert workload-identity managed-identity">App (client) id<span data-when="auth=browser device-code managed-identity" class="muted"> (optional)</span>
+        <input name="client_id" placeholder="{{ 'leave empty for the default sign-in app' }}" value="{{ v.get('client_id', '') }}"></label>
+    </div>
+    <div class="grid" data-when="auth=service-principal">
+      <label>Client secret
+        <input type="password" name="client_secret" autocomplete="new-password" placeholder="{{ 'stored ✓ (leave empty to keep it)' if v.get('secret_stored') else 'paste the secret value' }}">
+        <small class="help">Saved in the system keychain, never in a file.</small></label>
+      <label for="env-secret-ref">Or a keychain reference{{ field_help('environment.secret_ref', 'env-secret-ref', title='Keychain reference') }}
+        <input id="env-secret-ref" name="secret_ref" placeholder="keychain:service/name"><small class="help">Advanced: point at a secret you stored yourself.</small></label>
+    </div>
+    {% if v.get('secret_stored') %}<p class="muted" data-when="auth=service-principal"><span class="badge ok">secret stored &#10003;</span> in the system keychain; it's never shown again.</p>{% endif %}
+    <div class="grid" data-when="auth=service-principal-cert">
+      <label>Certificate file (PEM or PFX)<input name="cert_path" placeholder="/path/to/contoso-app.pem" value="{{ v.get('cert_path', '') }}"></label>
+      <label>Certificate password (PFX)
+        <input type="password" name="cert_password" autocomplete="new-password" placeholder="{{ 'stored ✓ (leave empty to keep it)' if v.get('cert_password_stored') else 'optional' }}"></label>
+    </div>
+    <div class="grid" data-when="auth=workload-identity">
+      <label>Federated token file<input name="federated_token_file" value="{{ v.get('federated_token_file', '') }}"><small class="help">Optional.</small></label>
+      <label>Or the environment variable holding the token<input name="federated_token_env" value="{{ v.get('federated_token_env', '') }}"></label>
+    </div>
+    <p class="muted" data-when="auth=azcli">Uses the account signed in to the Azure CLI on this computer.</p>
+    <p class="muted" data-when="auth=managed-identity">Only works when the tool runs on an Azure resource with a managed identity.</p>
+    <div data-when="auth=browser device-code">
+      <p class="muted">Not signed in yet? <a href="/welcome">Sign in with Microsoft</a> first; the sign-in is shared with scheduled runs and the command line.</p>
+      {% include "_own_app_help.html" %}
+    </div>
+  </fieldset>
+
+  <details class="fsec" {{ 'open' if v.get('multiplex') }}>
+    <summary><span><span class="fsec-title">Advanced</span><span class="fsec-desc">Run history and sharing load across identities.</span></span>{{ icon('chevron-down', 'chev') }}</summary>
+    <div class="grid">
+      <label>Keep run history for (days)<input type="number" min="1" name="retention_days" value="{{ v.get('retention_days', 90) }}"></label>
+    </div>
+    {% if others %}
+    <fieldset class="sub" data-when="kind=dataverse fo bc">
+      <legend>Share load across identities (multiplex)</legend>
+      <small class="help">Requests round-robin across this connection's identity and the ones ticked here, which raises service-protection limits.</small>
+      <div class="checks" style="margin:8px 0 10px">{% for o in others %}<label class="check"><input type="checkbox" name="multiplex" value="{{ o }}" {{ 'checked' if o in v.get('multiplex', []) }}> {{ o }}</label>{% endfor %}</div>
+    </fieldset>
+    {% endif %}
+  </details>
+
+  <div class="form-actions">
+    {% if not editing %}<span class="note">{{ icon('lock') }} Writes are always off for a new environment.</span>{% endif %}
+    <a class="btn ghost" href="/connections">Cancel</a>
+    <button type="submit">{{ icon('check') }} {{ 'Save changes' if editing else 'Add environment' }}</button>
+  </div>
+</form>
+</div>
+{% endblock %}

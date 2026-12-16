@@ -1,0 +1,21 @@
+sql: SELECT name FROM account WHERE accountid NOT IN (SELECT parentcustomerid FROM contact WHERE parentcustomerid
+  IS NOT NULL)
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - parentcustomerid
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='parentcustomerid' />\n    <filter>\n\
+    \      <condition attribute='parentcustomerid' operator='not-null' />\n    </filter>\n  </entity>\n\
+    </fetch>\n"
+- table: __t2
+  aggregate: false
+  columns:
+  - name
+  - accountid
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='name' />\n    <attribute name='accountid'\
+    \ />\n  </entity>\n</fetch>\n"
+local: SELECT account.name AS name FROM __t2 AS account WHERE NOT account.accountid IN (SELECT contact.parentcustomerid
+  AS parentcustomerid FROM __t1 AS contact)
+columns:
+- name

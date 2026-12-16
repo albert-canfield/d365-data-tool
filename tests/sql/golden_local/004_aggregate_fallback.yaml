@@ -1,0 +1,12 @@
+sql: SELECT statecode, COUNT(*) FROM contact GROUP BY statecode
+server_aggregates: false
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - statecode
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='statecode' />\n  </entity>\n</fetch>\n"
+local: SELECT contact.statecode AS statecode, COUNT(*) AS _col_1 FROM __t1 AS contact GROUP BY contact.statecode
+columns:
+- statecode
+- count

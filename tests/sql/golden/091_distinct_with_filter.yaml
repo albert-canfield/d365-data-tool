@@ -1,0 +1,13 @@
+sql: |
+  SELECT DISTINCT lastname, parentcustomerid FROM contact WHERE statecode = 0
+fetchxml: |
+  <fetch distinct='true'>
+    <entity name='contact'>
+      <attribute name='lastname'/>
+      <attribute name='parentcustomerid'/>
+      <filter>
+        <condition attribute='statecode' operator='eq' value='0'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$apply=filter(statecode eq 0)/groupby((lastname,_parentcustomerid_value))

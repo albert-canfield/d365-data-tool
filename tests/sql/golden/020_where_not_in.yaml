@@ -1,0 +1,15 @@
+sql: |
+  SELECT fullname FROM contact WHERE gendercode NOT IN (1, 2)
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='gendercode' operator='not-in'>
+          <value>1</value>
+          <value>2</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=gendercode ne 1 and gendercode ne 2

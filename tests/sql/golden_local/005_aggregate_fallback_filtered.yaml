@@ -1,0 +1,16 @@
+sql: SELECT ownerid, SUM(revenue) AS total FROM account WHERE statecode = 'Active' GROUP BY ownerid
+server_aggregates: false
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - ownerid
+  - revenue
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='ownerid' />\n    <attribute name='revenue'\
+    \ />\n    <filter>\n      <condition attribute='statecode' operator='eq' value='0' />\n    </filter>\n\
+    \  </entity>\n</fetch>\n"
+local: SELECT account.ownerid AS ownerid, SUM(account.revenue) AS total FROM __t1 AS account GROUP BY
+  account.ownerid
+columns:
+- ownerid
+- total

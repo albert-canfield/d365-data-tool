@@ -1,0 +1,22 @@
+{% from "_ui.html" import icon %}
+<div class="drawer-wrap" data-drawer>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1">
+    <div class="dlg-head"><h2 id="drawer-title"><code>{{ r.tool }}</code> <span class="badge {{ {'ok': 'ok', 'error': 'bad', 'refused': 'bad', 'waiting': 'on'}.get(r.outcome, '') }}">{{ r.outcome }}</span></h2>
+      <button type="button" class="btn ghost icon-only" data-drawer-close aria-label="Close">{{ icon('x') }}</button></div>
+    <div class="drawer-body">
+      <dl class="facts">
+        <div><dt>Time</dt><dd>{{ r.ts | ts }} ({{ r.ts | ago }})</dd></div>
+        <div><dt>Client</dt><dd>{{ r.client or 'not given' }}</dd></div>
+        <div><dt>Environment</dt><dd>{{ r.profile or '—' }}</dd></div>
+        <div><dt>Rows returned</dt><dd>{{ '—' if r.rows_returned is none else r.rows_returned }}</dd></div>
+        <div><dt>Size</dt><dd>{{ '—' if r.result_size is none else r.result_size ~ ' bytes' }}</dd></div>
+        <div><dt>Duration</dt><dd>{{ '—' if r.duration_ms is none else r.duration_ms ~ ' ms' }}</dd></div>
+        <div><dt>Call</dt><dd>#{{ r.id }}</dd></div>
+      </dl>
+      {% if r.error %}<h3>Error</h3><div class="msg err">{{ r.error }}</div>{% endif %}
+      <h3>Arguments <small class="muted">(secrets hidden)</small></h3>
+      <pre class="mcp-code" tabindex="0">{{ r.args_pretty }}</pre>
+      <div class="row"><button type="button" class="btn secondary small" data-copy="{{ r.args_pretty }}">{{ icon('copy') }} Copy arguments</button></div>
+    </div>
+  </aside>
+</div>

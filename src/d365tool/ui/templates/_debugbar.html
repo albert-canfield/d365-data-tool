@@ -1,0 +1,14 @@
+{% from "_ui.html" import icon %}
+<div class="card debugbar" id="debugbar" role="toolbar" aria-label="Run controls" hidden>
+  <span class="dbg-dot" aria-hidden="true"></span>
+  <strong data-dbg-title>Run</strong>
+  <span class="badge" data-dbg-state>running</span>
+  <span class="muted dbg-where" data-dbg-where></span>
+  <span class="spacer"></span>
+  <button type="button" class="small" data-dbg-cmd="resume" title="Continue to the next breakpoint (F8)">{{ icon('play') }} Continue</button>
+  <button type="button" class="secondary small" data-dbg-cmd="step" title="Go on past this breakpoint once (F10)">{{ icon('arrow-right') }} Step</button>
+  <button type="button" class="secondary small" data-dbg-cmd="pause" title="Hold at the next task / node">&#10074;&#10074; Pause</button>
+  <button type="button" class="ghost small danger-text" data-dbg-cmd="stop" title="Stop; the run can be resumed later">{{ icon('x-circle') }} Stop</button>
+  <a class="btn ghost small" data-dbg-runlink href="#">Open run</a>
+  <button type="button" class="ghost small icon-only" data-dbg-close aria-label="Hide the run controls" title="Hide">{{ icon('x') }}</button>
+</div>

@@ -1,0 +1,13 @@
+sql: |
+  SELECT statecode, COUNT(*) AS n FROM contact GROUP BY statecode
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='contact'>
+      <attribute name='statecode' alias='statecode' groupby='true'/>
+      <attribute name='contactid' alias='n' aggregate='count'/>
+    </entity>
+  </fetch>
+odata: contacts?$apply=groupby((statecode),aggregate($count as n))
+columns:
+- statecode: statecode
+- n: n

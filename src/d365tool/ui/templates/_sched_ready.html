@@ -1,0 +1,12 @@
+{% from "_ui.html" import icon %}
+{% set ICONS = {'ok': 'check-circle', 'warn': 'alert', 'bad': 'x-circle', 'info': 'info'} %}
+<ul class="sched-checks">
+{% for c in checks %}
+  <li class="sched-c st-{{ c.status }}" data-check="{{ c.key }}">
+    <span class="sched-ci" title="{{ c.status }}">{{ icon(ICONS[c.status]) }}<span class="sr-only">{{ c.status }}</span></span>
+    <span class="sched-cl">{{ c.label }}</span>
+    <span class="sched-cd">{{ c.detail }}
+      {% if c.items %}<span class="sched-ci-items">{% for it in c.items %}<small>{% if it.startswith('sudo ') %}<code>{{ it }}</code>{% else %}{{ it }}{% endif %}</small>{% endfor %}</span>{% endif %}</span>
+  </li>
+{% endfor %}
+</ul>

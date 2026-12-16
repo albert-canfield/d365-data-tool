@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty %}
+{% from "_fieldhelp.html" import field_help %}
+{% block title %}MCP log - D365 Data Tools{% endblock %}
+{% set crumbs = [('Integrations', None), ('MCP', '/integrations/mcp'), ('MCP log', None)] %}
+{% block body %}
+<div class="page mcp-log-page">
+{% call page_header('MCP log', 'Every call from MCP clients: who called which tool on which environment, with what arguments (secrets hidden), how much came back and how it ended.') %}
+  <a class="btn secondary" href="/integrations/mcp/log/export.csv{{ '?' ~ query if query }}" download>{{ icon('download') }} Export CSV</a>
+  <a class="btn secondary" href="/integrations/mcp">{{ icon('sliders') }} MCP settings</a>
+{% endcall %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+{% if not s.active %}<div class="banner info">{{ icon('info') }}<span>MCP access is inactive, so no new calls arrive. <a href="/integrations/mcp">Turn it on</a>.</span></div>{% endif %}
+
+<form class="card mcp-filters" method="get" action="/integrations/mcp/log" hx-get="/integrations/mcp/log/rows" hx-target="#mcp-log-body" hx-trigger="change, input from:#mcp-q delay:300ms, submit" hx-push-url="false" role="search" aria-label="Filter the log">
+  <label>Environment
+    <select name="env"><option value="">All</option>{% for v in env_values %}<option {{ 'selected' if v == q.env }}>{{ v }}</option>{% endfor %}</select></label>
+  <label>Tool
+    <select name="tool"><option value="">All</option>{% for v in tool_values %}<option {{ 'selected' if v == q.tool }}>{{ v }}</option>{% endfor %}</select></label>
+  <label>Outcome
+    <select name="outcome"><option value="">All</option>{% for v in outcomes %}<option {{ 'selected' if v == q.outcome }}>{{ v }}</option>{% endfor %}</select></label>
+  <label>From<input type="date" name="from" value="{{ q.from }}"></label>
+  <label>To<input type="date" name="to" value="{{ q.to }}"></label>
+  <label class="mcp-q">Search<input id="mcp-q" type="search" name="q" value="{{ q.q }}" placeholder="Arguments, errors, client" autocomplete="off"></label>
+  <label class="check mcp-tail"><input type="checkbox" id="mcp-tail" name="tail" value="1"> Live tail</label>
+</form>
+
+<div id="mcp-log-body" hx-get="/integrations/mcp/log/rows" hx-include=".mcp-filters" hx-trigger="every 3s [document.getElementById('mcp-tail').checked]">
+{% include "_mcp_log_rows.html" %}
+</div>
+
+<section class="card mcp-retention" aria-labelledby="mcp-ret-title">
+  <div class="card-head"><h2 id="mcp-ret-title">Retention</h2></div>
+  <form class="row" hx-post="/integrations/mcp/log/settings" hx-target="#mcp-ret-msg" data-toast-next="Retention saved; older calls were removed.">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="mcp-ret" class="mcp-ret-label">Keep calls for{{ field_help('mcp.retention_days', 'mcp-ret', title='Log retention') }}</label>
+    <input id="mcp-ret" class="narrow" type="number" name="retention_days" min="1" max="3650" value="{{ s.retention_days }}" required> <span>days</span>
+    <button type="submit" class="secondary">Save and prune</button>
+    <span id="mcp-ret-msg" class="muted">{% if pruned %}{{ pruned }} older call{{ 's' if pruned != 1 }} removed just now.{% endif %}</span>
+  </form>
+</section>
+<div id="mcp-drawer"></div>
+</div>
+{% endblock %}

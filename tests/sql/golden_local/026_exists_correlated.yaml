@@ -1,0 +1,20 @@
+sql: SELECT c.fullname FROM contact c WHERE EXISTS (SELECT 1 FROM account a WHERE a.primarycontactid =
+  c.contactid)
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - primarycontactid
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='primarycontactid' />\n  </entity>\n\
+    </fetch>\n"
+- table: __t2
+  aggregate: false
+  columns:
+  - contactid
+  - fullname
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='contactid' />\n    <attribute name='fullname'\
+    \ />\n  </entity>\n</fetch>\n"
+local: SELECT c.fullname AS fullname FROM __t2 AS c WHERE EXISTS(SELECT 1 AS [1] FROM __t1 AS a WHERE
+  a.primarycontactid = c.contactid)
+columns:
+- fullname

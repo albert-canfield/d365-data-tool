@@ -1,0 +1,3 @@
+<ol class="wsteps" aria-label="Load wizard steps">
+  {% for s in wizard_steps %}<li class="{{ 'done' if loop.index0 < step else 'cur' if loop.index0 == step else '' }}"{{ ' aria-current="step"' | safe if loop.index0 == step }}>{{ s }}</li>{% endfor %}
+</ol>

@@ -1,0 +1,263 @@
+"""Job run / dry-run reports: a rich table for the terminal and `dryrun.md` for the log folder."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any
+
+from rich.console import Console
+from rich.markup import escape
+from rich.table import Table
+
+from d365tool.jobs.runner import PLACEHOLDER_PREFIX, DestinationReport, JobReport
+
+OPS = ("create", "update", "upsert", "delete", "append", "write")
+
+
+def _when(ts: float | None) -> str:
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else ""
+
+
+def _cell(v: Any) -> str:
+    return str(v).replace("|", "\\|").replace("\n", " ")
+
+
+def _ops(d: DestinationReport) -> list[int]:
+    return [d.counts.get(k, 0) for k in OPS]
+
+
+def reconciled_line(rep: JobReport) -> str:
+    """ "Reconciled ✓" when every destination accounted for every input row."""
+    flag = rep.reconciled
+    if flag is None:
+        return "Reconciled: n/a (no destination checked)"
+    if flag:
+        return "Reconciled ✓ (every input row is written, unchanged, skipped, rejected or filtered)"
+    bad = [d.label for d in rep.destinations if d.reconciled is False]
+    return "Reconciled ✗ (" + ", ".join(bad) + ")"
+
+
+def render_markdown(rep: JobReport) -> str:
+    kind = "Dry run" if rep.dry_run else "Run"
+    out = [
+        f"# {kind}: {rep.job}",
+        "",
+        f"Profile `{rep.profile}`, run {rep.run_id}, started {_when(rep.started_at)}, "
+        f"status **{rep.status}**.",
+    ]
+    if rep.dry_run:
+        out += [
+            "",
+            "Nothing was written to Dataverse or to output files. Dataverse sources were read "
+            "for real. Records a create would make carry placeholder ids starting "
+            f"`{PLACEHOLDER_PREFIX}` so that later destinations could be planned.",
+        ]
+    if rep.vars:
+        out += ["", "Vars: " + ", ".join(f"`{k}={v}`" for k, v in rep.vars.items())]
+    if rep.resumed:
+        out += ["", f"Resumed; done earlier and skipped: {', '.join(rep.skipped_nodes) or 'none'}."]
+    out += ["", reconciled_line(rep)]
+    if rep.errors:
+        out += ["", "## Errors", ""] + [f"- {_cell(e)}" for e in rep.errors]
+    if rep.warnings:
+        out += ["", "## Warnings", ""] + [f"- {_cell(w)}" for w in rep.warnings]
+    out += [
+        "",
+        "## Sources",
+        "",
+        "| Source | Type | Rows | Keys | Requests |",
+        "|---|---|---|---|---|",
+    ]
+    for name, s in rep.sources.items():
+        out.append(
+            f"| {name} | {s.get('type', '')} | {s.get('rows', '')} | {s.get('keys', '')} | "
+            f"{s.get('pages', '')} |"
+        )
+    out += ["", "## Steps", "", "| Step | Rows |", "|---|---|"]
+    out += [f"| {k} | {v} |" for k, v in rep.steps.items()]
+    out += [
+        "",
+        "## Destinations",
+        "",
+        "| # | Destination | Target | Action | Status | Rows | Selected | Create | Update "
+        "| Upsert | Delete | Append | Write | Skip | Invalid | Failed | Written "
+        "| Placeholder ids |",
+        "|" + "---|" * 18,
+    ]
+    for d in rep.destinations:
+        ph = f"{d.placeholders_made} made" if d.placeholders_made else ""
+        if d.placeholder_rows:
+            ph += (", " if ph else "") + f"{d.placeholder_rows} rows use them"
+        out.append(
+            "| "
+            + " | ".join(
+                _cell(x)
+                for x in [
+                    d.index + 1,
+                    d.label,
+                    d.target,
+                    d.action or "",
+                    d.status,
+                    d.rows_in,
+                    d.rows_selected,
+                    *_ops(d),
+                    d.skipped,
+                    d.invalid,
+                    d.failed,
+                    d.written,
+                    ph,
+                ]
+            )
+            + " |"
+        )
+    if rep.checks:
+        out += [
+            "",
+            "## Checks",
+            "",
+            "| Table | Check | Severity | Result | Detail |",
+            "|---|---|---|---|---|",
+        ]
+        for c in rep.checks:
+            mark = "pass" if c.passed else "FAIL"
+            detail = c.message + (f" (sample: `{c.sample_file}`)" if c.sample_file else "")
+            out.append(
+                f"| {_cell(c.table or c.node)} | {_cell(c.check)} | {c.severity} | {mark} | "
+                f"{_cell(detail)} |"
+            )
+    recon = [d for d in rep.destinations if d.reconciliation]
+    if recon:
+        out += [
+            "",
+            "## Reconciliation",
+            "",
+            "| Destination | Input | Filtered | Written | Unchanged | Skipped | Rejected "
+            "| Not sent | OK |",
+            "|" + "---|" * 9,
+        ]
+        for d in recon:
+            r = d.reconciliation
+            vals = [r.get(k, 0) for k in ("input", "filtered", "written", "unchanged")]
+            vals += [r.get(k, 0) for k in ("skipped", "rejected", "not_sent")]
+            out.append(
+                f"| {_cell(d.label)} | "
+                + " | ".join(str(v) for v in vals)
+                + f" | {'✓' if d.reconciled else '✗'} |"
+            )
+    for d in rep.destinations:
+        if d.verify is not None:
+            v = d.verify
+            out += [
+                "",
+                f"Verify {_cell(d.label)}: {v.get('present', 0)} written records found, "
+                f"{v.get('missing', 0)} missing, {v.get('sampled', 0)} sampled, "
+                f"{len(v.get('differences') or [])} differences.",
+            ]
+    for d in rep.destinations:
+        if not (d.warnings or d.errors or d.first_invalid or d.samples):
+            continue
+        out += ["", f"### {d.index + 1}. {d.label}", ""]
+        out += [f"- **Error:** {_cell(e)}" for e in d.errors]
+        out += [f"- Warning: {_cell(w)}" for w in d.warnings]
+        if d.first_invalid:
+            out += [
+                "",
+                f"First invalid rows (of {d.invalid}):",
+                "",
+                "| Row | Code | Message |",
+                "|---|---|---|",
+            ]
+            out += [
+                f"| {i['row']} | {_cell(i['code'])} | {_cell(i['message'])} |"
+                for i in d.first_invalid
+            ]
+        if d.samples:
+            out += ["", "Sample payloads:", "", "```json"]
+            out += [json.dumps(s, default=str) for s in d.samples]
+            out += ["```"]
+    out += ["", f"Database with every table: `{rep.database}`", ""]
+    return "\n".join(out)
+
+
+def print_report(rep: JobReport, console: Console) -> None:
+    colour = {
+        "ok": "green",
+        "planned": "green",
+        "completed_with_errors": "yellow",
+        "stopped": "yellow",
+    }.get(rep.status, "red")
+    kind = "Dry run" if rep.dry_run else "Run"
+    src = Table(title=f"{kind} {rep.run_id} of {rep.job} ({rep.profile}): sources and steps")
+    for c in ("Table", "Kind", "Rows", "Requests"):
+        src.add_column(c, justify="right" if c in ("Rows", "Requests") else "left")
+    for name, s in rep.sources.items():
+        src.add_row(
+            name, f"source ({s.get('type')})", str(s.get("rows", "")), str(s.get("pages", ""))
+        )
+    for name, n in rep.steps.items():
+        src.add_row(name, "step", str(n), "")
+    console.print(src)
+    t = Table(title=f"Destinations: [{colour}]{rep.status}[/{colour}]")
+    t.add_column("#", justify="right")
+    t.add_column("Destination")
+    t.add_column("Target")
+    t.add_column("Status")
+    for c in ("Rows", "Create", "Update", "Upsert", "Delete", "File", "Skip", "Invalid", "Failed"):
+        t.add_column(c, justify="right")
+    t.add_column("Placeholders")
+    for d in rep.destinations:
+        c = d.counts
+        ph = ""
+        if d.placeholders_made:
+            ph = f"{d.placeholders_made} made"
+        if d.placeholder_rows:
+            ph += (", " if ph else "") + f"{d.placeholder_rows} used"
+        t.add_row(
+            str(d.index + 1),
+            escape(d.label),
+            escape(f"{d.action or ''} {d.target}".strip()),
+            d.status,
+            str(d.rows_selected),
+            *(str(c.get(k, 0) or "") for k in ("create", "update", "upsert", "delete")),
+            str((c.get("append", 0) + c.get("write", 0)) or ""),
+            str(d.skipped or ""),
+            str(d.invalid or ""),
+            str(d.failed or ""),
+            ph,
+        )
+    console.print(t)
+    for d in rep.destinations:
+        for e in d.errors:
+            console.print(f"[red]Error[/red] {escape(d.label)}: {escape(e)}", soft_wrap=True)
+        for w in d.warnings:
+            console.print(
+                f"[yellow]Warning[/yellow] {escape(d.label)}: {escape(w)}", soft_wrap=True
+            )
+        for i in d.first_invalid[:5]:
+            console.print(
+                escape(f"  invalid row {i['row']}: {i['code']}: {i['message']}"), soft_wrap=True
+            )
+    if rep.checks:
+        ct = Table(title="Checks")
+        for c in ("Table", "Check", "Severity", "Result", "Detail"):
+            ct.add_column(c)
+        for c in rep.checks:
+            res = "[green]pass[/green]" if c.passed else "[red]FAIL[/red]"
+            ct.add_row(
+                escape(c.table or c.node), escape(c.check), c.severity, res, escape(c.message)
+            )
+        console.print(ct)
+    for w in rep.warnings:
+        console.print(f"[yellow]Warning:[/yellow] {escape(w)}", soft_wrap=True)
+    for e in rep.errors:
+        if not any(e.endswith(x) for d in rep.destinations for x in d.errors):
+            console.print(f"[red]Error:[/red] {escape(e)}", soft_wrap=True)
+    line = reconciled_line(rep)
+    style = "green" if rep.reconciled else "red" if rep.reconciled is False else "dim"
+    console.print(f"[{style}]{escape(line)}[/{style}]", soft_wrap=True)
+    if rep.status == "stopped":
+        console.print(
+            f"Stopped; continue with: d365 run <job file> --resume {rep.run_id}", soft_wrap=True
+        )
+    console.print(f"Logs: {escape(rep.log_dir)}", soft_wrap=True)

@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% from "_fieldhelp.html" import field_help %}
+{% block title %}New load - D365 Data Tools{% endblock %}
+{% set crumbs = [('Jobs', '/jobs' ~ ('?profile=' ~ (profile | urlencode) if profile else '')), ('New load', None)] %}
+{% block body %}
+{% set pq = ('&profile=' ~ (profile | urlencode)) if profile else '' %}
+{% set jq = 'job=' ~ (ref | urlencode) ~ pq if ref else '' %}
+<div class="page form">
+{% call page_header('Load a file into Dataverse', 'Six short steps: pick a file, choose the table, map the columns, decide how rows match, try it, save it as a job.') %}{% endcall %}
+{% include "_wizard_steps.html" %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+
+{% if step == 0 %}
+<form method="post" action="/wizard/start{{ '?profile=' ~ (profile | urlencode) if profile }}" enctype="multipart/form-data" class="card form-card step-card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">1. Pick the file</span><span class="fsec-desc">A CSV or Excel workbook. The first row holds the column names.</span></legend>
+    <div class="grid">
+      {% if files %}
+      <label>A file already in the jobs folder
+        <select name="path"><option value="">(choose)</option>{% for f in files %}<option>{{ f }}</option>{% endfor %}</select>
+        <small class="help">{{ files | length }} file{{ '' if files | length == 1 else 's' }} found.</small></label>
+      {% endif %}
+      <label>Upload one (saved under <code>data/</code> in the jobs folder)
+        <input type="file" name="file" accept=".csv,.xlsx,.xlsm"></label>
+    </div>
+  </fieldset>
+  <div class="form-actions">
+    <a class="btn ghost" href="/jobs{{ '?profile=' ~ (profile | urlencode) if profile }}">Cancel</a>
+    <button type="submit">Next: target {{ icon('arrow-right') }}</button>
+  </div>
+</form>
+
+{% elif step == 1 %}
+<form method="post" action="/wizard/target?{{ jq }}" class="card form-card step-card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">2. Where should the rows go?</span>
+      {% if pv %}<span class="fsec-desc">File <code>{{ op.data.sources.input.path }}</code>: {{ pv.total }} rows, {{ pv.columns | length }} columns.</span>{% endif %}</legend>
+    {% if pv %}<div class="tablewrap limit preview-mini"><table>
+      <thead><tr>{% for h in pv.columns %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for r in pv.rows[:5] %}<tr>{% for v in r %}<td>{{ '' if v is none else v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>{% endif %}
+    <div class="grid">
+      <label>Environment
+        <select name="profile" hx-get="/jobs/meta/entities" hx-trigger="change" hx-target="#dl-entities" hx-include="this">
+          {% for n in profiles %}<option {{ 'selected' if n == profile }}>{{ n }}</option>{% endfor %}</select></label>
+      <label>Table <span class="req" aria-hidden="true">*</span>
+        <input name="entity" list="dl-entities" required value="{{ d.entity or '' }}" placeholder="contact" spellcheck="false">
+        <small class="help">The logical name; start typing for suggestions.</small></label>
+      <label>Action
+        <select name="action">{% for a in ('create', 'update', 'upsert', 'delete') %}<option {{ 'selected' if a == (d.action or 'create') }}>{{ a }}</option>{% endfor %}</select></label>
+      <label>Job name <input name="name" value="{{ op.data.job }}"></label>
+    </div>
+    <datalist id="dl-entities" hx-get="/jobs/meta/entities{{ '?profile=' ~ (profile | urlencode) if profile }}" hx-trigger="load" hx-swap="innerHTML"></datalist>
+  </fieldset>
+  <div class="form-actions">
+    <span class="note">Matching columns are mapped automatically; you check them next.</span>
+    <a class="btn ghost" href="/wizard{{ '?profile=' ~ (profile | urlencode) if profile }}">Back</a>
+    <button type="submit">Next: mapping {{ icon('arrow-right') }}</button>
+  </div>
+</form>
+
+{% elif step == 3 %}
+{% set m = d.match or {} %}
+<form method="post" action="/wizard/match?{{ jq }}" class="card form-card step-card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">4. How rows find existing records</span><span class="fsec-desc">Updates, upserts and deletes need a way to find the record each row is about.</span></legend>
+    <div class="grid">
+      <label>Action
+        <select name="action">{% for a in ('create', 'update', 'upsert', 'delete') %}<option {{ 'selected' if a == d.action }}>{{ a }}</option>{% endfor %}</select></label>
+      <label>When a row fails
+        <select name="errors">{% set em = (d.errors or {}).mode or 'fail' %}
+          <option value="fail" {{ 'selected' if em == 'fail' }}>stop the load</option>
+          <option value="redirect" {{ 'selected' if em == 'redirect' }}>keep going, log the failed rows</option>
+          <option value="ignore" {{ 'selected' if em == 'ignore' }}>keep going, only count them</option></select></label>
+    </div>
+    <div role="radiogroup" aria-label="Match existing records by">
+      <label class="choice"><input type="radio" name="match" value="none" {{ 'checked' if not (m.primary_key or m.alternate_key or m.fields) }}>
+        <span class="choice-body"><strong>Nothing</strong><small class="help">Create only; every row becomes a new record.</small></span></label>
+      <label class="choice"><input type="radio" name="match" value="primary_key" {{ 'checked' if m.primary_key }}>
+        <span class="choice-body"><strong>The record id column</strong>
+          <input name="primary_key" value="{{ m.primary_key or (meta.primary_id_attribute if meta else '') }}" aria-label="Record id column"></span></label>
+      <label class="choice"><input type="radio" name="match" value="alternate_key" {{ 'checked' if m.alternate_key }}>
+        <span class="choice-body"><strong>An alternate key</strong>
+          <select name="key_name" aria-label="Alternate key">{% for k in (meta['keys'] if meta else []) %}<option value="{{ k.logical_name }}" {{ 'selected' if k.logical_name == m.key_name }}>{{ k.logical_name }} ({{ k.key_attributes | join(', ') }})</option>{% else %}<option value="">(this table has no alternate keys)</option>{% endfor %}</select></span></label>
+      <label class="choice"><input type="radio" name="match" value="fields" {{ 'checked' if m.fields }}>
+        <span class="choice-body"><strong>Fields</strong>{{ field_help('destination.dataverse.match.fields', 'wiz-match-fields', 'strlist', 'Fields to match on') }}<small class="help">Looked up before writing.</small>
+          <input id="wiz-match-fields" name="fields" value="{{ (m.fields | join(', ')) if m.fields is not string else m.fields }}" placeholder="emailaddress1" aria-label="Fields to match on"></span></label>
+    </div>
+  </fieldset>
+  <div class="form-actions">
+    <a class="btn ghost" href="/wizard/mapping?{{ jq }}">Back</a>
+    <button type="submit">Next: dry run {{ icon('arrow-right') }}</button>
+  </div>
+</form>
+
+{% elif step == 4 %}
+<section class="card form-card step-card">
+  <div class="fsec">
+    <div class="fsec-head"><span class="fsec-title">5. Dry run</span>
+      <span class="fsec-desc">Reads the file and plans every write against <strong>{{ profile }}</strong> without changing anything:
+      {{ d.action }} <code>{{ d.entity }}</code>, {{ (d.columns or {}) | length }} mapped field(s).</span></div>
+    <div class="row" style="clear:both"><button class="secondary" hx-post="/jobs/dryrun?{{ jq }}" hx-target="#out">{{ icon('flask') }} Dry run</button></div>
+    <div id="out">{% if task %}<div hx-get="/jobs/task/{{ task.id }}" hx-trigger="load" hx-swap="outerHTML"></div>{% endif %}</div>
+  </div>
+</section>
+<form method="post" action="/wizard/save?{{ jq }}" class="card form-card step-card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <fieldset class="fsec">
+    <legend><span class="fsec-title">6. Save as a job</span><span class="fsec-desc">Saved jobs open in the designer, where Run writes for real (the environment needs writes allowed).</span></legend>
+    <label style="max-width:28rem">Job name <span class="req" aria-hidden="true">*</span><input name="name" required value="{{ op.data.job }}"></label>
+  </fieldset>
+  <div class="form-actions">
+    <a class="btn ghost" href="/wizard/match?{{ jq }}">Back</a>
+    <button type="submit">{{ icon('check') }} Save job</button>
+  </div>
+</form>
+{% endif %}
+</div>
+{% endblock %}

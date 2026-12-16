@@ -1,0 +1,17 @@
+<section class="card" data-step="3">
+  <div class="card-head"><h2>3. You're connected</h2></div>
+  {% if info %}
+  <div class="msg ok">Connection <strong>{{ name }}</strong> added. Signed in as <strong>{{ info.fullname or info.user_id or '?' }}</strong>
+    &middot; business unit {{ info.business_unit or info.business_unit_id or '?' }}
+    &middot; organisation {{ info.organization or info.organization_id or '?' }}</div>
+  {% else %}
+  <div class="msg warn">Connection <strong>{{ name }}</strong> was added, but the test didn't pass: {{ test_error }}. You can test it again from the Connections page.</div>
+  {% endif %}
+  <p class="muted">It's read-only. Writes can be switched on later on the Connections page.</p>
+  <div class="startgrid">
+    <a class="startcard" href="/explorer?profile={{ name | urlencode }}"><strong>Open Explorer</strong><span>Browse tables, columns and choices.</span></a>
+    <a class="startcard" href="/wizard?profile={{ name | urlencode }}"><strong>Create your first job</strong><span>Load a CSV or Excel file step by step.</span></a>
+    <a class="startcard" href="/jobs?profile={{ name | urlencode }}&amp;import=ssis"><strong>Import an SSIS project</strong><span>Turn existing packages into jobs.</span></a>
+  </div>
+  <p><a href="/?profile={{ name | urlencode }}">Go to Home</a> &middot; <a href="/welcome">Add another environment</a> &middot; <a href="/connections">Manage environments</a></p>
+</section>

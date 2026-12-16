@@ -1,0 +1,13 @@
+sql: |
+  SELECT statuscode AS status, COUNT(*) AS n FROM contact GROUP BY statuscode
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='contact'>
+      <attribute name='statuscode' alias='status' groupby='true'/>
+      <attribute name='contactid' alias='n' aggregate='count'/>
+    </entity>
+  </fetch>
+odata: contacts?$apply=groupby((statuscode),aggregate($count as n))
+columns:
+- status: status
+- n: n

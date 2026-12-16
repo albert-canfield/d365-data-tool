@@ -1,0 +1,15 @@
+sql: SELECT ownerid, SUM(revenue) / COUNT(*) AS avgrev FROM account GROUP BY ownerid
+scans:
+- table: __t1
+  aggregate: true
+  columns:
+  - g0
+  - a0
+  - a1
+  fetchxml: "<fetch aggregate='true'>\n  <entity name='account'>\n    <attribute name='ownerid' alias='g0'\
+    \ groupby='true' />\n    <attribute name='revenue' alias='a0' aggregate='sum' />\n    <attribute name='accountid'\
+    \ alias='a1' aggregate='count' />\n  </entity>\n</fetch>\n"
+local: SELECT __s1.g0 AS ownerid, __s1.a0 / __s1.a1 AS avgrev FROM __t1 AS __s1
+columns:
+- ownerid
+- avgrev

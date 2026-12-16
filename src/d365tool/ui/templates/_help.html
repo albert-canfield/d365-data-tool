@@ -1,0 +1,12 @@
+<aside id="help" class="card helpdrawer" hidden aria-label="Syntax help" data-topic="{{ help_topic }}">
+  <div class="helphead">
+    <strong>Syntax help</strong>
+    <span class="seg" role="group" aria-label="Language">
+      <button type="button" class="ghost small" data-help-topic="sql" aria-pressed="{{ 'true' if help_topic == 'sql' else 'false' }}">SQL</button>
+      <button type="button" class="ghost small" data-help-topic="fetchxml" aria-pressed="{{ 'true' if help_topic == 'fetchxml' else 'false' }}">FetchXML</button>
+    </span>
+    <button type="button" class="ghost small" data-help-close aria-label="Close syntax help">Close</button>
+  </div>
+  <input type="search" placeholder="Search help" aria-label="Search help" data-help-search>
+  <div class="helpbody" data-help-body aria-live="polite"></div>
+</aside>

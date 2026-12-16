@@ -1,0 +1,9 @@
+<div class="sched-log">
+{% for p in parts %}
+  <p class="sched-next-label"><code>{{ p.path }}</code></p>
+  <pre class="events">{{ p.text or '(empty)' }}</pre>
+{% else %}
+  <p class="muted">No log yet for {{ s.name }}. It is written on the first run.</p>
+{% endfor %}
+  <button type="button" class="ghost small" onclick="this.closest('.sched-log').remove()">Close</button>
+</div>

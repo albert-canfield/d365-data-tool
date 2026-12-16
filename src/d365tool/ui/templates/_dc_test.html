@@ -1,0 +1,2 @@
+<div class="msg {{ 'ok' if ok else 'err' }} compact" role="{{ 'status' if ok else 'alert' }}">{{ message }}</div>
+<span hidden data-toast data-toast-kind="{{ 'ok' if ok else 'err' }}">{{ name }}: {{ 'the connection works.' if ok else 'the test failed.' }}</span>

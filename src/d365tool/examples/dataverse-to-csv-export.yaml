@@ -1,0 +1,40 @@
+# Export active accounts to CSV with FetchXML
+# A FetchXML source, one SQL step to tidy the rows, and a CSV file as the destination.
+job: contoso-accounts-export
+description: Write the active accounts of a region to out/accounts.csv.
+profile: dev
+vars:
+  region: north
+sources:
+  accounts:
+    type: dataverse
+    fetchxml: |
+      <fetch>
+        <entity name="account">
+          <attribute name="accountid" />
+          <attribute name="name" />
+          <attribute name="address1_city" />
+          <attribute name="revenue" />
+          <filter>
+            <condition attribute="statecode" operator="eq" value="0" />
+          </filter>
+          <order attribute="name" />
+        </entity>
+      </fetch>
+    checks:
+      - {type: row_count, min: 1, severity: warn}
+steps:
+  - name: tidy
+    sql: |
+      SELECT accountid AS id, name, address1_city AS city, revenue
+      FROM accounts
+      WHERE revenue IS NULL OR revenue >= 0
+destinations:
+  - type: csv
+    from: tidy
+    path: out/accounts.csv
+    columns:
+      Id: id
+      Name: name
+      City: city
+      Revenue: revenue

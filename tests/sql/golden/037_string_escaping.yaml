@@ -1,0 +1,13 @@
+sql: |
+  SELECT fullname FROM contact WHERE lastname = 'O''Brien' AND jobtitle = 'R&D <lead> "x"'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='lastname' operator='eq' value='O&apos;Brien'/>
+        <condition attribute='jobtitle' operator='eq' value='R&amp;D &lt;lead&gt; &quot;x&quot;'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=lastname eq 'O''Brien' and jobtitle eq 'R%26D <lead> "x"'

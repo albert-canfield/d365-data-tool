@@ -1,0 +1,42 @@
+# Copy to .github/workflows/d365-nightly.yml. Uses GitHub OIDC (federated credential), so no
+# client secret is stored: add a federated credential for this repo on the app registration,
+# and add the app as an application user in the Dataverse environment.
+name: d365-nightly
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    concurrency: d365-nightly
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: Run jobs
+        env:
+          D365TOOL_PROFILE_PROD_URL: ${{ vars.D365_URL }}
+          D365TOOL_PROFILE_PROD_AUTH: workload-identity
+          D365TOOL_PROFILE_PROD_TENANT: ${{ vars.D365_TENANT }}
+          D365TOOL_PROFILE_PROD_CLIENT_ID: ${{ vars.D365_CLIENT_ID }}
+          D365TOOL_PROFILE_PROD_ALLOW_WRITES: "true"
+        run: |
+          # Exchange the GitHub OIDC token for the federated assertion.
+          export D365TOOL_OIDC_TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | python -c "import sys,json;print(json.load(sys.stdin)['value'])")
+          D365TOOL_PROFILE_PROD_FEDERATED_TOKEN_ENV=D365TOOL_OIDC_TOKEN \
+          d365 run-all jobs/ --profile prod --yes --continue-on-error --logs runs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: run-logs
+          path: runs

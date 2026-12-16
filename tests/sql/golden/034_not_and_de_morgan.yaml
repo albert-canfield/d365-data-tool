@@ -1,0 +1,13 @@
+sql: |
+  SELECT fullname FROM contact WHERE NOT (statecode = 0 AND numberofchildren > 2)
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter type='or'>
+        <condition attribute='statecode' operator='ne' value='0'/>
+        <condition attribute='numberofchildren' operator='le' value='2'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=(statecode ne 0 or numberofchildren le 2)

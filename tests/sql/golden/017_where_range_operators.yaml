@@ -1,0 +1,15 @@
+sql: |
+  SELECT name FROM account WHERE revenue > 1000 AND revenue <= 50000 AND numberofemployees >= 10 AND numberofemployees < 500
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='revenue' operator='gt' value='1000'/>
+        <condition attribute='revenue' operator='le' value='50000'/>
+        <condition attribute='numberofemployees' operator='ge' value='10'/>
+        <condition attribute='numberofemployees' operator='lt' value='500'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$filter=revenue gt 1000 and revenue le 50000 and numberofemployees ge 10 and numberofemployees lt 500

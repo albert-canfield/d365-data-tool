@@ -1,0 +1,18 @@
+sql: SELECT DATEADD(day, 30, createdon) AS due, DATEDIFF(day, createdon, GETDATE()) AS age, DATEPART(quarter,
+  createdon) AS q, YEAR(createdon) AS y, MONTH(createdon) AS m, DAY(createdon) AS d FROM contact
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - createdon
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='createdon' />\n  </entity>\n</fetch>\n"
+local: SELECT DATEADD(DAY, 30, contact.createdon) AS due, DATEDIFF(DAY, CAST(contact.createdon AS DATETIME2),
+  CAST(GETDATE() AS DATETIME2)) AS age, DATEPART(quarter, contact.createdon) AS q, YEAR(contact.createdon)
+  AS y, MONTH(contact.createdon) AS m, DAY(contact.createdon) AS d FROM __t1 AS contact
+columns:
+- due
+- age
+- q
+- y
+- m
+- d

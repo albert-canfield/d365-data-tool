@@ -1,0 +1,11 @@
+sql: |
+  SELECT fullname, createdon FROM contact ORDER BY 2 DESC
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <attribute name='createdon'/>
+      <order attribute='createdon' descending='true'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname,createdon&$orderby=createdon desc

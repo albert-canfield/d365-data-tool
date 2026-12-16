@@ -1,0 +1,127 @@
+/* Control-flow designer and the run debugger (job and flow designers).
+   Neutral borders only: status shows in badges, icons and text. */
+
+:root { --k-flow: #5a64c8; --dbg: #b86e00; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --k-flow: #9aa2f0; --dbg: #f0a93c; } }
+:root[data-theme="dark"] { --k-flow: #9aa2f0; --dbg: #f0a93c; }
+
+.badge.kind-flow { background: color-mix(in srgb, var(--k-flow) 14%, transparent); color: var(--k-flow); }
+.badge.kind-job { background: var(--surface-3); color: var(--fg-2); }
+.badge.kind-flow svg.i, .badge.kind-job svg.i { width: 11px; height: 11px; }
+.dz-name { font-size: 14px; }
+.inline-select { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.inline-select select { height: var(--ctl-h-s); font-size: 12.5px; }
+.runbar { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+
+/* task type colours (icon tile and palette swatch only) */
+.k-t-job { --kc: var(--k-dv); } .k-t-process, .k-t-script { --kc: var(--k-py); }
+.k-t-sql, .k-t-http { --kc: var(--k-step); } .k-t-file, .k-t-wait { --kc: var(--k-file); }
+.k-t-mail { --kc: var(--k-dest); } .k-t-set { --kc: var(--k-xf); }
+.k-t-fail { --kc: var(--err-fg); } .k-t-succeed { --kc: var(--ok-fg); }
+.k-t-sequence, .k-t-foreach, .k-t-for, .k-t-if, .k-t-parallel { --kc: var(--k-flow); }
+.pal-item .ficon { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 5px;
+  background: color-mix(in srgb, var(--kc) 13%, transparent); color: var(--kc); flex: 0 0 20px; }
+.pal-item .ficon svg.i { width: 13px; height: 13px; }
+
+/* containers */
+svg.flowdag .gbox { fill: color-mix(in srgb, var(--surface-2) 70%, transparent); stroke: var(--line-strong); stroke-width: 1; }
+svg.flowdag .fgroup .fgroup .gbox { fill: color-mix(in srgb, var(--surface-3) 45%, transparent); }
+svg.flowdag .gheadbg { fill: transparent; stroke: none; }
+svg.flowdag .ghead { cursor: pointer; outline: none; }
+svg.flowdag .ghead:hover .gheadbg, svg.flowdag .ghead:focus .gheadbg { fill: color-mix(in srgb, var(--fg) 4%, transparent); }
+svg.flowdag .fgroup.sel > .gbox { stroke: var(--fg); stroke-width: 1.8; }
+svg.flowdag .fgroup.disabled { opacity: .55; }
+svg.flowdag .gkind { fill: var(--muted); font-weight: 500; font-size: 11px; }
+svg.flowdag .gsub { font-size: 11px; }
+svg.flowdag .fgroup .nicon { color: var(--kc); }
+svg.flowdag .glane { fill: var(--surface); stroke: var(--line); stroke-dasharray: 3 3; }
+svg.flowdag .glabel { font-size: 10.5px; font-weight: 600; fill: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+svg.flowdag .gempty { fill: none; stroke: var(--line-strong); stroke-dasharray: 4 4; }
+svg.flowdag .b-handlers rect { fill: var(--surface-3); stroke: none; }
+
+/* precedence arrows: line style says the outcome */
+svg.flowdag .prec { stroke: var(--fg-2); stroke-width: 1.4; opacity: .75; }
+svg.flowdag .p-implicit { opacity: .5; }
+svg.flowdag .p-failure { stroke-dasharray: 6 4; }
+svg.flowdag .p-completion { stroke-dasharray: 1.5 3.5; stroke-linecap: round; }
+svg.flowdag .plabel { font-size: 10.5px; fill: var(--fg-2); }
+.legend .lg-line { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); margin-right: 12px; }
+.legend .lg-line::before { content: ""; width: 26px; height: 0; border-top: 1.6px solid var(--fg-2); opacity: .8; }
+.legend .l-failure::before { border-top-style: dashed; }
+.legend .l-completion::before { border-top-style: dotted; border-top-width: 2px; }
+.legend .l-expr::before { display: none; }
+
+/* inspector */
+.prec .prec-row { display: grid; grid-template-columns: minmax(6rem, 1fr) minmax(6rem, 1fr) auto; gap: 6px; align-items: center; margin: 6px 0; }
+.prec .prec-row input { grid-column: 1 / 3; }
+.prec .prec-row [data-row-remove] { grid-column: 3; grid-row: 1 / 3; }
+.mono, .prec input.mono { font-family: var(--mono); font-size: 12.5px; }
+.help.scope code { font-size: 11px; margin-right: 2px; }
+.hlist { margin: 4px 0 8px; padding-left: 18px; }
+.ptable { width: 100%; }
+.ptable td { padding: 3px 4px; }
+.ptable input, .ptable select { width: 100%; min-width: 5.5rem; height: var(--ctl-h-s); font-size: 12.5px; }
+.ptable input[type=checkbox] { min-width: 0; width: auto; }
+.ptable .newrow input::placeholder { font-style: italic; }
+.paramform h3 { font-size: 13px; margin: 14px 0 2px; display: flex; align-items: center; gap: 4px; }
+.exprcheck { list-style: none; padding: 0; margin: 6px 0; }
+.exprcheck li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 3px 0; }
+.exprcheck li.ok svg.i { color: var(--ok-fg); } .exprcheck li.bad svg.i { color: var(--err-fg); }
+.exprcheck .err-text { flex-basis: 100%; font-size: 12px; padding-left: 20px; }
+.handlers .hgroup { margin-bottom: 14px; }
+.handlers h3 { font-size: 13px; margin: 6px 0; }
+.handlers h3 small { font-weight: 400; }
+.hdiag { max-height: 220px; overflow: auto; border-radius: var(--r-l); background: var(--surface-2); }
+.hdiag svg.dag { width: auto; height: auto; max-width: none; }
+
+/* debugger: breakpoint dots, status icons, row counts */
+svg.dag .bp { fill: transparent; stroke: transparent; cursor: pointer; display: none; }
+.debugging svg.dag .bp { display: inline; fill: transparent; stroke: var(--line-strong); stroke-width: 1.2; }
+.debugging svg.dag .bp:hover { fill: color-mix(in srgb, var(--err-fg) 35%, transparent); stroke: none; }
+svg.dag .bp.on { display: inline; fill: var(--err-fg); stroke: none; }
+svg.dag .nstat use { width: 14px; height: 14px; }
+svg.dag .st-done .nstat use { color: var(--ok-fg); }
+svg.dag .st-failed .nstat use { color: var(--err-fg); }
+svg.dag .st-skipped .nstat use { color: var(--muted); }
+svg.dag .st-running .nstat circle.spin { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 16 8; transform-origin: 7px 7px; }
+@media (prefers-reduced-motion: no-preference) { svg.dag .st-running .nstat circle.spin { animation: d365spin .9s linear infinite; } }
+svg.dag .st-skipped, svg.dag .st-skipped > * { opacity: .72; }
+svg.dag .nrows { font-size: 10.5px; font-weight: 600; fill: var(--fg-2); font-variant-numeric: tabular-nums; }
+svg.dag .erows { font-size: 10.5px; font-weight: 600; fill: var(--fg-2); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; pointer-events: none; font-variant-numeric: tabular-nums; }
+svg.dag .ehit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; pointer-events: stroke; display: none; }
+.has-run svg.dag .ehit { display: inline; }
+svg.dag .pbadge rect { fill: var(--warn-bg); stroke: none; }
+svg.dag .pbadge text { fill: var(--warn-fg); font-size: 10px; font-weight: 700; }
+svg.dag .node.st-paused > rect:first-of-type, svg.dag .fgroup.st-paused > .gbox { fill: color-mix(in srgb, var(--warn-bg) 55%, var(--surface)); }
+svg.dag .node.viewing > rect:first-of-type { fill: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+
+.debug-toggle[aria-pressed="true"] { background: color-mix(in srgb, var(--dbg) 14%, transparent); color: var(--dbg); }
+.debugbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; margin: 0 0 var(--gap); }
+.debugbar .dbg-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.debugbar[data-state="paused"] .dbg-dot, .debugbar[data-state="pausing"] .dbg-dot { background: var(--dbg); }
+.debugbar[data-state="stopped"] .dbg-dot, .debugbar[data-state="failed"] .dbg-dot, .debugbar[data-state="interrupted"] .dbg-dot { background: var(--err-fg); }
+.debugbar[data-state="succeeded"] .dbg-dot { background: var(--ok-fg); }
+@media (prefers-reduced-motion: no-preference) { .debugbar[data-state="running"] .dbg-dot { animation: dbgpulse 1.2s ease-in-out infinite; } }
+@keyframes dbgpulse { 50% { opacity: .35; } }
+.debugbar .dbg-where { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
+.debugbar button[disabled] { opacity: .45; }
+
+.timeline { list-style: none; margin: 0; padding: 0; font-size: 12.5px; max-height: 100%; overflow: auto; }
+.timeline li { display: grid; grid-template-columns: 5.5em 8.5em 1fr; gap: 8px; padding: 3px 4px; border-bottom: 1px solid var(--line); }
+.timeline li.tl-empty { display: block; border: 0; }
+.timeline .tl-t { color: var(--muted); font-variant-numeric: tabular-nums; }
+.timeline .tl-k { font-weight: 600; }
+.timeline .k-node_failed .tl-k, .timeline .k-stopped .tl-k { color: var(--err-fg); }
+.timeline .k-node_finished .tl-k, .timeline .k-run_finished .tl-k { color: var(--ok-fg); }
+.timeline .k-breakpoint_hit .tl-k, .timeline .k-paused .tl-k { color: var(--warn-fg); }
+.timeline code { font-size: 11.5px; }
+
+.dataview .dv-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
+.dataview .dv-bar label { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; margin: 0; font-size: 12.5px; color: var(--muted); }
+.dataview .dv-bar select, .dataview .dv-bar input { height: var(--ctl-h-s); font-size: 12.5px; }
+.dataview .dv-table { max-height: 100%; }
+.dataview table td { white-space: nowrap; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
+table.ftasks td code { font-size: 12px; }
+.paramform p.help, .prec p.help, .handlers p.help, .panel p.help.scope, #tp-handlers p.help {
+  font-size: 12px; line-height: 1.35; color: var(--muted); margin: 2px 0 8px; }
+.ptable input, .ptable select { min-width: 4.5rem; }

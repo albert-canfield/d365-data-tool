@@ -1,0 +1,10 @@
+{% from "_ui.html" import icon %}
+<details class="menu">
+  <summary class="btn{{ ' small' if small }}">{{ icon('plus') }} Add connection {{ icon('chevron-down') }}</summary>
+  <div class="menu-list align-right dc-menu" role="menu">
+    {% for group, items in kind_groups %}
+    <div class="menu-head">{{ group }}</div>
+    {% for k, label, ic, desc in items %}<a role="menuitem" href="/data-connections/new?kind={{ k }}"><span class="mi-icon kind-{{ k }}">{{ icon(ic) }}</span>{{ label }}</a>{% endfor %}
+    {% endfor %}
+  </div>
+</details>

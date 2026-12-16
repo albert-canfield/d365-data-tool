@@ -1,0 +1,685 @@
+"""Parse T-SQL with sqlglot and bind it against metadata into a QueryPlan."""
+
+from __future__ import annotations
+
+import difflib
+import re
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import ParseError
+
+from d365tool.metadata.models import (
+    AttributeMeta,
+    EntityMeta,
+    MetadataProvider,
+    RelationshipMeta,
+    UnknownEntityError,
+)
+from d365tool.sql.errors import BindError, SqlParseError, UnsupportedSqlError
+from d365tool.sql.plan import (
+    Condition,
+    EntityNode,
+    FetchAttribute,
+    Filter,
+    Order,
+    OutputItem,
+    Predicate,
+    QueryPlan,
+    iter_conditions,
+)
+from d365tool.sql.values import (
+    INT_TYPES,
+    NUMBER_TYPES,
+    TEXT_TYPES,
+    coerce,
+    literal,
+)
+
+FETCH_TOP_LIMIT = 5000
+
+_COMPARISONS: dict[type[exp.Expression], str] = {
+    exp.EQ: "eq",
+    exp.NEQ: "ne",
+    exp.GT: "gt",
+    exp.GTE: "ge",
+    exp.LT: "lt",
+    exp.LTE: "le",
+}
+_MIRROR = {"eq": "eq", "ne": "ne", "gt": "lt", "lt": "gt", "ge": "le", "le": "ge"}
+_NEGATE = {
+    "eq": "ne",
+    "ne": "eq",
+    "gt": "le",
+    "le": "gt",
+    "lt": "ge",
+    "ge": "lt",
+    "like": "not-like",
+    "not-like": "like",
+    "in": "not-in",
+    "not-in": "in",
+    "between": "not-between",
+    "not-between": "between",
+    "null": "not-null",
+    "not-null": "null",
+}
+_AGGREGATES: dict[type[exp.Expression], str] = {
+    exp.Sum: "sum",
+    exp.Avg: "avg",
+    exp.Min: "min",
+    exp.Max: "max",
+}
+_UNSUPPORTED_CLAUSES = {
+    "with": "WITH (common table expressions)",
+    "with_": "WITH (common table expressions)",
+    "having": "HAVING",
+    "qualify": "QUALIFY",
+    "windows": "WINDOW",
+    "offset": "OFFSET / FETCH",
+    "into": "SELECT INTO",
+    "laterals": "APPLY / LATERAL",
+    "pivots": "PIVOT",
+}
+_LOCAL = "needs local evaluation (the server cannot run it)"
+
+
+def _is_aggregate(node: exp.Expression) -> bool:
+    return isinstance(node, exp.Count | exp.Sum | exp.Avg | exp.Min | exp.Max)
+
+
+def _unwrap_alias(item: exp.Expression) -> tuple[exp.Expression, str | None]:
+    if isinstance(item, exp.Alias):
+        return item.this, item.alias
+    return item, None
+
+
+def _fetch_alias(text: str) -> str:
+    alias = re.sub(r"[^A-Za-z0-9_]", "_", text)
+    if not alias or not alias[0].isalpha():
+        alias = "c_" + alias
+    return alias.lower()
+
+
+def _suggest(name: str, candidates: list[str]) -> str:
+    hints = difflib.get_close_matches(name.lower(), candidates, n=3, cutoff=0.6)
+    return f" Did you mean: {', '.join(hints)}?" if hints else ""
+
+
+def parse_select(sql: str) -> exp.Select:
+    try:
+        statements = [s for s in sqlglot.parse(sql, read="tsql") if s is not None]
+    except ParseError as e:
+        raise SqlParseError(f"Could not parse SQL: {e}") from None
+    if len(statements) != 1:
+        raise UnsupportedSqlError("Exactly one SQL statement is supported per query")
+    stmt = statements[0]
+    if isinstance(stmt, exp.SetOperation):
+        raise UnsupportedSqlError(f"UNION / INTERSECT / EXCEPT {_LOCAL}")
+    if not isinstance(stmt, exp.Select):
+        raise UnsupportedSqlError(f"Only SELECT is supported, not {stmt.key.upper()}")
+    return stmt
+
+
+def resolve_table(metadata: MetadataProvider, table: exp.Table, warnings: list[str]) -> EntityMeta:
+    """Entity for a table reference given as logical name or entity set name."""
+    if table.catalog or (table.db and table.db.lower() != "dbo"):
+        raise BindError(f"Unknown schema in table name '{table.sql('tsql')}'; use dbo or none")
+    name = table.name
+    try:
+        return metadata.get_entity(name)
+    except (UnknownEntityError, KeyError):
+        pass
+    meta = metadata.find_entity_by_set_name(name)
+    if meta is None:
+        raise BindError(f"Unknown table '{name}': no entity with that logical name")
+    warnings.append(
+        f"'{name}' is an entity set name; using entity logical name '{meta.logical_name}'"
+    )
+    return meta
+
+
+class Binder:
+    def __init__(self, metadata: MetadataProvider, warnings: list[str]):
+        self.metadata = metadata
+        self.warnings = warnings
+        self.nodes: list[EntityNode] = []
+        self._aliases: set[str] = set()
+
+    def bind(self, select: exp.Select, page_size: int | None = None) -> QueryPlan:
+        for key, label in _UNSUPPORTED_CLAUSES.items():
+            if select.args.get(key):
+                raise UnsupportedSqlError(f"{label} {_LOCAL}")
+        from_ = select.args.get("from_") or select.args.get("from")
+        if from_ is None:
+            raise UnsupportedSqlError("SELECT without FROM is not supported")
+        root = self._root(from_.this)
+        plan = QueryPlan(root=root, page_size=page_size)
+        for join in select.args.get("joins") or []:
+            self._join(join)
+
+        group = select.args.get("group")
+        plan.aggregate = bool(group) or any(
+            _is_aggregate(_unwrap_alias(e)[0]) for e in select.expressions
+        )
+        plan.distinct = bool(select.args.get("distinct")) and not plan.aggregate
+        if plan.aggregate:
+            self._aggregate_select(plan, select, group)
+        else:
+            self._select(plan, select)
+
+        where = select.args.get("where")
+        if where is not None:
+            self._where(plan, where.this)
+        order = select.args.get("order")
+        if order is not None:
+            self._order(plan, order)
+        plan.top = self._top(select)
+        return plan
+
+    def _entity(self, table: exp.Expression) -> EntityMeta:
+        if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
+            raise UnsupportedSqlError(f"Subqueries and table functions in FROM {_LOCAL}")
+        return resolve_table(self.metadata, table, self.warnings)
+
+    def _register(self, node: EntityNode) -> None:
+        key = node.sql_name.lower()
+        if key in self._aliases:
+            raise BindError(
+                f"Table name or alias '{node.sql_name}' is used twice; "
+                "give each table a unique alias"
+            )
+        self._aliases.add(key)
+        self.nodes.append(node)
+
+    def _root(self, table: exp.Expression) -> EntityNode:
+        meta = self._entity(table)
+        node = EntityNode(meta=meta, sql_name=(table.alias or table.name).lower())
+        self._register(node)
+        return node
+
+    def _join(self, join: exp.Join) -> None:
+        side = (join.args.get("side") or "").upper()
+        kind = (join.args.get("kind") or "").upper()
+        if side == "" and kind in ("", "INNER"):
+            link_type = "inner"
+        elif side == "LEFT" and kind in ("", "OUTER"):
+            link_type = "outer"
+        else:
+            raise UnsupportedSqlError(
+                f"{' '.join(p for p in (side, kind) if p)} JOIN is not supported; "
+                "use INNER JOIN or LEFT JOIN"
+            )
+        if join.args.get("using"):
+            raise UnsupportedSqlError("JOIN ... USING is not supported; use JOIN ... ON")
+        on = join.args.get("on")
+        if on is None:
+            raise UnsupportedSqlError("JOIN needs an ON clause comparing two columns")
+
+        table = join.this
+        meta = self._entity(table)
+        sql_name = (table.alias or table.name).lower()
+        node = EntityNode(meta=meta, sql_name=sql_name, alias=sql_name, link_type=link_type)
+        existing = list(self.nodes)
+        self._register(node)
+
+        key: tuple[EntityNode, AttributeMeta, AttributeMeta] | None = None
+        extra: list[exp.Expression] = []
+        for conjunct in _conjuncts(on):
+            if (
+                key is None
+                and isinstance(conjunct, exp.EQ)
+                and isinstance(conjunct.this, exp.Column)
+                and isinstance(conjunct.expression, exp.Column)
+            ):
+                left = self._column(conjunct.this)
+                right = self._column(conjunct.expression)
+                if left[0] is node and right[0] in existing:
+                    key = (right[0], right[1], left[1])
+                    continue
+                if right[0] is node and left[0] in existing:
+                    key = (left[0], left[1], right[1])
+                    continue
+            extra.append(conjunct)
+        if key is None:
+            raise UnsupportedSqlError(
+                f"JOIN {table.name} ON must compare a column of '{sql_name}' "
+                "with a column of a table earlier in the FROM clause"
+            )
+        parent, parent_attr, child_attr = key
+        node.parent = parent
+        node.to_attr = parent_attr.logical_name
+        node.from_attr = child_attr.logical_name
+        rel, many_to_one = _find_relationship(parent.meta, parent_attr, meta, child_attr)
+        node.relationship, node.many_to_one = rel, many_to_one
+        if rel is None:
+            self.warnings.append(
+                f"No relationship in metadata joins {parent.meta.logical_name}."
+                f"{parent_attr.logical_name} to {meta.logical_name}.{child_attr.logical_name}; "
+                "FetchXML will join the columns directly"
+            )
+        parent.children.append(node)
+
+        for conjunct in extra:
+            pred = self._predicate(conjunct)
+            if any(c.node is not node for c in iter_conditions(pred)):
+                raise UnsupportedSqlError(
+                    f"JOIN ON conditions may only reference the joined table '{sql_name}' "
+                    f"besides the join columns: {conjunct.sql('tsql')}"
+                )
+            node.filter_items.append(pred)
+            node.on_filter = True
+
+    def _column(self, col: exp.Column) -> tuple[EntityNode, AttributeMeta]:
+        name = col.name
+        qualifier = col.table
+        if qualifier:
+            node = next((n for n in self.nodes if n.sql_name == qualifier.lower()), None)
+            if node is None:
+                known = ", ".join(n.sql_name for n in self.nodes)
+                raise BindError(
+                    f"Unknown table or alias '{qualifier}' in '{col.sql('tsql')}'. Known: {known}"
+                )
+            attr = node.meta.attribute(name)
+            if attr is None:
+                where = node.meta.logical_name
+                if node.sql_name != where:
+                    where += f" ({node.sql_name})"
+                raise BindError(
+                    f"Unknown column '{name}' on {where}."
+                    + _suggest(name, list(node.meta.attributes))
+                )
+        else:
+            matches = [(n, a) for n in self.nodes if (a := n.meta.attribute(name)) is not None]
+            if not matches:
+                candidates = [a for n in self.nodes for a in n.meta.attributes]
+                tables = ", ".join(n.meta.logical_name for n in self.nodes)
+                raise BindError(
+                    f"Unknown column '{name}' (searched {tables})." + _suggest(name, candidates)
+                )
+            if len(matches) > 1:
+                options = ", ".join(f"{n.sql_name}.{a.logical_name}" for n, a in matches)
+                raise BindError(f"Ambiguous column '{name}'; qualify it as one of: {options}")
+            node, attr = matches[0]
+        if not attr.is_valid_for_read:
+            raise BindError(
+                f"Column '{attr.logical_name}' on {node.meta.logical_name} is not readable"
+            )
+        return node, attr
+
+    def _select(self, plan: QueryPlan, select: exp.Select) -> None:
+        for item in select.expressions:
+            expr, alias = _unwrap_alias(item)
+            if isinstance(expr, exp.Star):
+                for node in self.nodes:
+                    self._select_all(plan, node)
+            elif isinstance(expr, exp.Column) and isinstance(expr.this, exp.Star):
+                node = next((n for n in self.nodes if n.sql_name == expr.table.lower()), None)
+                if node is None:
+                    raise BindError(
+                        f"Unknown table or alias '{expr.table}' in '{expr.sql('tsql')}'"
+                    )
+                self._select_all(plan, node)
+            elif isinstance(expr, exp.Column):
+                node, attr = self._column(expr)
+                node.add_attribute(attr.logical_name)
+                plan.outputs.append(OutputItem(alias or attr.logical_name, node, attr))
+            else:
+                raise UnsupportedSqlError(f"'{expr.sql('tsql')}' in SELECT {_LOCAL}")
+
+    def _select_all(self, plan: QueryPlan, node: EntityNode) -> None:
+        node.all_attributes = True
+        node.attributes = [a for a in node.attributes if a.aggregate is not None]
+        for attr in node.meta.attributes.values():
+            if attr.is_valid_for_read and attr.attribute_type != "Virtual":
+                plan.outputs.append(OutputItem(attr.logical_name, node, attr))
+
+    def _aggregate_select(
+        self, plan: QueryPlan, select: exp.Select, group: exp.Group | None
+    ) -> None:
+        aliases: set[str] = set()
+
+        def unique(base: str) -> str:
+            alias, n = _fetch_alias(base), 2
+            stem = alias
+            while alias in aliases:
+                alias, n = f"{stem}_{n}", n + 1
+            aliases.add(alias)
+            return alias
+
+        grouped: dict[tuple[int, str], str] = {}
+        group_exprs = list(group.expressions) if group else []
+        group_keys: list[tuple[EntityNode, AttributeMeta]] = []
+        for g in group_exprs:
+            if not isinstance(g, exp.Column):
+                raise UnsupportedSqlError(f"GROUP BY '{g.sql('tsql')}' {_LOCAL}")
+            group_keys.append(self._column(g))
+
+        def group_alias(node: EntityNode, attr: AttributeMeta, sql_alias: str | None) -> str:
+            key = (id(node), attr.logical_name)
+            if key not in grouped:
+                base = sql_alias or (
+                    attr.logical_name if node.is_root else f"{node.alias}_{attr.logical_name}"
+                )
+                alias = unique(base)
+                grouped[key] = alias
+                node.attributes.append(FetchAttribute(attr.logical_name, alias=alias, groupby=True))
+            return grouped[key]
+
+        for item in select.expressions:
+            expr, sql_alias = _unwrap_alias(item)
+            if isinstance(expr, exp.Column) and not isinstance(expr.this, exp.Star):
+                node, attr = self._column(expr)
+                if not any(
+                    n is node and a.logical_name == attr.logical_name for n, a in group_keys
+                ):
+                    raise BindError(
+                        f"Column '{expr.sql('tsql')}' must appear in GROUP BY or be aggregated"
+                    )
+                alias = group_alias(node, attr, sql_alias)
+                plan.outputs.append(
+                    OutputItem(sql_alias or attr.logical_name, node, attr, fetch_alias=alias)
+                )
+            elif _is_aggregate(expr):
+                func, node, attr, distinct = self._aggregate(expr)
+                if func == "count":
+                    base = "count"
+                elif distinct:
+                    base = f"countdistinct_{attr.logical_name}"
+                elif func == "countcolumn":
+                    base = f"count_{attr.logical_name}"
+                else:
+                    base = f"{func}_{attr.logical_name}"
+                alias = unique(sql_alias or base)
+                node.attributes.append(
+                    FetchAttribute(
+                        attr.logical_name, alias=alias, aggregate=func, distinct=distinct
+                    )
+                )
+                plan.outputs.append(
+                    OutputItem(
+                        sql_alias or alias,
+                        node,
+                        None if func == "count" else attr,
+                        aggregate="countdistinct" if distinct else func,
+                        fetch_alias=alias,
+                    )
+                )
+            elif isinstance(expr, exp.Star) or isinstance(expr, exp.Column):
+                raise BindError("SELECT * cannot be combined with GROUP BY or aggregates")
+            else:
+                raise UnsupportedSqlError(f"'{expr.sql('tsql')}' in SELECT {_LOCAL}")
+        for node, attr in group_keys:
+            group_alias(node, attr, None)
+
+    def _aggregate(self, expr: exp.Expression) -> tuple[str, EntityNode, AttributeMeta, bool]:
+        arg = expr.this
+        distinct = isinstance(arg, exp.Distinct)
+        if distinct:
+            if len(arg.expressions) != 1:
+                raise UnsupportedSqlError(f"'{expr.sql('tsql')}' {_LOCAL}")
+            arg = arg.expressions[0]
+        if isinstance(expr, exp.Count):
+            if isinstance(arg, exp.Star) or (
+                not distinct and isinstance(arg, exp.Literal) and not arg.is_string
+            ):
+                root = self.nodes[0]
+                return "count", root, root.meta.attribute(root.meta.primary_id_attribute), False
+            if not isinstance(arg, exp.Column):
+                raise UnsupportedSqlError(f"'{expr.sql('tsql')}' {_LOCAL}")
+            node, attr = self._column(arg)
+            return "countcolumn", node, attr, distinct
+        func = _AGGREGATES[type(expr)]
+        if distinct:
+            raise UnsupportedSqlError(f"{func.upper()}(DISTINCT ...) {_LOCAL}")
+        if not isinstance(arg, exp.Column):
+            raise UnsupportedSqlError(f"'{expr.sql('tsql')}' {_LOCAL}")
+        node, attr = self._column(arg)
+        allowed = INT_TYPES | NUMBER_TYPES
+        if func in ("min", "max"):
+            allowed = allowed | {"DateTime"}
+        if attr.attribute_type not in allowed:
+            raise BindError(
+                f"{func.upper()} is not supported on {attr.attribute_type} column "
+                f"'{attr.logical_name}'"
+            )
+        return func, node, attr, False
+
+    def _where(self, plan: QueryPlan, where: exp.Expression) -> None:
+        pred = self._predicate(where)
+        conjuncts = pred.items if isinstance(pred, Filter) and pred.type == "and" else [pred]
+        for conjunct in conjuncts:
+            nodes = {id(c.node): c.node for c in iter_conditions(conjunct)}
+            target = next(iter(nodes.values())) if len(nodes) == 1 else None
+            if (
+                target is not None
+                and not target.is_root
+                and all(n.link_type == "inner" for n in target.chain())
+            ):
+                target.filter_items.append(conjunct)
+            else:
+                plan.filter_items.append(conjunct)
+
+    def _predicate(self, e: exp.Expression, negate: bool = False) -> Predicate:
+        if isinstance(e, exp.Paren):
+            return self._predicate(e.this, negate)
+        if isinstance(e, exp.Not):
+            return self._predicate(e.this, not negate)
+        if isinstance(e, exp.And | exp.Or):
+            kind = "and" if isinstance(e, exp.And) != negate else "or"
+            items: list[Predicate] = []
+            for side in (e.this, e.expression):
+                sub = self._predicate(side, negate)
+                if isinstance(sub, Filter) and sub.type == kind:
+                    items.extend(sub.items)
+                else:
+                    items.append(sub)
+            return Filter(kind, items)
+        if _is_aggregate(e) or e.find(exp.AggFunc):
+            raise UnsupportedSqlError("Aggregates in WHERE are not allowed; HAVING " + _LOCAL)
+        if e.find(exp.Subquery, exp.Exists, exp.Select):
+            raise UnsupportedSqlError(f"Subqueries {_LOCAL}")
+
+        if isinstance(e, exp.Like | exp.ILike):
+            node, attr = self._operand_column(e.this, e)
+            if attr.attribute_type not in TEXT_TYPES:
+                raise BindError(
+                    f"LIKE is only supported on text columns; '{attr.logical_name}' "
+                    f"is {attr.attribute_type}"
+                )
+            pattern = literal(e.expression)
+            if not isinstance(pattern, str):
+                raise BindError(f"LIKE needs a string pattern: {e.sql('tsql')}")
+            op = "not-like" if negate != bool(e.args.get("negate")) else "like"
+            return Condition(node, attr, op, [coerce(attr, pattern)])
+        if isinstance(e, exp.In):
+            if e.args.get("query") or e.args.get("unnest") or e.args.get("field"):
+                raise UnsupportedSqlError(f"IN (subquery) {_LOCAL}")
+            node, attr = self._operand_column(e.this, e)
+            values = [self._value(attr, v, e) for v in e.expressions]
+            op = "not-in" if negate != bool(e.args.get("is_not") or e.args.get("negate")) else "in"
+            return Condition(node, attr, op, values)
+        if isinstance(e, exp.Between):
+            node, attr = self._operand_column(e.this, e)
+            values = [self._value(attr, e.args["low"], e), self._value(attr, e.args["high"], e)]
+            return Condition(node, attr, "not-between" if negate else "between", values)
+        if isinstance(e, exp.Is):
+            if not isinstance(e.expression, exp.Null):
+                raise UnsupportedSqlError(f"'{e.sql('tsql')}' is not supported")
+            node, attr = self._operand_column(e.this, e)
+            return Condition(node, attr, "not-null" if negate else "null")
+        op = _COMPARISONS.get(type(e))
+        if op is None:
+            raise UnsupportedSqlError(f"Condition '{e.sql('tsql')}' {_LOCAL}")
+        left, right = e.this, e.expression
+        if isinstance(left, exp.Column) and isinstance(right, exp.Column):
+            return self._column_comparison(e, left, right, _NEGATE[op] if negate else op)
+        if not isinstance(left, exp.Column) and isinstance(right, exp.Column):
+            left, right, op = right, left, _MIRROR[op]
+        node, attr = self._operand_column(left, e)
+        if isinstance(right, exp.Null):
+            raise BindError(f"'{e.sql('tsql')}' is never true in SQL; use IS NULL or IS NOT NULL")
+        return Condition(node, attr, _NEGATE[op] if negate else op, [self._value(attr, right, e)])
+
+    def _column_comparison(
+        self, e: exp.Expression, left: exp.Column, right: exp.Column, op: str
+    ) -> Condition:
+        """Column-to-column comparison on one table, sent as FetchXML `valueof`."""
+        lnode, lattr = self._operand_column(left, e)
+        rnode, rattr = self._operand_column(right, e)
+        if lnode is not rnode:
+            raise UnsupportedSqlError(
+                f"Comparing columns of different tables ({e.sql('tsql')}) {_LOCAL}"
+            )
+        if _type_family(lattr) != _type_family(rattr) or _type_family(lattr) is None:
+            raise UnsupportedSqlError(
+                f"Comparing {lattr.attribute_type} with {rattr.attribute_type} "
+                f"({e.sql('tsql')}) {_LOCAL}"
+            )
+        return Condition(lnode, lattr, op, value_of=rattr.logical_name)
+
+    def _operand_column(
+        self, operand: exp.Expression, cond: exp.Expression
+    ) -> tuple[EntityNode, AttributeMeta]:
+        if not isinstance(operand, exp.Column) or isinstance(operand.this, exp.Star):
+            raise UnsupportedSqlError(
+                f"Condition '{cond.sql('tsql')}' must compare a column with literal values; "
+                f"other expressions {_LOCAL}"
+            )
+        return self._column(operand)
+
+    def _value(self, attr: AttributeMeta, node: exp.Expression, cond: exp.Expression):
+        raw = literal(node)
+        if raw is None:
+            raise BindError(f"NULL is not allowed in '{cond.sql('tsql')}'; use IS NULL")
+        return coerce(attr, raw)
+
+    def _order(self, plan: QueryPlan, order: exp.Order) -> None:
+        resolved: list[tuple[OutputItem | None, EntityNode | None, AttributeMeta | None, bool]] = []
+        for ordered in order.expressions:
+            desc = bool(ordered.args.get("desc"))
+            e = ordered.this
+            out: OutputItem | None = None
+            if isinstance(e, exp.Literal) and not e.is_string:
+                pos = int(e.this)
+                if not 1 <= pos <= len(plan.outputs):
+                    raise BindError(f"ORDER BY position {pos} is out of range")
+                out = plan.outputs[pos - 1]
+            elif isinstance(e, exp.Column) and not e.table:
+                matches = [o for o in plan.outputs if o.name.lower() == e.name.lower()]
+                sources = {
+                    (id(o.node), o.attribute and o.attribute.logical_name, o.aggregate)
+                    for o in matches
+                }
+                if len(sources) == 1:
+                    out = matches[0]
+            elif _is_aggregate(e):
+                out = self._match_aggregate(plan, e)
+            if out is not None:
+                resolved.append((out, out.node, out.attribute, desc))
+                continue
+            if not isinstance(e, exp.Column):
+                raise UnsupportedSqlError(f"ORDER BY '{e.sql('tsql')}' {_LOCAL}")
+            node, attr = self._column(e)
+            resolved.append((None, node, attr, desc))
+
+        if plan.aggregate:
+            for out, node, attr, desc in resolved:
+                alias = out.fetch_alias if out else None
+                if alias is None and node is not None and attr is not None:
+                    alias = next(
+                        (
+                            a.alias
+                            for a in node.attributes
+                            if a.groupby and a.name == attr.logical_name
+                        ),
+                        None,
+                    )
+                if alias is None:
+                    raise BindError(
+                        "ORDER BY in an aggregate query must use a selected or grouped column"
+                    )
+                plan.root.orders.append(Order(alias=alias, descending=desc))
+                plan.sql_orders.append((None, alias, desc))
+            return
+
+        items = [(node, attr, desc) for _, node, attr, desc in resolved]
+        link_nodes = {id(n) for n, _, _ in items if not n.is_root}
+        first_link = next((i for i, (n, _, _) in enumerate(items) if not n.is_root), len(items))
+        in_place = (
+            len(link_nodes) <= 1
+            and all(n.is_root for n, _, _ in items[:first_link])
+            and all(not n.is_root for n, _, _ in items[first_link:])
+        )
+        for node, attr, desc in items:
+            plan.sql_orders.append((node, attr.logical_name, desc))
+            if node.is_root or in_place:
+                node.orders.append(Order(attribute=attr.logical_name, descending=desc))
+            else:
+                plan.root.orders.append(
+                    Order(attribute=attr.logical_name, descending=desc, entityname=node.alias)
+                )
+
+    def _match_aggregate(self, plan: QueryPlan, e: exp.Expression) -> OutputItem | None:
+        func, node, attr, distinct = self._aggregate(e)
+        wanted = "countdistinct" if distinct else func
+        for out in plan.outputs:
+            if (
+                out.aggregate == wanted
+                and out.node is node
+                and (
+                    func == "count"
+                    or (out.attribute and out.attribute.logical_name == attr.logical_name)
+                )
+            ):
+                return out
+        raise UnsupportedSqlError(f"ORDER BY {e.sql('tsql')} without selecting it {_LOCAL}")
+
+    def _top(self, select: exp.Select) -> int | None:
+        limit = select.args.get("limit")
+        if limit is None:
+            return None
+        if not isinstance(limit, exp.Limit):
+            raise UnsupportedSqlError(f"OFFSET / FETCH {_LOCAL}")
+        options = limit.args.get("limit_options")
+        if options is not None and (options.args.get("percent") or options.args.get("with_ties")):
+            raise UnsupportedSqlError(f"TOP ... PERCENT / WITH TIES {_LOCAL}")
+        value = literal(limit.expression)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise BindError("TOP needs a non-negative integer")
+        return value
+
+
+def _type_family(attr: AttributeMeta) -> str | None:
+    kind = attr.attribute_type
+    if kind in TEXT_TYPES:
+        return "text"
+    if kind in INT_TYPES | NUMBER_TYPES:
+        return "number"
+    if kind == "DateTime":
+        return "datetime"
+    if kind in ("Uniqueidentifier", "Lookup", "Customer", "Owner"):
+        return "guid"
+    return None
+
+
+def _conjuncts(e: exp.Expression) -> list[exp.Expression]:
+    while isinstance(e, exp.Paren):
+        e = e.this
+    if isinstance(e, exp.And):
+        return _conjuncts(e.this) + _conjuncts(e.expression)
+    return [e]
+
+
+def _find_relationship(
+    parent: EntityMeta, parent_attr: AttributeMeta, child: EntityMeta, child_attr: AttributeMeta
+) -> tuple[RelationshipMeta | None, bool]:
+    p, pa = parent.logical_name.lower(), parent_attr.logical_name.lower()
+    c, ca = child.logical_name.lower(), child_attr.logical_name.lower()
+    for rel in parent.many_to_one + parent.one_to_many + child.many_to_one + child.one_to_many:
+        ref = (rel.referenced_entity.lower(), rel.referenced_attribute.lower())
+        refing = (rel.referencing_entity.lower(), rel.referencing_attribute.lower())
+        if refing == (p, pa) and ref == (c, ca):
+            return rel, True
+        if ref == (p, pa) and refing == (c, ca):
+            return rel, False
+    return None, False

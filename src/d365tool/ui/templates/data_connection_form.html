@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% from "_fieldhelp.html" import field_help %}
+{% block title %}{{ 'Edit ' ~ editing if editing else 'Add data connection' }} - D365 Data Tools{% endblock %}
+{% set crumbs = [('Environments', '/connections'), ('Data connections', '/connections#data'), (editing or 'New', None)] %}
+{% block body %}
+{% set v = form %}
+{% set kind = v.get('kind', 'sqlserver') %}
+{% set k = kinds[kind] %}
+{% set an = auth_name %}
+{% macro secret_field(f) %}
+  {% set fn = {'password': 'secret', 'passphrase': 'passphrase', 'refresh_token': 'refresh'}[f.key] %}
+  <label>{{ f.label }}
+    <input type="password" name="{{ fn }}" autocomplete="new-password" placeholder="{{ 'stored ✓ (leave empty to keep it)' if v.get(fn ~ '_stored') else 'paste the value' }}">
+    <small class="help">{% if f.help %}{{ f.help }} {% endif %}Saved in the system keychain, never in a file.</small></label>
+  <details class="refalt"{{ ' open' if v.get(fn ~ '_ref') }}><summary>Use a keychain or environment reference instead</summary>{{ field_help('dataconn.secret_ref', 'dc-' ~ fn ~ '-ref', title=f.label ~ ' reference') }}
+    <input id="dc-{{ fn }}-ref" name="{{ fn }}_ref" value="{{ v.get(fn ~ '_ref', '') }}" placeholder="keychain:service/name or env:NAME" aria-label="{{ f.label }} reference" spellcheck="false"></details>
+{% endmacro %}
+{% macro render(f) %}
+<div class="fld{{ ' span-all' if f.wide or f.kind in ('area', 'hostkey') }}"{% if f.when %} data-when="{{ an }}={{ f.when | join(' ') }}"{% endif %}>
+{% if f.kind == 'secret' %}{{ secret_field(f) }}
+{% elif f.kind == 'select' and f.key == 'auth' %}
+  <label>{{ f.label }}<select name="{{ an }}">{% for val, lbl in f.choices %}<option value="{{ val }}" {{ 'selected' if val == v.get(an) }}>{{ lbl }}</option>{% endfor %}</select>
+  {% if f.help %}<small class="help">{{ f.help }}</small>{% endif %}</label>
+{% elif f.kind == 'authfixed' %}
+  <label>{{ f.label }}<input value="{{ f.choices[0][1] }}" disabled><input type="hidden" name="{{ an }}" value="{{ f.choices[0][0] }}"></label>
+{% elif f.kind == 'select' %}
+  <label>{{ f.label }}<select name="{{ f.key }}">{% for val, lbl in f.choices %}<option value="{{ val }}" {{ 'selected' if val == (v.get(f.key) or '') }}>{{ lbl }}</option>{% endfor %}</select>
+  {% if f.help %}<small class="help">{{ f.help }}</small>{% endif %}</label>
+{% elif f.kind == 'profile' %}
+  <label>{{ f.label }}<select name="profile"><option value="">(the job's environment)</option>{% for n in profiles %}<option {{ 'selected' if n == v.get('profile') }}>{{ n }}</option>{% endfor %}</select>
+  <small class="help">{{ f.help }}</small></label>
+{% elif f.kind == 'hostkey' %}
+  <label>{{ f.label }}<select name="host_key">
+    <option value="" {{ 'selected' if not v.get('host_key') }}>Check against known_hosts (recommended)</option>
+    <option value="insecure" {{ 'selected' if v.get('host_key') == 'insecure' }}>Accept any host key (unsafe)</option></select></label>
+  <div class="banner err" data-when="host_key=insecure" role="alert">{{ icon('alert') }}<span><strong>Not safe outside a test lab.</strong> Any server can pretend to be this one and read the files and password you send. Add the server's key to known_hosts instead.</span></div>
+{% elif f.kind == 'area' %}
+  <label for="dc-{{ f.key }}">{{ f.label }}{% if f.required %} <span class="req" aria-hidden="true">*</span>{% endif %}{{ field_help('dataconn.' ~ f.key, 'dc-' ~ f.key, title=f.label) }}
+    <textarea id="dc-{{ f.key }}" name="{{ f.key }}" rows="3" class="mono" placeholder="{{ f.placeholder }}" spellcheck="false">{{ v.get(f.key, '') }}</textarea>
+    {% if f.help %}<small class="help">{{ f.help }}</small>{% endif %}</label>
+{% else %}
+  <label>{{ f.label }}{% if f.required %} <span class="req" aria-hidden="true">*</span>{% endif %}
+    <input name="{{ f.key }}" value="{{ v.get(f.key, '') }}" placeholder="{{ f.placeholder }}"{% if f.kind == 'int' %} inputmode="numeric" pattern="[0-9]*"{% endif %} spellcheck="false" autocomplete="off">
+    {% if f.help %}<small class="help">{{ f.help }}</small>{% endif %}</label>
+{% endif %}
+</div>
+{% endmacro %}
+<div class="page form">
+<a class="back" href="/connections#data">{{ icon('arrow-right') }} Data connections</a>
+<header class="pagehead">
+  <div class="pagehead-text">
+    <h1><span class="qa-icon kind-{{ kind }}">{{ icon(k[1]) }}</span> {{ 'Edit ' ~ editing if editing else 'New ' ~ k[0] ~ ' connection' }}</h1>
+    <p class="pagedesc">{{ k[2] }}. Jobs use it as <code>connection: {{ editing or 'name' }}</code>; secrets stay in the system keychain.</p>
+  </div>
+  <div class="pagehead-actions">
+    {% if editing %}<button type="button" class="btn secondary" hx-post="/data-connections/{{ editing | urlencode }}/test" hx-target="#dc-test" hx-swap="innerHTML">{{ icon('refresh') }} Test connection</button>
+    {% else %}<a class="btn ghost" href="/data-connections/new">Change type</a>{% endif %}
+  </div>
+</header>
+<div id="dc-test" aria-live="polite"></div>
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="/data-connections/save" class="card form-card connform" data-cond>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  {% if editing %}<input type="hidden" name="editing" value="{{ editing }}"><input type="hidden" name="name" value="{{ editing }}">{% endif %}
+  {% for s in sections %}
+  {% if s.advanced %}<details class="fsec"><summary><span><span class="fsec-title">{{ s.title }}</span>{% if s.desc %}<span class="fsec-desc">{{ s.desc }}</span>{% endif %}</span>{{ icon('chevron-down', 'chev') }}</summary>
+  {% else %}<fieldset class="fsec"><legend><span class="fsec-title">{{ s.title }}</span>{% if s.desc %}<span class="fsec-desc">{{ s.desc }}</span>{% endif %}</legend>{% endif %}
+    <div class="grid">
+      {% if loop.first %}
+      {% if not editing %}<div class="fld"><label>Name <span class="req" aria-hidden="true">*</span>
+        <input name="name" required pattern="[A-Za-z0-9._\-]+" maxlength="64" placeholder="contoso-{{ kind | replace('_', '-') }}" value="{{ v.get('name', '') }}">
+        <small class="help">Letters, digits, dot, dash, underscore.</small></label></div>{% endif %}
+      {% endif %}
+      {% for f in s.fields %}{{ render(f) }}{% endfor %}
+      {% if loop.first %}<div class="fld"><label>Description<input name="description" value="{{ v.get('description', '') }}" placeholder="optional"></label></div>{% endif %}
+    </div>
+  {% if s.advanced %}</details>{% else %}</fieldset>{% endif %}
+  {% endfor %}
+  <details class="fsec">
+    <summary><span><span class="fsec-title">Using it in a job</span><span class="fsec-desc">A YAML example.</span></span>{{ icon('chevron-down', 'chev') }}</summary>
+    <pre>{{ example }}</pre>
+  </details>
+  <div class="form-actions">
+    <a class="btn ghost" href="/connections#data">Cancel</a>
+    <button type="submit">{{ icon('check') }} {{ 'Save changes' if editing else 'Add connection' }}</button>
+  </div>
+</form>
+</div>
+{% endblock %}

@@ -1,0 +1,18 @@
+{% from "_ui.html" import icon %}
+<div class="mcp-test" role="status">
+{% if r.error %}
+  <div class="msg err">{{ r.error }}</div>
+{% elif not r.active %}
+  <div class="msg warn">The server started, but MCP access is inactive: clients see no tools and every call is refused.</div>
+{% elif not r.tools %}
+  <div class="msg warn">The server started, but no tool group is on for an open environment. Turn on an environment and its Read tools below.</div>
+{% else %}
+  <div class="msg ok">The server started in {{ r.ms }} ms. Clients see {{ r.tools | length }} tools{% if r.envs %} and {{ r.envs | length }} environment{{ 's' if r.envs | length != 1 }}: {{ r.envs | join(', ') }}{% endif %}. It also offers {{ r.resources }} resource{{ 's' if r.resources != 1 }} and {{ r.prompts }} prompt{{ 's' if r.prompts != 1 }}.</div>
+  <div class="tablewrap limit"><table>
+    <thead><tr><th>Tool</th><th>Group</th><th>What it does</th></tr></thead>
+    <tbody>
+    {% for t in r.tools %}<tr><td><code>{{ t.name }}</code></td><td>{{ {'read': 'Read', 'control': 'Run control', 'writes': 'Writes', 'authoring': 'Jobs authoring'}.get(t.group, 'Always') }}</td><td>{{ t.doc }}</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+{% endif %}
+</div>

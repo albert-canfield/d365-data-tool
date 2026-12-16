@@ -1,0 +1,38 @@
+# Load contacts from a CSV file into Dataverse (upsert, lookup, checks)
+# Upsert on the e-mail address, find the company by name, and stop before writing when the
+# data is bad.
+job: contoso-contacts-upsert
+description: Upsert contacts from data/contacts.csv; the company is found by name.
+profile: dev
+sources:
+  contacts:
+    type: csv
+    path: data/contacts.csv
+    columns: [email, first_name, last_name, company, city]
+    checks:
+      - {type: row_count, min: 1}
+      - {type: not_null, columns: [email, last_name]}
+      - {type: unique, columns: [email]}
+destinations:
+  - type: dataverse
+    name: written
+    description: Create or update contacts by e-mail address
+    entity: contact
+    from: contacts
+    action: upsert
+    match:
+      fields: [emailaddress1]
+    columns:
+      emailaddress1: email
+      firstname: first_name
+      lastname: last_name
+      address1_city: city
+      parentcustomerid:
+        lookup:
+          entity: account
+          by: name
+          value: company
+          on_missing: "null"
+    errors:
+      mode: redirect
+      file: logs/contacts-rejected.csv

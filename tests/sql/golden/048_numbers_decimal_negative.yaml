@@ -1,0 +1,13 @@
+sql: |
+  SELECT name FROM account WHERE exchangerate > -1.5 AND revenue >= 1000000.50
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='exchangerate' operator='gt' value='-1.5'/>
+        <condition attribute='revenue' operator='ge' value='1000000.50'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$filter=exchangerate gt -1.5 and revenue ge 1000000.50

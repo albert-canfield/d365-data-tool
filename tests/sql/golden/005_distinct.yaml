@@ -1,0 +1,9 @@
+sql: |
+  SELECT DISTINCT lastname FROM contact
+fetchxml: |
+  <fetch distinct='true'>
+    <entity name='contact'>
+      <attribute name='lastname'/>
+    </entity>
+  </fetch>
+odata: contacts?$apply=groupby((lastname))

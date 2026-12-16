@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE lastonholdtime > '2024-01-01'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='lastonholdtime' operator='gt' value='2024-01-01'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=lastonholdtime gt 2024-01-01T00:00:00Z

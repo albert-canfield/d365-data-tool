@@ -1,0 +1,13 @@
+sql: |
+  SELECT fullname FROM contact WHERE createdon < '2024-06-01T00:00:00Z' AND modifiedon > '2024-06-01T09:00:00+01:00'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='createdon' operator='lt' value='2024-06-01T00:00:00Z'/>
+        <condition attribute='modifiedon' operator='gt' value='2024-06-01T09:00:00+01:00'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=createdon lt 2024-06-01T00:00:00Z and modifiedon gt 2024-06-01T09:00:00%2B01:00

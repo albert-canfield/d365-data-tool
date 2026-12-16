@@ -1,0 +1,11 @@
+{% from "_ui.html" import icon %}
+{% set nwarn = findings | length - errors %}
+<div class="card findings">
+  <div class="card-head"><h2>{% if errors %}{{ icon('x-circle') }} {{ errors }} error{{ '' if errors == 1 else 's' }}{% elif nwarn %}{{ icon('alert') }} No errors{% else %}{{ icon('check-circle') }} No problems found{% endif %}
+    {% if nwarn %}<span class="badge on">{{ nwarn }} warning{{ '' if nwarn == 1 else 's' }}</span>{% endif %}<span class="sr-only">Validation</span></h2></div>
+  {% for f in findings %}
+  <div class="msg {{ 'err' if f.level == 'error' else 'warn' }}">{% if f.where not in ('flow',) %}<a href="/flows/edit?flow={{ ref | urlencode }}&node={{ f.where | urlencode }}" hx-get="/flows/edit?flow={{ ref | urlencode }}&node={{ f.where | urlencode }}&panel=1" hx-target="#panel"><code>{{ f.where }}</code></a>{% else %}<code>{{ f.where }}</code>{% endif %}: {{ f.message }}</div>
+  {% endfor %}
+</div>
+<div id="diagram" class="dagwrap" hx-swap-oob="true">{{ oob_svg }}</div>
+<span class="badge {{ 'bad' if errors else 'on' }}" id="problem-count" hx-swap-oob="true"{{ ' hidden' if not findings }}>{{ findings | length }}</span>

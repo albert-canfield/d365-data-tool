@@ -1,0 +1,14 @@
+sql: SELECT fullname FROM contact WHERE statecode = 'Active' OR UPPER(lastname) = 'X'
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - fullname
+  - statecode
+  - lastname
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <attribute name='statecode'\
+    \ />\n    <attribute name='lastname' />\n  </entity>\n</fetch>\n"
+local: SELECT contact.fullname AS fullname FROM __t1 AS contact WHERE contact.statecode = 0 OR UPPER(contact.lastname)
+  = 'X'
+columns:
+- fullname

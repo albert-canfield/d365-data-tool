@@ -1,0 +1,12 @@
+sql: |
+  SELECT name FROM account WHERE name LIKE '%dairy%'
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='name' operator='like' value='%dairy%'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$filter=contains(name,'dairy')

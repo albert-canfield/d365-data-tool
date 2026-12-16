@@ -1,0 +1,28 @@
+{% for w in warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
+{% if stopped %}
+<div class="msg info" role="status">{% if stopped.local %}Query stopped after reading {{ '{:,}'.format(stopped.fetched) }} rows ({{ stopped.seconds }}s). The local step didn't run, so there are no results to show.{% elif not stopped.rows %}Query stopped after 0 rows ({{ stopped.seconds }}s), before the first page arrived.{% else %}Query stopped after {{ '{:,}'.format(stopped.rows) }} row{{ '' if stopped.rows == 1 else 's' }} ({{ stopped.seconds }}s); the rows below are partial.{% endif %}{% if stopped.reason and stopped.reason != 'stopped' %} Stopped because {{ stopped.reason }}.{% endif %}</div>
+<span hidden data-toast data-toast-kind="info">Query stopped.</span>
+{% endif %}
+{% if not (stopped and not rows) %}
+<div class="card pane results">
+  <div class="toolbar-row">
+    <input type="search" placeholder="Filter rows" aria-label="Filter result rows" data-filter="#result-table" data-count="#result-count">
+    <span class="muted" id="result-count"></span>
+  </div>
+  <div class="tablewrap"><table id="result-table" data-sortable>
+    <thead><tr>{% for h in header %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for r in rows %}<tr>{% for v in r %}<td>{{ '' if v is none else v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="footbar">
+    {% if pager %}
+    <span>{% if rows %}Rows {{ pager.first }}-{{ pager.first + rows | length - 1 }}{% else %}No rows{% endif %}{% if pager.total is not none %} of {{ pager.total }}{% endif %} &middot; page {{ pager.page }}</span>
+    <span class="pager">
+      <button type="button" class="secondary small" data-fetch-page="{{ pager.page - 1 }}" {{ 'disabled' if pager.page <= 1 }}>Previous</button>
+      <button type="button" class="secondary small" data-fetch-page="{{ pager.page + 1 }}" {{ 'disabled' if not pager.more }}>Next</button>
+    </span>
+    {% else %}
+    <span>{{ rows | length }} row{{ '' if rows | length == 1 else 's' }}{% if stopped %} <span class="badge on">partial</span>{% endif %}{% if truncated %} shown, more available (preview capped at {{ cap }}; download for all){% endif %}{% if seconds is defined and seconds %} &middot; {{ '%.1f' | format(seconds) }}s{% endif %}</span>
+    {% endif %}
+    <span>{{ header | length }} column{{ '' if header | length == 1 else 's' }}</span></div>
+</div>
+{% endif %}

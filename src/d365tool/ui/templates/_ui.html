@@ -1,0 +1,45 @@
+{% macro icon(name, cls='') -%}
+<svg class="i {{ cls }}" aria-hidden="true" focusable="false"><use href="/static/icons.svg#{{ name }}"></use></svg>
+{%- endmacro %}
+
+{# Page header: title, one-line description, actions on the right (caller block). #}
+{% macro page_header(title, desc=None, sub=None) -%}
+<header class="pagehead">
+  <div class="pagehead-text">
+    <h1>{{ title }}{% if sub %} <small class="muted">{{ sub }}</small>{% endif %}</h1>
+    {% if desc %}<p class="pagedesc">{{ desc }}</p>{% endif %}
+  </div>
+  {% if caller %}<div class="pagehead-actions">{{ caller() }}</div>{% endif %}
+</header>
+{%- endmacro %}
+
+{# Empty state: icon, one sentence, the next action (caller block). #}
+{% macro empty(icon_name, title, text=None) -%}
+<div class="empty">
+  <div class="empty-icon">{{ icon(icon_name) }}</div>
+  <p class="empty-title">{{ title }}</p>
+  {% if text %}<p class="empty-text">{{ text }}</p>{% endif %}
+  {% if caller %}<div class="empty-actions">{{ caller() }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{# Overflow menu: a "more" button with a list of actions (caller block). #}
+{% macro overflow(label='More actions', align='right') -%}
+<details class="menu overflow">
+  <summary class="btn ghost icon-only" aria-label="{{ label }}" title="{{ label }}">{{ icon('more') }}</summary>
+  <div class="menu-list align-{{ align }}" role="menu">{{ caller() }}</div>
+</details>
+{%- endmacro %}
+
+{% macro env_type_badge(t, guessed=False) -%}
+{% if t %}<span class="badge envtype t-{{ t | lower }}"{% if guessed %} title="Guessed from the name; set it on the Environments page"{% endif %}>{{ t }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro writes_pill(on, name='') -%}
+{% if on %}<span class="pill-writes" title="{{ name }} can create, update and delete records">{{ icon('unlock') }}<span>writes enabled</span></span>
+{% else %}<span class="pill-ro" title="{{ name }} can only read data">{{ icon('lock') }}<span>Read-only</span></span>{% endif %}
+{%- endmacro %}
+
+{% macro status_badge(status) -%}
+<span class="badge {{ status_class.get(status or '', '') }}">{{ (status or 'running') | replace('_', ' ') }}</span>
+{%- endmacro %}

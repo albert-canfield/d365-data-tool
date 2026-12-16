@@ -1,0 +1,11 @@
+sql: |
+  SELECT COUNT(*) FROM contact
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='contact'>
+      <attribute name='contactid' alias='count' aggregate='count'/>
+    </entity>
+  </fetch>
+odata: contacts?$apply=aggregate($count as count)
+columns:
+- count: count

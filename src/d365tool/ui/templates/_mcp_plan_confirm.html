@@ -1,0 +1,17 @@
+<div class="msg warn confirm" role="alertdialog" aria-labelledby="pc-title">
+  {% if do == 'approve' %}
+  <p id="pc-title"><strong>Approve and run this plan?</strong></p>
+  <p>{{ p.action | capitalize }} {{ p.total }} {{ p.entity }} record{{ 's' if p.total != 1 }} on <strong>{{ p.profile }}</strong>. This writes to the environment now.</p>
+  <div class="row">
+    <button class="danger" hx-post="/integrations/mcp/plans/{{ p.plan_id | urlencode }}/approve" hx-target="#plan-{{ p.plan_id }}" hx-swap="outerHTML">Approve and run</button>
+    <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
+  </div>
+  {% else %}
+  <p id="pc-title"><strong>Reject this plan?</strong></p>
+  <p>Nothing is written. The MCP client sees the plan as rejected.</p>
+  <div class="row">
+    <button class="danger" hx-post="/integrations/mcp/plans/{{ p.plan_id | urlencode }}/reject" hx-target="#plan-{{ p.plan_id }}" hx-swap="outerHTML">Reject</button>
+    <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
+  </div>
+  {% endif %}
+</div>

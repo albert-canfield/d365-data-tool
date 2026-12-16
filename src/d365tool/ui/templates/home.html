@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty, env_type_badge, writes_pill, status_badge %}
+{% block title %}Home - D365 Data Tools{% endblock %}
+{% set crumbs = [('Home', None)] %}
+{% block body %}
+{% if error %}
+<div class="page narrow">
+{{ page_header('Home') }}
+<div class="msg err" role="alert">{{ error }}</div>
+</div>
+{% else %}
+{% set pq = '?profile=' ~ (profile | urlencode) %}
+<div class="page">
+{% call page_header(greeting, 'Explore, query and load data in ' ~ env.name ~ '.') %}
+  <a class="btn" href="/wizard{{ pq }}">{{ icon('upload') }} New load</a>
+{% endcall %}
+
+{% if tasks %}
+<div class="banner info" role="status">{{ icon('clock') }}
+  <span><strong>{{ tasks | length }} job run{{ '' if tasks | length == 1 else 's' }} in progress:</strong>
+  {% for t in tasks %}<a href="/jobs/edit?job={{ t.ref | urlencode }}">{{ t.job_name }}</a>{{ ', ' if not loop.last }}{% endfor %}</span>
+</div>
+{% endif %}
+
+<div class="home-grid">
+  <section class="card envcard t-{{ (env.type or 'unknown') | lower }}{{ ' writes-on' if env.writes }}" aria-labelledby="envcard-title">
+    <div class="card-head">
+      <h2 id="envcard-title">Current environment</h2>
+      <a class="btn ghost small" href="/connections">Manage</a>
+    </div>
+    <div class="envcard-main">
+      <span class="envcard-icon">{{ icon('server') }}</span>
+      <div class="envcard-name">
+        <strong>{{ env.name }}</strong>
+        <span class="muted">{{ env.kind_label }}</span>
+      </div>
+      <div class="envcard-badges">{{ env_type_badge(env.type, env.guessed) }}{{ writes_pill(env.writes, env.name) }}</div>
+    </div>
+    <dl class="facts">
+      <div><dt>Address</dt><dd><code>{{ env.where }}</code></dd></div>
+      <div><dt>Signed in as</dt><dd>{{ signed_in or '—' }}</dd></div>
+      <div><dt>Last test</dt><dd id="home-test-state">{% if test %}<span class="badge {{ 'ok' if test.ok else 'bad' }}">{{ 'OK' if test.ok else 'failed' }}</span> <span class="muted">{{ test.at | ago }}</span>{% else %}<span class="muted">not tested</span>{% endif %}</dd></div>
+      {% if not env.type %}<div><dt>Type</dt><dd class="muted">Unknown &middot; <a href="/connections/{{ env.name | urlencode }}/edit">set it</a></dd></div>{% endif %}
+    </dl>
+    <div class="card-foot">
+      {% if not env.from_env %}
+      <button type="button" class="btn secondary small" hx-post="/connections/{{ env.name | urlencode }}/test" hx-target="#home-test" hx-swap="innerHTML">{{ icon('refresh') }} Test connection</button>
+      {% endif %}
+      {% if env_count > 1 %}<button type="button" class="btn ghost small" data-open-envmenu>Switch&hellip;</button>{% endif %}
+    </div>
+    <div id="home-test" class="home-test" aria-live="polite"></div>
+  </section>
+
+  <section class="card quick" aria-labelledby="quick-title">
+    <div class="card-head"><h2 id="quick-title">Start something</h2></div>
+    <div class="quickgrid">
+      <a class="qa" href="/wizard{{ pq }}"><span class="qa-icon c-green">{{ icon('upload') }}</span><span><strong>New load from a file</strong><small>CSV or Excel into a table, step by step.</small></span></a>
+      <a class="qa" href="/query{{ pq }}"><span class="qa-icon c-blue">{{ icon('terminal') }}</span><span><strong>Query data</strong><small>Write SQL; see the rows and the FetchXML.</small></span></a>
+      <a class="qa" href="/fetch{{ pq }}"><span class="qa-icon c-violet">{{ icon('code') }}</span><span><strong>Build FetchXML</strong><small>Pick tables, columns and filters visually.</small></span></a>
+      <a class="qa" href="/jobs?import=ssis&amp;profile={{ profile | urlencode }}"><span class="qa-icon c-orange">{{ icon('package') }}</span><span><strong>Import SSIS project</strong><small>Turn existing packages into jobs.</small></span></a>
+      <a class="qa" href="/jobs{{ pq }}"><span class="qa-icon c-teal">{{ icon('folder') }}</span><span><strong>Open a job</strong><small>{{ job_count }} job{{ '' if job_count == 1 else 's' }} in the jobs folder.</small></span></a>
+      <a class="qa" href="/explorer{{ pq }}"><span class="qa-icon c-grey">{{ icon('table') }}</span><span><strong>Browse tables</strong><small>Columns, keys, relationships and choices.</small></span></a>
+    </div>
+  </section>
+
+  <section class="card listcard" aria-labelledby="rj-title">
+    <div class="card-head"><h2 id="rj-title">Recent jobs</h2><a class="btn ghost small" href="/jobs{{ pq }}">All jobs {{ icon('arrow-right') }}</a></div>
+    {% if jobs %}
+    <ul class="rows">
+      {% for j in jobs %}{% set e = j.entry %}
+      <li><a class="row-link" href="/jobs/edit?job={{ e.ref | urlencode }}">
+        <span class="row-icon">{{ icon('workflow') }}</span>
+        <span class="row-main"><strong>{{ e.name }}</strong><small>{{ e.description or e.ref }}</small></span>
+        <span class="row-side">{% if j.run %}{{ status_badge(j.run.status) }}{% elif not e.enabled %}<span class="badge">disabled</span>{% endif %}<small class="muted">edited {{ j.mtime | ago }}</small></span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+      {% call empty('workflow', 'No jobs yet', 'A job reads data, reshapes it and writes it somewhere.') %}
+        <a class="btn" href="/wizard{{ pq }}">{{ icon('upload') }} New load from a file</a>
+        <a class="btn secondary" href="/jobs?new=1&amp;profile={{ profile | urlencode }}">Empty job</a>
+      {% endcall %}
+    {% endif %}
+  </section>
+
+  <section class="card listcard" aria-labelledby="rr-title">
+    <div class="card-head"><h2 id="rr-title">Recent runs <small class="muted">on {{ env.name }}</small></h2><a class="btn ghost small" href="/runs{{ pq }}">All runs {{ icon('arrow-right') }}</a></div>
+    {% if runs %}
+    <ul class="rows">
+      {% for r in runs %}
+      <li><a class="row-link" href="/runs/{{ r.id }}{{ pq }}">
+        <span class="row-icon">{{ icon('history') }}</span>
+        <span class="row-main"><strong>{{ r.kind }}{% if r.target %} &middot; {{ r.target }}{% endif %}</strong>
+          <small>run {{ r.id }} &middot; read {{ r.rows_read or 0 }} &middot; written {{ r.rows_written or 0 }}{% if r.rows_failed %} &middot; <span class="err-text">failed {{ r.rows_failed }}</span>{% endif %}</small></span>
+        <span class="row-side">{{ status_badge(r.status) }}<small class="muted">{{ r.started_at | ago }}</small></span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+      {% call empty('history', 'Nothing has run here yet', 'Queries, loads and jobs show up here with their counts.') %}
+        <a class="btn secondary" href="/query{{ pq }}">{{ icon('terminal') }} Run a query</a>
+      {% endcall %}
+    {% endif %}
+  </section>
+</div>
+</div>
+{% endif %}
+{% endblock %}

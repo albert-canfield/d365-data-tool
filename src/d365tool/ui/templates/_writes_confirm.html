@@ -1,0 +1,15 @@
+<form class="msg warn confirm" role="alertdialog" aria-labelledby="wc-title-{{ name }}" hx-post="/connections/{{ name | urlencode }}/writes" hx-target="this" hx-swap="outerHTML"
+  data-toast-next="Writes allowed on {{ name }}. Turn them off when you're done." data-toast-kind="warn">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="state" value="on">
+  {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  <p id="wc-title-{{ name }}"><strong>Allow this connection to change data?</strong></p>
+  <p>Jobs and loads run on <strong>{{ name }}</strong> will be able to create, update and delete records.</p>
+  {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+  <label>Type <strong>{{ name }}</strong> to confirm
+    <input name="confirm_name" autocomplete="off" required autofocus spellcheck="false"></label>
+  <div class="row">
+    <button class="danger" type="submit">Allow writes</button>
+    <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
+  </div>
+</form>

@@ -1,0 +1,15 @@
+sql: SELECT ISNULL(jobtitle, 'none') AS j, COALESCE(telephone1, emailaddress1, '') AS c FROM contact
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - jobtitle
+  - telephone1
+  - emailaddress1
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='jobtitle' />\n    <attribute name='telephone1'\
+    \ />\n    <attribute name='emailaddress1' />\n  </entity>\n</fetch>\n"
+local: SELECT ISNULL(contact.jobtitle, 'none') AS j, COALESCE(contact.telephone1, contact.emailaddress1,
+  '') AS c FROM __t1 AS contact
+columns:
+- j
+- c

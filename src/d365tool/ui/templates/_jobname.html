@@ -1,0 +1,7 @@
+<form id="jobname" class="jobname" hx-post="/jobs/rename?job={{ ref | urlencode }}" hx-trigger="submit, change" hx-swap="outerHTML" hx-sync="this:replace">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input name="name" value="{{ name }}" aria-label="Job name (press Enter to rename)" title="Click to rename" maxlength="200" required autocomplete="off" spellcheck="false">
+  {% if error %}<span class="field-err" role="alert">{{ error }}</span>{% endif %}
+  {% if saved %}<span hidden data-toast>Renamed to {{ name }}.</span>
+  <a id="crumb-job" hx-swap-oob="true" href="/jobs/edit?job={{ ref | urlencode }}">{{ name }}</a>{% endif %}
+</form>

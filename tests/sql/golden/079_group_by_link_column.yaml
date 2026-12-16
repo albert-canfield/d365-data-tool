@@ -1,0 +1,15 @@
+sql: |
+  SELECT a.name, COUNT(*) AS contacts FROM contact c JOIN account a ON c.parentcustomerid = a.accountid GROUP BY a.name
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='contact'>
+      <attribute name='contactid' alias='contacts' aggregate='count'/>
+      <link-entity name='account' from='accountid' to='parentcustomerid' link-type='inner' alias='a'>
+        <attribute name='name' alias='a_name' groupby='true'/>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: a_name
+- contacts: contacts

@@ -1,0 +1,6 @@
+{% from "_ui.html" import icon %}
+<div class="msg ok" role="status">
+  <p>{{ 'New token (the old one no longer works)' if rotated else 'Your token' }}. It is shown only once; copy it now.</p>
+  <pre class="mcp-code" tabindex="0"><code>{{ token }}</code></pre>
+  <button type="button" class="btn secondary small" data-copy="{{ token }}" aria-label="Copy the token">{{ icon('copy') }} Copy</button>
+</div>

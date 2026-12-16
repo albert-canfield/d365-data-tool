@@ -1,0 +1,45 @@
+# Load every CSV file from an inbox folder; mail on error
+# Each file is staged as data/contacts.csv, loaded by the contacts job, then archived.
+# Job paths are relative to this flow file.
+flow: contoso-inbox-loader
+description: One job run per file in the inbox; mail on error.
+profile: dev
+params:
+  inbox: {type: str, default: data/inbox/*.csv}
+  archive: {type: str, default: data/archive/}
+  notify: {type: str, default: ops@contoso.example}
+vars:
+  loaded: {type: int, default: 0}
+tasks:
+  - name: each_file
+    type: foreach
+    over:
+      files: "{inbox}"
+    as: file
+    tasks:
+      - name: stage
+        type: file
+        action: copy
+        path: "{file}"
+        to: data/contacts.csv
+        if_exists: overwrite
+      - name: load
+        type: job
+        job: csv-to-dataverse-upsert.yaml
+      - name: archive_file
+        type: file
+        action: move
+        path: "{file}"
+        to: "{archive}"
+        if_exists: overwrite
+      - name: count
+        type: set
+        var: loaded
+        expression: "@loaded + 1"
+on_error:
+  - name: mail_failure
+    type: mail
+    connection: contoso-mail
+    to: "{notify}"
+    subject: "Inbox load failed in {flow_name}"
+    body: "Task {error_task} failed: {error_message}"

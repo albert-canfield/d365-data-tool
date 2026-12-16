@@ -1,0 +1,67 @@
+{% from "_fieldhelp.html" import popover %}
+{% macro field(f, lists={}) %}
+{% set id = 'fld-' ~ f.name | replace('.', '-') %}
+{% set qhelp = popover(f.fhelp, 'fh-' ~ id, f.label, f.kind, id) if f.fhelp else '' %}
+{% set hint %}{% if f.help %}<small class="help">{{ f.help }}</small>{% endif %}{% endset %}
+{% if f.kind == 'bool' %}
+  <label class="check"><input type="hidden" name="{{ f.name }}" value="0"><input type="checkbox" id="{{ id }}" name="{{ f.name }}" value="1" {{ 'checked' if f.checked }}> {{ f.label }}{{ qhelp }}{{ hint }}</label>
+{% elif f.kind == 'model' %}
+  <fieldset class="sub">
+    <legend>{% if f.optional %}<label class="check inline"><input type="hidden" name="{{ f.name }}.__use" value="0"><input type="checkbox" name="{{ f.name }}.__use" value="1" {{ 'checked' if f.present }}> {{ f.label }}</label>{% else %}{{ f.label }}{% endif %}{{ qhelp }}</legend>
+    {{ hint }}
+    <div class="grid">{% for c in f.children %}{{ field(c, lists) }}{% endfor %}</div>
+  </fieldset>
+{% elif f.key in ('connection', 'to_connection') and lists.get('__conns') is not none and f.kind == 'text' %}
+  {% set names = lists['__conns'] | map(attribute=0) | list %}
+  <label for="{{ id }}">{{ 'Connection for the target' if f.key == 'to_connection' else 'Connection' }}{{ qhelp }}
+    <span class="connpick">
+    {% if lists.get('__conn_select') %}
+      <select id="{{ id }}" name="{{ f.name }}">
+        <option value="">{{ '(same as the source)' if f.key == 'to_connection' else '(none: this computer, or a URL below)' }}</option>
+        {% for n, k in lists['__conns'] %}<option value="{{ n }}" {{ 'selected' if n == f.text }}>{{ n }} ({{ k | replace('_', ' ') }})</option>{% endfor %}
+        {% if f.text and f.text not in names %}<option selected>{{ f.text }}</option>{% endif %}
+      </select>
+    {% else %}
+      <input id="{{ id }}" name="{{ f.name }}" value="{{ f.text }}" list="{{ id }}-dl" placeholder="a connection name, or a connection string" autocomplete="off" spellcheck="false">
+      <datalist id="{{ id }}-dl">{% for n, k in lists['__conns'] %}<option value="{{ n }}">{{ k }}</option>{% endfor %}</datalist>
+    {% endif %}
+      <a href="/connections#data" target="_blank" rel="noopener">Manage</a>
+    </span>
+    <small class="help">{% if lists['__conns'] %}Paths below are then relative to it.{% else %}No matching data connections yet; add one on the Environments page.{% endif %}</small></label>
+{% elif f.key in lists.get('__loc', ()) and f.kind == 'text' %}
+  {% set schemes = ['sftp://', 'ftp://', 'ftps://', 'azure://', 'abfss://', 's3://', 'sharepoint://'] %}
+  {% set cur = f.text[:f.text.find('://') + 3] if '://' in (f.text or '') else '' %}
+  <label for="{{ id }}">{{ f.label }}{% if f.required %} <span class="req" aria-hidden="true">*</span>{% endif %}{{ qhelp }}
+    <span class="locb">
+      <select class="loc-scheme" data-loc-for="{{ id }}" aria-label="{{ f.label }}: where">
+        <option value="" title="On this computer, or relative to the connection above">Local</option>
+        {% for sc in schemes %}<option value="{{ sc }}" {{ 'selected' if sc == cur }}>{{ sc }}</option>{% endfor %}
+      </select>
+      <input id="{{ id }}" name="{{ f.name }}" value="{{ f.text }}" class="loc-path"{% if f.key in lists and lists[f.key] is string %} list="{{ lists[f.key] }}"{% endif %}
+        placeholder="{{ 'archive/' if f.key == 'to' else 'in/*.csv' if f.key in ('files', 'from') else 'data/input.csv' }}" spellcheck="false" autocomplete="off">
+    </span>{{ hint }}</label>
+{% elif f.kind == 'select' %}
+  <label for="{{ id }}">{{ f.label }}{% if f.required %} <span class="req" aria-hidden="true">*</span>{% endif %}{{ qhelp }}
+    <select id="{{ id }}" name="{{ f.name }}">
+      {% if not f.required %}<option value="">(default{{ ': ' ~ f.default if f.default is not none }})</option>{% endif %}
+      {% for c in f.choices %}<option {{ 'selected' if c in f.selected }}>{{ c }}</option>{% endfor %}
+    </select>{{ hint }}</label>
+{% elif f.kind == 'multi' %}
+  <fieldset class="sub"><legend>{{ f.label }}{{ qhelp }}</legend>
+    <input type="hidden" name="{{ f.name }}" value="">
+    {% for c in f.choices %}<label class="check inline"><input type="checkbox" name="{{ f.name }}" value="{{ c }}" {{ 'checked' if c in f.selected }}> {{ c }}</label>{% endfor %}{{ hint }}
+  </fieldset>
+{% elif f.kind in ('code', 'yaml', 'lines', 'kv', 'prose') %}
+  <label for="{{ id }}" class="wide">{{ f.label }}{% if f.required %} <span class="req" aria-hidden="true">*</span>{% endif %}{{ qhelp }}
+    {% if f.kind == 'lines' %}<small class="muted">(one per line)</small>{% elif f.kind == 'kv' %}<small class="muted">(one <code>name = value</code> per line)</small>{% elif f.kind == 'yaml' %}<small class="muted">(YAML)</small>{% endif %}
+    <textarea id="{{ id }}" name="{{ f.name }}" class="{{ 'sql' if f.kind in ('code', 'yaml', 'kv') }}" rows="{{ 8 if f.kind == 'code' else 3 }}" spellcheck="{{ 'true' if f.kind == 'prose' else 'false' }}">{{ f.text }}</textarea>{{ hint }}</label>
+{% else %}
+  <label for="{{ id }}">{{ f.label }}{% if f.required %} <span class="req" aria-hidden="true">*</span>{% endif %}{{ qhelp }}
+    <input id="{{ id }}" name="{{ f.name }}" value="{{ f.text }}"
+      {% if f.kind == 'int' %}inputmode="numeric" pattern="-?[0-9]*"{% elif f.kind == 'float' %}inputmode="decimal"{% endif %}
+      {% if f.kind == 'litint' %}list="{{ id }}-dl" placeholder="{{ f.choices | join(' / ') }} or a number"{% elif f.key in lists %}list="{{ lists[f.key] }}"{% endif %}
+      {% if f.kind not in ('litint',) and f.default is not none and f.default != '' %}placeholder="{{ f.default }}"{% endif %}>
+    {% if f.kind == 'litint' %}<datalist id="{{ id }}-dl">{% for c in f.choices %}<option value="{{ c }}">{% endfor %}</datalist>{% endif %}
+    {% if f.kind == 'strlist' %}<small class="muted">comma-separated</small>{% endif %}{{ hint }}</label>
+{% endif %}
+{% endmacro %}

@@ -1,0 +1,9 @@
+sql: |
+  SELECT COUNT(emailaddress1) AS with_email FROM contact
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='contact'>
+      <attribute name='emailaddress1' alias='with_email' aggregate='countcolumn'/>
+    </entity>
+  </fetch>
+odata: null

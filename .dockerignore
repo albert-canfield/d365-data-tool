@@ -1,0 +1,12 @@
+.git
+.venv
+.venv.nosync
+**/__pycache__
+.pytest_cache
+.ruff_cache
+logs
+docs
+tests
+*.sqlite
+profiles.yaml
+.env

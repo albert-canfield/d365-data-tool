@@ -1,0 +1,42 @@
+# Incremental change tracking to SQL Server
+# The first run reads every contact; later runs read only what changed since (the delta
+# token is kept between runs) and the ids of deleted contacts.
+job: contoso-contacts-sync
+description: Incremental contacts, upserted into stage.Contacts.
+profile: dev
+sources:
+  contacts:
+    type: dataverse_changes
+    entity: contact
+    columns: [contactid, firstname, lastname, emailaddress1, modifiedon]
+steps:
+  - name: changed
+    sql: |
+      SELECT contactid, firstname, lastname, emailaddress1, modifiedon
+      FROM contacts
+  - name: removed
+    sql: SELECT id FROM contacts__deleted
+destinations:
+  - type: sqlserver
+    description: Insert or update the changed contacts
+    from: changed
+    connection: "Driver={ODBC Driver 18 for SQL Server};Server=tcp:contoso.example.net;Database=warehouse"
+    auth: entra
+    table: stage.Contacts
+    mode: upsert
+    keys: [ContactId]
+    columns:
+      ContactId: contactid
+      FirstName: firstname
+      LastName: lastname
+      Email: emailaddress1
+      ModifiedOn: modifiedon
+  - type: sqlserver
+    description: Keep the ids of deleted contacts
+    from: removed
+    connection: "Driver={ODBC Driver 18 for SQL Server};Server=tcp:contoso.example.net;Database=warehouse"
+    auth: entra
+    table: stage.DeletedContacts
+    mode: insert
+    columns:
+      ContactId: id

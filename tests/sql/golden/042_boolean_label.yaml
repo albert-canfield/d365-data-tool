@@ -1,0 +1,12 @@
+sql: |
+  SELECT name FROM account WHERE creditonhold = 'yes'
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='creditonhold' operator='eq' value='1'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$filter=creditonhold eq true

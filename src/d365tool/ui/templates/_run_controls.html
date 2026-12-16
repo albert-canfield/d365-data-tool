@@ -1,0 +1,35 @@
+{% from "_ui.html" import icon %}
+{# Pause / resume / stop buttons and resume-from-checkpoint actions of one run.
+   view: "list" (target #runs-live) or "detail" (target #run-live). #}
+{% macro run_controls(r, profile, view='list') -%}
+{% set target = '#runs-live' if view == 'list' else '#run-live' %}
+{% set pq = 'profile=' ~ (profile | urlencode) %}
+{% set q = '?' ~ pq ~ ('&ev_page=1' if view == 'detail' else '') %}
+<div class="run-actions">
+{% for cmd, label, ic, on in [('pause', 'Pause', 'clock', r.can_pause), ('resume', 'Resume', 'play', r.can_resume), ('step', 'Step', 'arrow-right', r.can_step and view == 'detail'), ('stop', 'Stop', 'x-circle', r.can_stop)] if on %}
+  <form method="post" action="/runs/{{ r.id }}/command{{ q }}" hx-post="/runs/{{ r.id }}/command{{ q }}" hx-target="{{ target }}" hx-swap="outerHTML">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="view" value="{{ view }}"><input type="hidden" name="cmd" value="{{ cmd }}">
+    <button class="{{ 'secondary danger' if cmd == 'stop' else 'secondary' }} small" type="submit" title="{{ label }} run {{ r.id }}">{{ icon(ic) }} {{ label }}</button>
+  </form>
+{% endfor %}
+{% if r.resuming %}<span class="badge" role="status">{{ icon('refresh') }} resuming</span>{% endif %}
+{% if r.resumable %}
+  <form method="post" action="/runs/{{ r.id }}/resume{{ q }}" hx-post="/runs/{{ r.id }}/resume{{ q }}" hx-target="{{ target }}" hx-swap="outerHTML">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="view" value="{{ view }}">
+    <button class="secondary small" type="submit" title="Continue run {{ r.id }} from its last checkpoint">{{ icon('refresh') }} Resume from checkpoint</button>
+  </form>
+  {% if r.force_ok %}
+  <details class="menu run-force">
+    <summary class="btn ghost small" title="Resume even though the {{ r.kind }} changed">{{ icon('alert') }} With --force</summary>
+    <div class="menu-list align-right run-force-panel" role="dialog" aria-label="Resume run {{ r.id }} with --force">
+      <p class="run-force-text"><strong>Redo changed work?</strong> Parts of the {{ r.kind }} that changed since run {{ r.id }} ran are done again, along with everything that reads their tables. Rows a changed destination already wrote may be written again.</p>
+      <form method="post" action="/runs/{{ r.id }}/resume{{ q }}" hx-post="/runs/{{ r.id }}/resume{{ q }}" hx-target="{{ target }}" hx-swap="outerHTML">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="view" value="{{ view }}"><input type="hidden" name="force" value="1">
+        <button class="secondary danger small" type="submit">{{ icon('refresh') }} Redo changed work and resume</button>
+      </form>
+    </div>
+  </details>
+  {% endif %}
+{% endif %}
+</div>
+{%- endmacro %}

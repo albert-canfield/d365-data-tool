@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty, env_type_badge %}
+{% block title %}Environments - D365 Data Tools{% endblock %}
+{% set crumbs = [('Environments', None)] %}
+{% block body %}
+<div class="page">
+{% call page_header('Environments', 'Where the tool reads and writes data. A new environment is read-only until you allow writes.') %}
+  <a class="btn secondary" href="/connections/new">{{ icon('pencil') }} Enter details</a>
+  <a class="btn" href="/welcome">{{ icon('plus') }} Add environment</a>
+{% endcall %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+
+{% if not groups %}
+<div class="card">
+  {% call empty('server', 'No environments yet', 'Sign in with Microsoft and the tool lists the environments your account can open.') %}
+    <a class="btn" href="/welcome">Sign in with Microsoft</a>
+    <a class="btn secondary" href="/connections/new">Enter the details yourself</a>
+  {% endcall %}
+</div>
+{% endif %}
+
+{% for label, rows in groups %}
+<section class="card conngroup" aria-labelledby="grp-{{ loop.index }}">
+  <div class="card-head"><h2 id="grp-{{ loop.index }}">{{ label }} <small class="muted">{{ rows | length }}</small></h2></div>
+  <div class="tablewrap"><table class="conns responsive">
+    <thead><tr><th>Name</th><th>Address</th><th>Sign-in</th><th>Writes</th><th>Last test</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {% for r in rows %}{% set n = r.name %}{% set p = r.p %}{% set i = label | replace(' ', '') | replace('&', '') ~ loop.index %}{% set e = env_views.get(n) %}
+    <tr id="conn-{{ i }}">
+      <td><div class="conn-name"><strong>{{ n }}</strong>
+        <span class="badges">{% if e %}{{ env_type_badge(e.type, e.guessed) }}{% endif %}
+        {% if n == default %}<span class="badge ok">default</span>{% endif %}
+        {% if n == current_profile %}<span class="badge">current</span>{% endif %}
+        {% if p.from_env %}<span class="badge" title="Defined by D365TOOL_PROFILE_ environment variables">from environment</span>{% endif %}
+        {% if p.multiplex %}<span class="badge" title="Shares traffic with {{ p.multiplex | join(', ') }}">+{{ p.multiplex | length }} identities</span>{% endif %}</span></div></td>
+      <td data-label="Address"><code>{% if p.kind.value == 'bc' %}{{ p.environment }}{% if p.company %} &middot; {{ p.company }}{% endif %}{% else %}{{ p.url }}{% endif %}</code></td>
+      <td data-label="Sign-in">{{ auth_labels.get(p.auth, p.auth.value) }}{% if p.account %}<br><small class="muted">{{ p.account }}</small>{% endif %}</td>
+      <td class="nowrap writes-cell" data-label="Writes" id="writes-{{ i }}">
+        {% include "_writes_switch.html" %}
+        {% if r.log %}<small class="muted">{{ 'on' if r.log[-1].on else 'off' }} since {{ r.log[-1].at | ago }} by {{ r.log[-1].by }}</small>{% endif %}
+      </td>
+      <td data-label="Last test" id="test-{{ i }}">
+        {% if r.last %}<span class="badge {{ 'ok' if r.last.ok else 'bad' }}" title="{{ r.last.message }}">{{ 'OK' if r.last.ok else 'failed' }}</span> <small class="muted">{{ r.last.at | ago }}</small>{% else %}<small class="muted">not tested</small>{% endif %}
+      </td>
+      <td class="actions">
+        <button class="secondary small" hx-post="/connections/{{ n | urlencode }}/test" hx-target="#test-{{ i }}" hx-swap="innerHTML">{{ icon('refresh') }} Test</button>
+        {% if not p.from_env %}
+        <a class="btn ghost small" href="/connections/{{ n | urlencode }}/edit">{{ icon('pencil') }} Edit</a>
+        {% endif %}
+        <details class="menu overflow">
+          <summary class="btn ghost small icon-only" aria-label="More actions for {{ n }}" title="More actions">{{ icon('more') }}</summary>
+          <div class="menu-list align-right" role="menu">
+            <a role="menuitem" href="{{ switch_urls[n] if n in switch_urls else '/?profile=' ~ (n | urlencode) }}">{{ icon('arrow-right') }} Switch to {{ n }}</a>
+            <a role="menuitem" href="/explorer?profile={{ n | urlencode }}">{{ icon('table') }} Browse tables</a>
+            {% if not p.from_env %}
+            <button role="menuitem" hx-post="/connections/{{ n | urlencode }}/duplicate">{{ icon('copy') }} Duplicate</button>
+            <div class="menu-sep" role="separator"></div>
+            <button role="menuitem" class="danger" hx-get="/connections/{{ n | urlencode }}/confirm-delete" hx-target="#act-{{ i }}">{{ icon('trash') }} Delete</button>
+            {% endif %}
+          </div>
+        </details>
+        <div id="act-{{ i }}"></div>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endfor %}
+
+<section class="card conngroup" id="data" aria-labelledby="dc-title">
+  <div class="card-head"><h2 id="dc-title">Data connections <small class="muted">{{ dc_rows | length }}</small></h2>
+    {% with small = true %}{% include "_dc_menu.html" %}{% endwith %}
+  </div>
+  {% if dc_rows %}
+  <div class="tablewrap"><table class="responsive dconns">
+    <thead><tr><th>Name</th><th>Target</th><th>Sign-in</th><th>Last test</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {% for r in dc_rows %}{% set n = r.name %}{% set c = r.c %}{% set t = dc_tests.get(n) %}
+    <tr>
+      <td><div class="dc-name"><span class="mi-icon kind-{{ c.kind.value }}">{{ icon(r.kind[1] if r.kind else 'database') }}</span>
+        <span><strong>{{ n }}</strong><small class="muted">{{ r.kind[0] if r.kind else c.kind.value }}{% if c.description %} &middot; {{ c.description }}{% endif %}</small></span></div></td>
+      <td data-label="Target"><code>{{ r.summary }}</code></td>
+      <td data-label="Sign-in">{{ dc_auth.get(c.kind.value, {}).get(c.auth, c.auth) }}{% if c.password %} <span class="badge ok">secret stored &#10003;</span>{% endif %}
+        {% if c.insecure_host_key %}<br><span class="badge bad" title="Any host key is accepted">host key not checked</span>{% endif %}</td>
+      <td data-label="Last test" id="dctest-{{ loop.index }}">{% if t %}<span class="badge {{ 'ok' if t.ok else 'bad' }}" title="{{ t.message }}">{{ 'OK' if t.ok else 'failed' }}</span> <small class="muted">{{ t.at | ago }}</small>{% else %}<small class="muted">not tested</small>{% endif %}</td>
+      <td class="actions">
+        <button class="secondary small" hx-post="/data-connections/{{ n | urlencode }}/test" hx-target="#dctest-{{ loop.index }}">{{ icon('refresh') }} Test</button>
+        <a class="btn ghost small" href="/data-connections/{{ n | urlencode }}/edit">{{ icon('pencil') }} Edit</a>
+        <details class="menu overflow">
+          <summary class="btn ghost small icon-only" aria-label="More actions for {{ n }}" title="More actions">{{ icon('more') }}</summary>
+          <div class="menu-list align-right" role="menu">
+            <button role="menuitem" hx-post="/data-connections/{{ n | urlencode }}/duplicate">{{ icon('copy') }} Duplicate</button>
+            <div class="menu-sep" role="separator"></div>
+            <button role="menuitem" class="danger" hx-get="/data-connections/{{ n | urlencode }}/confirm-delete" hx-target="#dcact-{{ loop.index }}">{{ icon('trash') }} Delete</button>
+          </div>
+        </details>
+        <div id="dcact-{{ loop.index }}"></div>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  {% call empty('database', 'No data connections yet', 'Save an SFTP server, storage account, database, web API or mail server once; jobs refer to it by name and secrets stay in the system keychain.') %}
+    <a class="btn secondary" href="/data-connections/new">{{ icon('plus') }} Add connection</a>
+  {% endcall %}
+  {% endif %}
+</section>
+</div>
+{% endblock %}

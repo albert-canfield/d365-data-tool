@@ -1,0 +1,8 @@
+D365 Data Tool
+Copyright 2026 Albert Canfield
+
+This product includes htmx 2.0.4 (https://htmx.org), licensed under the
+Zero-Clause BSD licence, in src/d365tool/ui/static/htmx.min.js.
+
+This product includes CodeMirror 5.65.16 (https://codemirror.net/5/), licensed under the
+MIT licence, in src/d365tool/ui/static/vendor/codemirror/ (see the LICENSE file there).

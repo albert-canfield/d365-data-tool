@@ -1,0 +1,14 @@
+sql: |
+  SELECT c.fullname, u.domainname FROM contact c JOIN systemuser u ON c.ownerid = u.systemuserid
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <link-entity name='systemuser' from='systemuserid' to='ownerid' link-type='inner' alias='u'>
+        <attribute name='domainname'/>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: null
+warnings:
+- No relationship in metadata

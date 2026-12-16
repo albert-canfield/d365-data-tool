@@ -1,0 +1,14 @@
+sql: SELECT statecode, COUNT(*) AS n FROM contact GROUP BY statecode HAVING COUNT(*) > 1 ORDER BY n DESC
+scans:
+- table: __t1
+  aggregate: true
+  columns:
+  - g0
+  - a0
+  fetchxml: "<fetch aggregate='true'>\n  <entity name='contact'>\n    <attribute name='statecode' alias='g0'\
+    \ groupby='true' />\n    <attribute name='contactid' alias='a0' aggregate='count' />\n  </entity>\n\
+    </fetch>\n"
+local: SELECT __s1.g0 AS statecode, __s1.a0 AS n FROM __t1 AS __s1 WHERE __s1.a0 > 1 ORDER BY n DESC
+columns:
+- statecode
+- n

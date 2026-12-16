@@ -1,0 +1,36 @@
+{% from "_ui.html" import icon, empty %}
+{% if not rows %}
+<div class="card">
+  {% if filtered %}{% call empty('filter', 'No calls match', 'Change or clear the filters.') %}<a class="btn secondary" href="/integrations/mcp/log">Clear filters</a>{% endcall %}
+  {% else %}{% call empty('history', 'No calls yet', 'Calls from MCP clients appear here as they happen.') %}<a class="btn secondary" href="/integrations/mcp">{{ icon('sliders') }} MCP settings</a>{% endcall %}{% endif %}
+</div>
+{% else %}
+<div class="tablewrap mcp-log-wrap"><table class="mcp-log">
+  <thead><tr><th>Time</th><th>Client</th><th>Environment</th><th>Tool</th><th>Arguments</th><th class="num">Rows</th><th class="num">Size</th><th class="num">Duration</th><th>Outcome</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr class="mcp-log-row" tabindex="0" role="button" aria-label="Details of call {{ r.id }}: {{ r.tool }}, {{ r.outcome }}"
+    hx-get="/integrations/mcp/log/{{ r.id }}" hx-target="#mcp-drawer" hx-trigger="click, keyup[key=='Enter']">
+    <td class="nowrap" title="{{ r.ts | ts }}">{{ r.ts | ts }}</td>
+    <td class="mcp-ellip">{{ r.client or '' }}</td>
+    <td class="mcp-env">{{ r.profile or '' }}</td>
+    <td class="mcp-tool"><code>{{ r.tool }}</code></td>
+    <td class="mcp-args"><code>{{ r.args_short }}</code></td>
+    <td class="num">{{ '' if r.rows_returned is none else r.rows_returned }}</td>
+    <td class="num nowrap">{% if r.result_size is not none %}{{ (r.result_size / 1024) | round(1) if r.result_size >= 1024 else r.result_size }}{{ ' KB' if r.result_size >= 1024 else ' B' }}{% endif %}</td>
+    <td class="num nowrap">{{ '' if r.duration_ms is none else r.duration_ms ~ ' ms' }}</td>
+    <td><span class="badge {{ {'ok': 'ok', 'error': 'bad', 'refused': 'bad', 'waiting': 'on'}.get(r.outcome, '') }}">{{ r.outcome }}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<div class="footbar">
+  <span>{{ total }} call{{ 's' if total != 1 }}{{ ' match' if filtered }}</span>
+  {% if pages > 1 %}
+  <span class="spacer"></span>
+  {% if page > 1 %}<a href="/integrations/mcp/log?{{ query ~ '&' if query }}page={{ page - 1 }}">Newer</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="/integrations/mcp/log?{{ query ~ '&' if query }}page={{ page + 1 }}">Older</a>{% endif %}
+  {% endif %}
+</div>
+{% endif %}

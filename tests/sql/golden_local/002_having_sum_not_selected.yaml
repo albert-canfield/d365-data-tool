@@ -1,0 +1,12 @@
+sql: SELECT ownerid FROM account GROUP BY ownerid HAVING SUM(revenue) > 1000
+scans:
+- table: __t1
+  aggregate: true
+  columns:
+  - g0
+  - a0
+  fetchxml: "<fetch aggregate='true'>\n  <entity name='account'>\n    <attribute name='ownerid' alias='g0'\
+    \ groupby='true' />\n    <attribute name='revenue' alias='a0' aggregate='sum' />\n  </entity>\n</fetch>\n"
+local: SELECT __s1.g0 AS ownerid FROM __t1 AS __s1 WHERE __s1.a0 > 1000
+columns:
+- ownerid

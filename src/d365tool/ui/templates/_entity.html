@@ -1,0 +1,91 @@
+{% set opt_attrs = e.attributes | selectattr('options') | list %}
+{% set nn = e.many_to_many or [] %}
+{% from "_ui.html" import icon %}
+<div class="card pane entity">
+  <div class="entsum">
+    <h2>{{ e.display_name or e.logical_name }} <small class="muted"><code>{{ e.logical_name }}</code></small></h2>
+    <div class="row">
+      <button class="secondary small" hx-post="/explorer/entity/{{ e.logical_name | urlencode }}?profile={{ profile | urlencode }}"
+        hx-target="#detail" title="Fetch this table's metadata again">{{ icon('refresh') }} Refresh metadata</button>
+      <a class="btn secondary small" href="/fetch?profile={{ profile | urlencode }}&amp;xml={{ ('<fetch top="50"><entity name="' ~ e.logical_name ~ '"><all-attributes /></entity></fetch>') | urlencode }}">{{ icon('code') }} FetchXML</a>
+      <a class="btn small" href="/query?profile={{ profile | urlencode }}&amp;sql={{ ('SELECT TOP 10 * FROM ' ~ e.logical_name) | urlencode }}">{{ icon('terminal') }} Query</a>
+    </div>
+  </div>
+  <dl class="facts">
+    <div><dt>Entity set</dt><dd><code>{{ e.entity_set }}</code></dd></div>
+    <div><dt>Primary id</dt><dd><code>{{ e.primary_id }}</code></dd></div>
+    <div><dt>Primary name</dt><dd><code>{{ e.primary_name }}</code></dd></div>
+  </dl>
+  {% set tabs = [
+    ('attrs', 'Attributes', e.attributes | length),
+    ('keys', 'Keys', e['keys'] | length),
+    ('n1', 'Many-to-one', e.many_to_one | length),
+    ('1n', 'One-to-many', e.one_to_many | length),
+    ('nn', 'Many-to-many', nn | length),
+    ('opts', 'Option sets', opt_attrs | length),
+  ] %}
+  <div class="tabs" role="tablist" aria-label="Entity metadata" data-remember="entity">
+    {% for id, label, n in tabs %}
+    <button type="button" role="tab" id="tab-{{ id }}" data-tab="{{ id }}" aria-controls="tp-{{ id }}"
+      aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ 0 if loop.first else -1 }}">{{ label }}<span class="badge">{{ n }}</span></button>
+    {% endfor %}
+  </div>
+  <div class="tabbody">
+    <div role="tabpanel" id="tp-attrs" aria-labelledby="tab-attrs" class="pane">
+      <div class="toolbar-row">
+        <input type="search" placeholder="Filter attributes" aria-label="Filter attributes" data-filter="#attrs-table" data-count="#attrs-count">
+        <span class="muted">{{ e.attributes | length }} attributes <span id="attrs-count"></span></span>
+      </div>
+      <div class="tablewrap"><table id="attrs-table" data-sortable>
+        <thead><tr><th>Name</th><th>Display</th><th>Type</th><th>Targets</th><th>Options</th></tr></thead>
+        <tbody>
+        {% for a in e.attributes %}
+        <tr>
+          <td data-sort="{{ a.name }}"><code>{{ a.name }}</code>{% if a.primary_id %} <span class="badge">id</span>{% endif %}{% if a.primary_name %} <span class="badge">name</span>{% endif %}{% if a.read_only %} <span class="badge">read-only</span>{% endif %}</td>
+          <td>{{ a.display or '' }}</td>
+          <td class="nowrap">{{ a.type }}{% if a.max_length %} ({{ a.max_length }}){% endif %}</td>
+          <td>{{ (a.targets or []) | join(', ') }}</td>
+          <td data-sort="{{ a.options | length if a.options else 0 }}">{% if a.options %}<button type="button" class="linkish" data-goto="tab-opts" data-scroll="opt-{{ a.name }}">{{ a.options | length }} options</button>{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    <div role="tabpanel" id="tp-keys" aria-labelledby="tab-keys" hidden>
+      {% if e['keys'] %}<div class="tablewrap"><table data-sortable>
+        <thead><tr><th>Key</th><th>Attributes</th></tr></thead>
+        <tbody>{% for k in e['keys'] %}<tr><td><code>{{ k.name }}</code></td><td>{{ k.attributes | join(', ') }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% else %}<p class="muted">This table has no alternate keys.</p>{% endif %}
+    </div>
+    {% for id, rels in [('n1', e.many_to_one), ('1n', e.one_to_many)] %}
+    <div role="tabpanel" id="tp-{{ id }}" aria-labelledby="tab-{{ id }}" hidden>
+      {% if rels %}<div class="tablewrap"><table data-sortable>
+        <thead><tr><th>Relationship</th><th>Referencing</th><th>Referenced</th></tr></thead>
+        <tbody>{% for r in rels %}<tr><td>{{ r.name }}</td><td><code>{{ r.referencing }}</code></td><td><code>{{ r.referenced }}</code></td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% else %}<p class="muted">No relationships of this kind.</p>{% endif %}
+      {% if id == '1n' and e.one_to_many_omitted %}<p class="muted">{{ e.one_to_many_omitted }} more not shown (system relationships and the cap).</p>{% endif %}
+    </div>
+    {% endfor %}
+    <div role="tabpanel" id="tp-nn" aria-labelledby="tab-nn" hidden>
+      {% if nn %}<div class="tablewrap"><table data-sortable>
+        <thead><tr><th>Relationship</th><th>Other entity</th><th>Intersect</th></tr></thead>
+        <tbody>{% for r in nn %}<tr><td>{{ r.name }}</td><td><code>{{ r.other }}</code></td><td><code>{{ r.intersect or '' }}</code></td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% else %}<p class="muted">No relationships of this kind.</p>{% endif %}
+    </div>
+    <div role="tabpanel" id="tp-opts" aria-labelledby="tab-opts" hidden>
+      {% if opt_attrs %}<div class="optgrid">
+        {% for a in opt_attrs %}
+        <div class="card" id="opt-{{ a.name }}">
+          <h3>{{ a.display or a.name }} <small class="muted"><code>{{ a.name }}</code></small></h3>
+          <table><thead><tr><th>Value</th><th>Label</th></tr></thead>
+            <tbody>{% for v, l in a.options.items() %}<tr><td><code>{{ v }}</code></td><td>{{ l }}</td></tr>{% endfor %}</tbody></table>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}<p class="muted">No option set attributes.</p>{% endif %}
+    </div>
+  </div>
+</div>

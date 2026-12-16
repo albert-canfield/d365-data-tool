@@ -1,0 +1,13 @@
+sql: SELECT fullname FROM contact WHERE createdon > DATEADD(month, -1, GETUTCDATE())
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - fullname
+  - createdon
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <attribute name='createdon'\
+    \ />\n  </entity>\n</fetch>\n"
+local: SELECT contact.fullname AS fullname FROM __t1 AS contact WHERE contact.createdon > DATEADD(MONTH,
+  -1, GETUTCDATE())
+columns:
+- fullname

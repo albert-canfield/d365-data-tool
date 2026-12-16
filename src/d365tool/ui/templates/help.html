@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% block title %}Help - D365 Data Tools{% endblock %}
+{% set crumbs = [('Help', None)] %}
+{% block body %}
+<div class="page">
+{% call page_header('Help', 'Keyboard shortcuts, SQL and FetchXML cheat sheets, and where things are kept.') %}
+  <button type="button" class="btn secondary" data-palette-open>{{ icon('search') }} Search and jump</button>
+{% endcall %}
+<div class="card">
+  <div class="tabs" role="tablist" aria-label="Help topics" data-remember="help">
+    <button type="button" role="tab" id="htab-keys" data-tab="keys" aria-controls="hp-keys" aria-selected="true">{{ icon('keyboard') }} Shortcuts</button>
+    {% for id, label, data in sheets %}
+    <button type="button" role="tab" id="htab-{{ id }}" data-tab="{{ id }}" aria-controls="hp-{{ id }}" aria-selected="false" tabindex="-1">{{ icon('terminal' if id == 'sql' else 'code') }} {{ label }} cheat sheet</button>
+    {% endfor %}
+    <button type="button" role="tab" id="htab-about" data-tab="about" aria-controls="hp-about" aria-selected="false" tabindex="-1">{{ icon('info') }} About</button>
+  </div>
+  <div class="tabbody">
+    <div role="tabpanel" id="hp-keys" aria-labelledby="htab-keys">{% include "_shortcuts.html" %}</div>
+    {% for id, label, data in sheets %}
+    <div role="tabpanel" id="hp-{{ id }}" aria-labelledby="htab-{{ id }}" hidden>
+      <div class="toolbar-row">
+        <input type="search" placeholder="Filter the {{ label }} cheat sheet" aria-label="Filter the {{ label }} cheat sheet" data-filter-sheet="#sheet-{{ id }}">
+        <a class="btn ghost small" href="{{ '/query' if id == 'sql' else '/fetch' }}{{ '?profile=' ~ (profile | urlencode) if profile }}">Open the {{ 'SQL editor' if id == 'sql' else 'FetchXML builder' }} {{ icon('arrow-right') }}</a>
+      </div>
+      <div class="sheet" id="sheet-{{ id }}">
+      {% for sec in data.sections %}
+        <section class="sheet-sec">
+          <h3>{{ sec.title }}</h3>
+          {% for it in sec['items'] %}
+          <div class="sheet-item">
+            <div class="sheet-title"><strong>{{ it.title }}</strong>{% if it.where %} <span class="badge where-{{ it.where }}">{{ it.where }}</span>{% endif %}</div>
+            {% if it.text %}<p>{{ it.text }}</p>{% endif %}
+            {% if it.snippet %}<pre>{{ it.snippet | snippet }}</pre>{% endif %}
+          </div>
+          {% endfor %}
+        </section>
+      {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+    <div role="tabpanel" id="hp-about" aria-labelledby="htab-about" hidden>
+      <dl class="facts stacked">
+        <div><dt>Version</dt><dd><code>{{ version }}</code></dd></div>
+        <div><dt>Licence</dt><dd>Apache-2.0, open source</dd></div>
+        <div><dt>Settings folder</dt><dd><code>{{ home }}</code></dd></div>
+        <div><dt>Data and run history</dt><dd><code>{{ data }}</code></dd></div>
+        <div><dt>Jobs folder</dt><dd><code>{{ jobs_root }}</code></dd></div>
+      </dl>
+      <p class="muted">Passwords and secrets are kept in the system keychain, never in these folders. Nothing changes in an environment until you allow writes on it.</p>
+      <p class="muted">D365 Data Tools is an independent open-source project. It is not affiliated with, sponsored or endorsed by Microsoft. Microsoft, Dynamics 365, Dataverse and Power Platform are trademarks of the Microsoft group of companies.</p>
+    </div>
+  </div>
+</div>
+</div>
+{% endblock %}

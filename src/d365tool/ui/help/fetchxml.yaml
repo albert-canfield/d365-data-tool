@@ -1,0 +1,244 @@
+# FetchXML cheat sheet for the help panel and the builder's operator lists.
+# Snippets mark placeholders as ${text}; the first one is selected after inserting.
+# Operator `values`: none, one, two, many or int (a whole number such as a day count).
+# Operator `types`: string, number, date, option, multi, bool, lookup, id, any.
+title: FetchXML
+sections:
+  - title: Query structure
+    items:
+      - title: Basic query
+        text: A <fetch> root holds one <entity>. List the columns with <attribute>; leave them out to get only the primary key.
+        snippet: |
+          <fetch top="${50}">
+            <entity name="${account}">
+              <attribute name="name" />
+              <attribute name="accountnumber" />
+              <order attribute="name" />
+            </entity>
+          </fetch>
+      - title: All columns
+        text: <all-attributes /> returns every column. Fine for exploring; slow on wide tables.
+        snippet: |
+          <all-attributes />
+      - title: Column with an alias
+        text: The alias becomes the column name in the result.
+        snippet: |
+          <attribute name="${name}" alias="${account_name}" />
+      - title: Sort
+        text: descending="true" sorts high to low. Several <order> elements sort by each in turn.
+        snippet: |
+          <order attribute="${createdon}" descending="true" />
+      - title: Distinct rows
+        text: distinct="true" on <fetch> drops duplicate rows.
+        snippet: |
+          <fetch distinct="true">
+      - title: No lock
+        text: no-lock="true" reads without taking shared locks (may read uncommitted data).
+        snippet: |
+          <fetch no-lock="true">
+  - title: fetch attributes
+    items:
+      - title: top
+        text: Return at most this many rows (up to 5,000). Cannot be combined with count / page.
+        snippet: top="${10}"
+      - title: count
+        text: Page size for paging (up to 5,000).
+        snippet: count="${50}"
+      - title: page
+        text: Page number, starting at 1. Use with count and the paging cookie from the previous page.
+        snippet: page="${2}"
+      - title: paging-cookie
+        text: Opaque value returned with each page; sending it back makes the next page fast and stable.
+      - title: returntotalrecordcount
+        text: Ask for the total number of matching rows (capped at 5,000) alongside the page.
+        snippet: returntotalrecordcount="true"
+      - title: aggregate
+        text: Turns the query into an aggregate query; every <attribute> needs aggregate= or groupby="true" and an alias.
+        snippet: aggregate="true"
+      - title: distinct / no-lock
+        text: Both take true or false.
+  - title: Filters
+    items:
+      - title: Filter with conditions
+        text: Conditions in a filter combine with type="and" (the default) or type="or".
+        snippet: |
+          <filter type="${and}">
+            <condition attribute="statecode" operator="eq" value="0" />
+          </filter>
+      - title: Nested or-group
+        text: Filters nest; each inner filter is one term of the outer one.
+        snippet: |
+          <filter type="and">
+            <condition attribute="statecode" operator="eq" value="0" />
+            <filter type="or">
+              <condition attribute="${city}" operator="eq" value="${Seattle}" />
+              <condition attribute="${city}" operator="eq" value="${Redmond}" />
+            </filter>
+          </filter>
+      - title: Several values
+        text: in, not-in, between and contain-values take <value> children instead of value=.
+        snippet: |
+          <condition attribute="${statuscode}" operator="in">
+            <value>${1}</value>
+            <value>${2}</value>
+          </condition>
+      - title: Condition on a related table
+        text: In the root entity's filter, entityname= points a condition at a link-entity alias (so outer joins can test for no match).
+        snippet: |
+          <condition entityname="${a}" attribute="${accountid}" operator="null" />
+      - title: Compare two columns
+        text: valueof= compares with another column of the same row instead of a value.
+        snippet: |
+          <condition attribute="${modifiedon}" operator="gt" valueof="${createdon}" />
+  - title: Related tables (link-entity)
+    items:
+      - title: Many-to-one (lookup)
+        text: name is the related table; from is its column, to is the column on the parent. Here every contact with its company.
+        snippet: |
+          <link-entity name="account" from="accountid" to="parentcustomerid" alias="${a}" link-type="outer">
+            <attribute name="name" />
+          </link-entity>
+      - title: One-to-many (children)
+        text: The child table's lookup goes in from; the parent's primary key in to.
+        snippet: |
+          <link-entity name="contact" from="parentcustomerid" to="accountid" alias="${c}">
+            <attribute name="fullname" />
+          </link-entity>
+      - title: Many-to-many
+        text: Go through the intersect table, then link from it to the other table.
+        snippet: |
+          <link-entity name="${intersect}" from="${contactid}" to="contactid" intersect="true">
+            <link-entity name="${other}" from="${otherid}" to="${otherid}" alias="${o}" />
+          </link-entity>
+      - title: link-type
+        text: inner (default) keeps parents with a match; outer keeps all parents. Newer types filter without returning rows - any, not any, all, not all, exists, in.
+        snippet: link-type="${outer}"
+      - title: Filter inside a link
+        text: A <filter> inside the link-entity restricts the related rows; with an outer link it only limits what joins.
+        snippet: |
+          <filter>
+            <condition attribute="statecode" operator="eq" value="0" />
+          </filter>
+  - title: Aggregates
+    items:
+      - title: Count rows
+        text: aggregate="count" counts rows; countcolumn counts non-null values of a column.
+        snippet: |
+          <fetch aggregate="true">
+            <entity name="${account}">
+              <attribute name="${accountid}" alias="${total}" aggregate="count" />
+            </entity>
+          </fetch>
+      - title: Group by
+        text: groupby="true" groups by a column; every other column must use an aggregate.
+        snippet: |
+          <fetch aggregate="true">
+            <entity name="${opportunity}">
+              <attribute name="${ownerid}" alias="owner" groupby="true" />
+              <attribute name="${estimatedvalue}" alias="total" aggregate="sum" />
+            </entity>
+          </fetch>
+      - title: Aggregate functions
+        text: count, countcolumn, sum, avg, min, max. Add distinct="true" to countcolumn to count distinct values.
+        snippet: aggregate="${sum}"
+      - title: Group dates
+        text: dategrouping groups a date column by day, week, month, quarter, year, fiscal-period or fiscal-year.
+        snippet: |
+          <attribute name="createdon" alias="${month}" groupby="true" dategrouping="month" />
+      - title: Sort aggregates
+        text: In an aggregate query, order by the alias, not the attribute.
+        snippet: |
+          <order alias="${total}" descending="true" />
+      - title: Limits
+        text: An aggregate query reads at most 50,000 rows; the SQL editor falls back to local aggregation when that limit is hit.
+  - title: Paging
+    items:
+      - title: Page through results
+        text: Set count (page size) and page. Each response says whether more rows remain and returns a paging cookie for the next page.
+        snippet: |
+          <fetch count="${50}" page="${1}">
+      - title: top versus count
+        text: top caps the whole result and cannot be combined with page; use count + page to read everything.
+operators:
+  - {op: "eq", values: one, types: [string, number, date, option, multi, bool, lookup, id], text: Equals}
+  - {op: "ne", values: one, types: [string, number, date, option, multi, bool, lookup, id], text: Does not equal}
+  - {op: "gt", values: one, types: [number, date, string], text: Greater than}
+  - {op: "ge", values: one, types: [number, date, string], text: Greater than or equal}
+  - {op: "lt", values: one, types: [number, date, string], text: Less than}
+  - {op: "le", values: one, types: [number, date, string], text: Less than or equal}
+  - {op: "like", values: one, types: [string], text: "Matches a pattern (% any text, _ one character)"}
+  - {op: "not-like", values: one, types: [string], text: Does not match a pattern}
+  - {op: "begins-with", values: one, types: [string], text: Starts with}
+  - {op: "not-begin-with", values: one, types: [string], text: Does not start with}
+  - {op: "ends-with", values: one, types: [string], text: Ends with}
+  - {op: "not-end-with", values: one, types: [string], text: Does not end with}
+  - {op: "in", values: many, types: [string, number, option, lookup, id], text: Equals any of the values}
+  - {op: "not-in", values: many, types: [string, number, option, lookup, id], text: Equals none of the values}
+  - {op: "between", values: two, types: [number, date], text: Between two values (inclusive)}
+  - {op: "not-between", values: two, types: [number, date], text: Outside two values}
+  - {op: "null", values: none, types: [any], text: Has no value}
+  - {op: "not-null", values: none, types: [any], text: Has a value}
+  - {op: "contain-values", values: many, types: [multi], text: Choice column contains any of the values}
+  - {op: "not-contain-values", values: many, types: [multi], text: Choice column contains none of the values}
+  - {op: "on", values: one, types: [date], text: On the date}
+  - {op: "on-or-before", values: one, types: [date], text: On or before the date}
+  - {op: "on-or-after", values: one, types: [date], text: On or after the date}
+  - {op: "today", values: none, types: [date], text: Today}
+  - {op: "yesterday", values: none, types: [date], text: Yesterday}
+  - {op: "tomorrow", values: none, types: [date], text: Tomorrow}
+  - {op: "this-week", values: none, types: [date], text: This week}
+  - {op: "last-week", values: none, types: [date], text: Last week}
+  - {op: "next-week", values: none, types: [date], text: Next week}
+  - {op: "this-month", values: none, types: [date], text: This month}
+  - {op: "last-month", values: none, types: [date], text: Last month}
+  - {op: "next-month", values: none, types: [date], text: Next month}
+  - {op: "this-year", values: none, types: [date], text: This year}
+  - {op: "last-year", values: none, types: [date], text: Last year}
+  - {op: "next-year", values: none, types: [date], text: Next year}
+  - {op: "last-seven-days", values: none, types: [date], text: In the last 7 days}
+  - {op: "next-seven-days", values: none, types: [date], text: In the next 7 days}
+  - {op: "last-x-hours", values: int, types: [date], text: In the last X hours}
+  - {op: "next-x-hours", values: int, types: [date], text: In the next X hours}
+  - {op: "last-x-days", values: int, types: [date], text: In the last X days}
+  - {op: "next-x-days", values: int, types: [date], text: In the next X days}
+  - {op: "last-x-weeks", values: int, types: [date], text: In the last X weeks}
+  - {op: "next-x-weeks", values: int, types: [date], text: In the next X weeks}
+  - {op: "last-x-months", values: int, types: [date], text: In the last X months}
+  - {op: "next-x-months", values: int, types: [date], text: In the next X months}
+  - {op: "last-x-years", values: int, types: [date], text: In the last X years}
+  - {op: "next-x-years", values: int, types: [date], text: In the next X years}
+  - {op: "olderthan-x-minutes", values: int, types: [date], text: Older than X minutes}
+  - {op: "olderthan-x-hours", values: int, types: [date], text: Older than X hours}
+  - {op: "olderthan-x-days", values: int, types: [date], text: Older than X days}
+  - {op: "olderthan-x-weeks", values: int, types: [date], text: Older than X weeks}
+  - {op: "olderthan-x-months", values: int, types: [date], text: Older than X months}
+  - {op: "olderthan-x-years", values: int, types: [date], text: Older than X years}
+  - {op: "this-fiscal-year", values: none, types: [date], text: This fiscal year}
+  - {op: "this-fiscal-period", values: none, types: [date], text: This fiscal period}
+  - {op: "last-fiscal-year", values: none, types: [date], text: Last fiscal year}
+  - {op: "last-fiscal-period", values: none, types: [date], text: Last fiscal period}
+  - {op: "next-fiscal-year", values: none, types: [date], text: Next fiscal year}
+  - {op: "next-fiscal-period", values: none, types: [date], text: Next fiscal period}
+  - {op: "last-x-fiscal-years", values: int, types: [date], text: In the last X fiscal years}
+  - {op: "last-x-fiscal-periods", values: int, types: [date], text: In the last X fiscal periods}
+  - {op: "next-x-fiscal-years", values: int, types: [date], text: In the next X fiscal years}
+  - {op: "next-x-fiscal-periods", values: int, types: [date], text: In the next X fiscal periods}
+  - {op: "in-fiscal-year", values: int, types: [date], text: In the fiscal year (e.g. 2025)}
+  - {op: "in-fiscal-period", values: int, types: [date], text: In the fiscal period (e.g. 3)}
+  - {op: "in-fiscal-period-and-year", values: two, types: [date], text: In the fiscal period of the fiscal year}
+  - {op: "in-or-before-fiscal-period-and-year", values: two, types: [date], text: In or before the fiscal period of the year}
+  - {op: "in-or-after-fiscal-period-and-year", values: two, types: [date], text: In or after the fiscal period of the year}
+  - {op: "eq-userid", values: none, types: [lookup, id], text: Is the current user}
+  - {op: "ne-userid", values: none, types: [lookup, id], text: Is not the current user}
+  - {op: "eq-userteams", values: none, types: [lookup], text: Is a team the current user belongs to}
+  - {op: "eq-useroruserteams", values: none, types: [lookup], text: Is the current user or one of their teams}
+  - {op: "eq-useroruserhierarchy", values: none, types: [lookup], text: Is the current user or someone below them}
+  - {op: "eq-useroruserhierarchyandteams", values: none, types: [lookup], text: Current user, their reports, or their teams}
+  - {op: "eq-businessid", values: none, types: [lookup, id], text: Is the current user's business unit}
+  - {op: "ne-businessid", values: none, types: [lookup, id], text: Is not the current user's business unit}
+  - {op: "eq-userlanguage", values: none, types: [number, option], text: Equals the current user's language}
+  - {op: "under", values: one, types: [lookup, id], text: Below the row in the hierarchy}
+  - {op: "eq-or-under", values: one, types: [lookup, id], text: The row or below it in the hierarchy}
+  - {op: "not-under", values: one, types: [lookup, id], text: Not below the row in the hierarchy}
+  - {op: "above", values: one, types: [lookup, id], text: Above the row in the hierarchy}
+  - {op: "eq-or-above", values: one, types: [lookup, id], text: The row or above it in the hierarchy}

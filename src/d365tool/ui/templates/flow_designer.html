@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, empty %}
+{% block title %}{{ op.data.flow or ref }} - Flows - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill designer-page flow-page{% endblock %}
+{% set fq = 'flow=' ~ (ref | urlencode) ~ ('&profile=' ~ (profile | urlencode) if profile else '') %}
+{% set crumbs = [('Jobs', '/jobs' ~ ('?profile=' ~ (profile | urlencode) if profile else '')), (op.data.flow or ref, '/flows/edit?flow=' ~ (ref | urlencode), 'crumb-job'), (panel.title if panel and panel.kind != 'flow' else 'Flow settings', None, 'crumb-node')] %}
+{% set nproblems = (problems | length) + (todos | length) %}
+{% block body %}
+<script>document.documentElement.classList.add("nav-collapsed");</script>
+<script src="{{ asset('scripteditor.js') }}" defer></script>
+<div class="card dz-top" role="toolbar" aria-label="Flow actions" data-debug-scope="flow" data-debug-key="flow:{{ ref }}" data-profile="{{ profile or '' }}">
+  <span class="badge kind-flow" title="A control flow runs jobs and other tasks in order">{{ icon('workflow') }} flow</span>
+  <strong class="dz-name">{{ op.data.flow or ref }}</strong>
+  {% if op.data.enabled is sameas false %}<span class="badge">disabled</span>{% endif %}
+  <span class="dz-env" title="Run history and job tasks use this environment">{{ icon('server') }} {{ profile or 'no environment' }}</span>
+  <label class="inline-select" title="Param values from environments/&lt;name&gt;.yaml">{{ icon('sliders') }}<span class="sr-only">Environment</span>
+    <select id="flow-env" name="env" form="run-form" aria-label="Environment (params)">
+      <option value="">(defaults)</option>
+      {% for e in envs %}<option {{ 'selected' if e == env }}>{{ e }}</option>{% endfor %}
+    </select></label>
+  <span class="spacer"></span>
+  <button type="button" class="ghost small" data-palette-toggle aria-pressed="true" title="Show or hide the task palette">{{ icon('layers') }} Palette</button>
+  <button type="button" class="ghost small" hx-get="/flows/edit?{{ fq }}&node=flow&panel=1" hx-target="#panel" title="Flow settings, params and environments">{{ icon('sliders') }}<span class="lbl"> Settings</span></button>
+  <span class="sep" aria-hidden="true"></span>
+  <button type="button" class="secondary small" hx-post="/flows/validate?{{ fq }}" hx-target="#problems" data-show-tab="problems">{{ icon('shield') }} Validate</button>
+  <form id="run-form" class="runbar" hx-post="/flows/run?{{ fq }}" hx-target="#out" data-show-tab="out">
+    <input type="hidden" name="breakpoints" value="" data-bp-field>
+    <button type="button" class="ghost small debug-toggle" data-debug-toggle aria-pressed="false" title="Debug: show breakpoint dots; runs hold at them">{{ icon('target') }} Debug</button>
+    <button type="submit" name="dry" value="1" class="secondary small">{{ icon('flask') }} Dry run</button>
+    <button type="submit" name="dry" value="0" class="small danger" title="Runs the jobs for real; asks first">{{ icon('play') }} Run&hellip;</button>
+  </form>
+  <span class="sep" aria-hidden="true"></span>
+  <a class="btn ghost small" href="/flows/yaml?{{ fq }}" title="View YAML">{{ icon('code') }}<span class="lbl"> YAML</span></a>
+</div>
+{% include "_debugbar.html" %}
+
+<div class="designer grow">
+  <nav class="card dpalette" aria-label="Add a task">
+    <div class="dpal-search">{{ icon('search') }}<input type="search" placeholder="Find a task type" aria-label="Find a task type" data-pal-filter autocomplete="off"></div>
+    <p class="dpal-hint">Adds after the selected task, or inside the selected container.</p>
+    {% for group, items in palette %}
+    <details {{ 'open' if loop.index <= 2 }} data-group="{{ group | lower }}"><summary>{{ group }} {{ icon('chevron-down', 'chev') }}</summary>
+      {% for t, label, hint, ic in items %}
+      <button type="button" class="pal-item k-t-{{ t }}" hx-post="/flows/add?{{ fq }}&type={{ t }}{{ '&node=' ~ (panel.node | urlencode) if panel and panel.kind == 'task' else '' }}" title="{{ hint }}"><span class="ficon">{{ icon(ic) }}</span>{{ label }}{{ icon('plus', 'add') }}</button>
+      {% endfor %}
+    </details>
+    {% endfor %}
+    <p class="dpal-none muted" hidden>No task type matches.</p>
+  </nav>
+
+  <div class="dcanvas">
+    <div class="card pane dagcard">
+      <div class="daghead">
+        <div class="legend" aria-label="Arrow legend">
+          <span class="lg-line l-success">success</span><span class="lg-line l-failure">failure</span><span class="lg-line l-completion">completion</span><span class="lg-line l-expr">ƒx expression</span>
+        </div>
+        <div class="zoom" role="group" aria-label="Zoom">
+          <button type="button" class="ghost small" data-zoom="out" title="Zoom out" aria-label="Zoom out">&minus;</button>
+          <button type="button" class="ghost small" data-zoom="one" title="Actual size" id="zoom-level">100%</button>
+          <button type="button" class="ghost small" data-zoom="in" title="Zoom in" aria-label="Zoom in">+</button>
+          <button type="button" class="ghost small" data-zoom="fit" title="Fit to the canvas">Fit</button>
+        </div>
+      </div>
+      <div id="diagram" class="dagwrap">{{ svg }}</div>
+      {% if not op.data.tasks %}<p class="dag-empty">This flow has no tasks yet. Add one from the palette, e.g. <em>Run job</em> or <em>For each</em>.</p>{% endif %}
+    </div>
+    <section class="card dock{{ '' if nproblems or task else ' collapsed' }}" id="dock" aria-label="Problems, handlers and output"{% if nproblems or task %} data-keep-open="1"{% endif %}>
+      <div class="dock-head">
+        <div class="tabs" role="tablist" aria-label="Problems, handlers and output">
+          <button type="button" role="tab" id="dtab-problems" data-tab="problems" aria-controls="dp-problems" aria-selected="{{ 'false' if task and not nproblems else 'true' }}">{{ icon('alert') }} Problems <span class="badge bad" id="problem-count"{{ ' hidden' if not nproblems }}>{{ nproblems }}</span></button>
+          <button type="button" role="tab" id="dtab-handlers" data-tab="handlers" aria-controls="dp-handlers" aria-selected="false" tabindex="-1">{{ icon('flag') }} Event handlers</button>
+          <button type="button" role="tab" id="dtab-out" data-tab="out" aria-controls="dp-out" aria-selected="{{ 'true' if task and not nproblems else 'false' }}" tabindex="-1">{{ icon('play') }} Run</button>
+          <button type="button" role="tab" id="dtab-timeline" data-tab="timeline" aria-controls="dp-timeline" aria-selected="false" tabindex="-1">{{ icon('history') }} Timeline</button>
+          <button type="button" role="tab" id="dtab-data" data-tab="data" aria-controls="dp-data" aria-selected="false" tabindex="-1">{{ icon('table') }} Data viewer</button>
+        </div>
+        <button type="button" class="ghost small icon-only" data-dock-toggle aria-expanded="{{ 'true' if nproblems or task else 'false' }}" aria-controls="dock-body" title="Show or hide">{{ icon('chevron-down') }}</button>
+      </div>
+      <div class="dock-body" id="dock-body">
+        <div role="tabpanel" id="dp-problems" aria-labelledby="dtab-problems">
+          <div id="problems" aria-live="polite">
+            {% if nproblems %}
+              {% for f in problems %}<div class="msg err"><a href="/flows/edit?{{ fq }}&node={{ f.where | urlencode }}">{{ f.where }}</a>: {{ f.message }}</div>{% endfor %}
+              {% if todos %}<p><strong>Unfinished (TODO)</strong></p><ul>{% for t in todos %}<li><strong>{{ t.component }}</strong> <span class="badge bad">{{ t.kind }}</span> {{ t.reason }}</li>{% endfor %}</ul>{% endif %}
+            {% else %}
+              {% call empty('shield', 'No problems found', 'Validate also checks data connections and the job files the flow runs.') %}
+                <button type="button" class="secondary small" hx-post="/flows/validate?{{ fq }}" hx-target="#problems">{{ icon('shield') }} Validate now</button>
+              {% endcall %}
+            {% endif %}
+          </div>
+        </div>
+        <div role="tabpanel" id="dp-handlers" aria-labelledby="dtab-handlers" hidden>
+          <div id="handlers">{% include "_flow_handlers.html" %}</div>
+        </div>
+        <div role="tabpanel" id="dp-out" aria-labelledby="dtab-out" hidden>
+          <div id="out" aria-live="polite">{% if task %}<div hx-get="/flows/task/{{ task.id }}" hx-trigger="load" hx-swap="outerHTML"></div>{% endif %}</div>
+        </div>
+        <div role="tabpanel" id="dp-timeline" aria-labelledby="dtab-timeline" hidden>
+          <ol class="timeline" id="debug-log" aria-live="polite"><li class="muted tl-empty">Start a run to follow its events here.</li></ol>
+        </div>
+        <div role="tabpanel" id="dp-data" aria-labelledby="dtab-data" hidden>
+          <div id="dataview"><p class="muted">During or after a run, click a job task (or a job's step) to see the rows it staged.</p></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="handle" role="separator" tabindex="0" aria-label="Resize the inspector" data-pane="#panel" data-side="after" data-var-x="--panel-w" data-var-y="--sheet-h" data-key="designer"></div>
+  <aside id="panel" class="card panel" aria-label="Inspector">
+    {% with p = panel %}{% include "_flow_panel_body.html" %}{% endwith %}
+  </aside>
+</div>
+{% endblock %}

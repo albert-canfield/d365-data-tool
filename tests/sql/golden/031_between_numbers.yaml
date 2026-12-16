@@ -1,0 +1,15 @@
+sql: |
+  SELECT name FROM opportunity WHERE closeprobability BETWEEN 20 AND 80
+fetchxml: |
+  <fetch>
+    <entity name='opportunity'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='closeprobability' operator='between'>
+          <value>20</value>
+          <value>80</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: opportunities?$select=name&$filter=closeprobability ge 20 and closeprobability le 80

@@ -1,0 +1,9 @@
+sql: |
+  SELECT [name] FROM dbo.[account]
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <attribute name='name'/>
+    </entity>
+  </fetch>
+odata: accounts?$select=name

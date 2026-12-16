@@ -1,0 +1,339 @@
+"""Async Dataverse Web API client."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+from urllib.parse import unquote
+from xml.etree import ElementTree as ET
+
+import httpx
+
+from d365tool.auth import TokenProvider, build_token_provider
+from d365tool.config import Profile
+from d365tool.fetchpaging import PagingLimitError, page_size_of, stopped_at_legacy_limit
+
+API_PATH = "/api/data/v9.2/"
+RETRY_STATUS = {429, 503}
+TRANSIENT_STATUS = {500, 502, 504}
+PAGING_COOKIE_KEY = "@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"
+MORE_RECORDS_KEY = "@Microsoft.Dynamics.CRM.morerecords"
+FETCH_TOP_MAX = 5000
+
+
+class DataverseError(Exception):
+    def __init__(self, status: int, code: str | None, message: str, url: str = ""):
+        self.status = status
+        self.code = code
+        self.message = message
+        self.url = url
+        super().__init__(f"HTTP {status} {code or ''}: {message}".replace("  ", " "))
+
+
+def parse_error(resp: httpx.Response) -> DataverseError:
+    code: str | None = None
+    message = resp.text.strip()[:500] or resp.reason_phrase
+    try:
+        err = resp.json().get("error", {})
+        code = err.get("code") or None
+        message = err.get("message") or message
+    except (ValueError, AttributeError):
+        pass
+    return DataverseError(resp.status_code, code, message, str(resp.request.url))
+
+
+class DataverseClient:
+    def __init__(
+        self,
+        profile: Profile,
+        *,
+        token_provider: TokenProvider | Any | None = None,
+        max_retries: int = 5,
+        page_size: int = 5000,
+        http2: bool = True,
+        transport: httpx.AsyncBaseTransport | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout: float = 120.0,
+    ):
+        self.profile = profile
+        self.base_url = profile.url.rstrip("/") + API_PATH
+        self._tokens = token_provider or build_token_provider(profile)
+        self._max_retries = max_retries
+        self._page_size = page_size
+        self._sleep = sleep
+        # Called as on_retry(status, delay_seconds) before each retry sleep; status 0 means
+        # a transport error. Used by the write engine for throttle accounting.
+        self.on_retry: Callable[[int, float], None] | None = None
+        self._http = httpx.AsyncClient(
+            base_url=self.base_url,
+            http2=http2,
+            transport=transport,
+            timeout=timeout,
+            headers={
+                "OData-MaxVersion": "4.0",
+                "OData-Version": "4.0",
+                "Accept": "application/json",
+                "Content-Type": "application/json; charset=utf-8",
+            },
+        )
+
+    async def __aenter__(self) -> DataverseClient:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+        close = getattr(self._tokens, "close", None)
+        if close:
+            await close()
+
+    def _prefer(self) -> str:
+        return f'odata.include-annotations="*",odata.maxpagesize={self._page_size}'
+
+    async def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        return await self._send(method, path, params=params, json=json, headers=headers)
+
+    async def request_raw(
+        self,
+        method: str,
+        path: str,
+        *,
+        content: bytes,
+        headers: dict[str, str],
+        params: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        """Like `request`, with a pre-encoded body (e.g. multipart `$batch`)."""
+        return await self._send(method, path, params=params, content=content, headers=headers)
+
+    async def post_batch(
+        self, body: bytes, boundary: str, headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        """POST a multipart/mixed `$batch` body; per-part results are in the response body."""
+        hdrs = {
+            "Content-Type": f'multipart/mixed; boundary="{boundary}"',
+            "Prefer": "odata.continue-on-error",
+            **(headers or {}),
+        }
+        return await self.request_raw("POST", "$batch", content=body, headers=hdrs)
+
+    async def invoke_bound_action(
+        self,
+        entity_set_name: str,
+        action: str,
+        body: dict[str, Any],
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """POST `<entityset>/Microsoft.Dynamics.CRM.<action>` (e.g. CreateMultiple)."""
+        hdrs = {"Prefer": 'odata.include-annotations="*"', **(headers or {})}
+        resp = await self.request(
+            "POST", f"{entity_set_name}/Microsoft.Dynamics.CRM.{action}", json=body, headers=hdrs
+        )
+        return resp.json() if resp.content else {}
+
+    async def invoke_action(
+        self, name: str, body: dict[str, Any], headers: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        """POST an unbound action (e.g. InitializeFileBlocksUpload); returns its JSON result."""
+        resp = await self.request("POST", name, json=body, headers=headers)
+        return resp.json() if resp.content else {}
+
+    async def call_function(self, path: str) -> dict[str, Any]:
+        """GET a function call such as `FetchXmlToQueryExpression(FetchXml=@p)?@p=...`."""
+        return await self.get(path)
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: Any = None,
+        content: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        attempt = 0
+        refreshed = False
+        while True:
+            hdrs = {
+                "Authorization": f"Bearer {await self._tokens.get_token()}",
+                "Prefer": self._prefer(),
+                **(headers or {}),
+            }
+            try:
+                resp = await self._http.request(
+                    method, path, params=params, json=json, content=content, headers=hdrs
+                )
+            except (httpx.TransportError, httpx.TimeoutException) as e:
+                if attempt >= self._max_retries:
+                    raise DataverseError(0, "TransportError", str(e) or type(e).__name__) from e
+                delay = min(2.0**attempt, 30.0)
+                if self.on_retry:
+                    self.on_retry(0, delay)
+                await self._sleep(delay)
+                attempt += 1
+                continue
+            if resp.status_code < 400:
+                return resp
+            if resp.status_code == 401 and not refreshed:
+                refreshed = True
+                invalidate = getattr(self._tokens, "invalidate", None)
+                if invalidate:
+                    invalidate()
+                continue
+            retryable = resp.status_code in RETRY_STATUS or resp.status_code in TRANSIENT_STATUS
+            if retryable and attempt < self._max_retries:
+                delay = _retry_after(resp)
+                if delay is None:
+                    delay = min(2.0**attempt, 30.0)
+                if self.on_retry:
+                    self.on_retry(resp.status_code, delay)
+                await self._sleep(delay)
+                attempt += 1
+                continue
+            raise parse_error(resp)
+
+    async def get(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        resp = await self.request("GET", path, params=params, headers=headers)
+        return resp.json() if resp.content else {}
+
+    async def whoami(self) -> dict[str, Any]:
+        return await self.get("WhoAmI")
+
+    async def iter_pages(
+        self, path: str, params: dict[str, Any] | None = None
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Yield each page's `value` list, following `@odata.nextLink`."""
+        data = await self.get(path, params)
+        while True:
+            yield data.get("value", [])
+            nxt = data.get("@odata.nextLink")
+            if not nxt:
+                return
+            data = await self.get(nxt)
+
+    async def iter_records(
+        self, path: str, params: dict[str, Any] | None = None, top: int | None = None
+    ) -> AsyncIterator[dict[str, Any]]:
+        n = 0
+        async for page in self.iter_pages(path, params):
+            for rec in page:
+                if top is not None and n >= top:
+                    return
+                n += 1
+                yield rec
+
+    async def iter_tracked_pages(
+        self, path: str, params: dict[str, Any] | None = None
+    ) -> AsyncIterator[tuple[list[dict[str, Any]], str | None]]:
+        """Read with change tracking: yield (records, delta link) per page.
+
+        `path` is an entity set (first read; `params` may hold `$select`) or a delta link
+        from an earlier read. The delta link comes with the last page; deleted records
+        appear as `{"@odata.context": ".../$deletedEntity", "id": ..., "reason": ...}`.
+        """
+        headers = {"Prefer": "odata.track-changes," + self._prefer()}
+        data = await self.get(path, params, headers)
+        while True:
+            nxt = data.get("@odata.nextLink")
+            yield data.get("value", []), None if nxt else data.get("@odata.deltaLink")
+            if not nxt:
+                return
+            data = await self.get(nxt, None, headers)
+
+    async def fetchxml(
+        self, entity_set_name: str, fetchxml: str
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Run FetchXML, yielding pages and following the paging cookie."""
+        root = ET.fromstring(fetchxml)
+        # odata.maxpagesize makes Dataverse ignore FetchXML count/page/paging-cookie.
+        headers = {"Prefer": 'odata.include-annotations="*"'}
+        limit: int | None = None
+        top = root.get("top", "")
+        if top.isdigit() and int(top) > FETCH_TOP_MAX:
+            # FetchXML top can't exceed 5,000; page instead and stop at the requested count.
+            # https://learn.microsoft.com/power-apps/developer/data-platform/fetchxml/reference/fetch
+            limit = int(top)
+            del root.attrib["top"]
+            count = root.get("count", "")
+            if not count.isdigit() or int(count) > FETCH_TOP_MAX:
+                root.set("count", str(FETCH_TOP_MAX))
+        if "top" in root.attrib:
+            # Dataverse rejects top together with page; top <= 5000 is a single request.
+            data = await self.get(
+                entity_set_name, {"fetchXml": ET.tostring(root, encoding="unicode")}, headers
+            )
+            yield data.get("value", [])
+            return
+        page = int(root.get("page", "1"))
+        cookie: str | None = None
+        total = 0
+        while True:
+            root.set("page", str(page))
+            if cookie:
+                root.set("paging-cookie", cookie)
+            elif "paging-cookie" in root.attrib:
+                del root.attrib["paging-cookie"]
+            data = await self.get(
+                entity_set_name, {"fetchXml": ET.tostring(root, encoding="unicode")}, headers
+            )
+            rows = data.get("value", [])
+            got = len(rows)
+            if limit is not None:
+                rows = rows[:limit]
+                limit -= len(rows)
+            total += got
+            yield rows
+            if limit == 0:
+                return
+            if not data.get(MORE_RECORDS_KEY):
+                if stopped_at_legacy_limit(
+                    total, got, page_size_of(root), False, data.get(PAGING_COOKIE_KEY)
+                ):
+                    raise PagingLimitError(
+                        f"Dataverse stopped returning rows at {total:,} (its 50,000-record limit "
+                        "for queries sorted on a linked table); the result is incomplete. Sort on "
+                        "the main table, or remove the linked-table sort."
+                    )
+                return
+            cookie = _extract_cookie(data.get(PAGING_COOKIE_KEY))
+            page += 1
+
+
+def _extract_cookie(raw: str | None) -> str | None:
+    """The annotation holds an XML-escaped cookie element; the attribute needs the inner value."""
+    if not raw:
+        return None
+    try:
+        value = ET.fromstring(raw).get("pagingcookie")
+    except ET.ParseError:
+        m = re.search(r'pagingcookie="([^"]*)"', raw)
+        value = m.group(1) if m else None
+    # Dataverse URL-encodes the cookie twice.
+    return unquote(unquote(value)) if value else None
+
+
+def _retry_after(resp: httpx.Response) -> float | None:
+    val = resp.headers.get("Retry-After")
+    if val is None:
+        return None
+    try:
+        return max(0.0, float(val))
+    except ValueError:
+        return None

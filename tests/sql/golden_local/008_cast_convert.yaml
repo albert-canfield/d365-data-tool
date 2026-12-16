@@ -1,0 +1,13 @@
+sql: SELECT CAST(numberofchildren AS VARCHAR(10)) AS kids, CONVERT(INT, '5') AS five FROM contact
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - numberofchildren
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='numberofchildren' />\n  </entity>\n\
+    </fetch>\n"
+local: SELECT CAST(contact.numberofchildren AS VARCHAR(10)) AS kids, CONVERT(INTEGER, '5') AS five FROM
+  __t1 AS contact
+columns:
+- kids
+- five

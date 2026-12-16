@@ -1,0 +1,11 @@
+sql: |
+  SELECT TOP 10000 fullname FROM contact
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$top=10000
+warnings:
+- above the FetchXML limit

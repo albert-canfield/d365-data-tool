@@ -1,0 +1,15 @@
+<form class="msg warn confirm" role="alertdialog" aria-labelledby="mw-title-{{ name }}" hx-post="/integrations/mcp/env/{{ name | urlencode }}" hx-target="this" hx-swap="outerHTML"
+  data-toast-next="Writes tools are on for {{ name }}. MCP clients can now plan and run writes there." data-toast-kind="warn">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="what" value="writes">
+  <input type="hidden" name="state" value="on">
+  <p id="mw-title-{{ name }}"><strong>Let MCP clients change data on {{ name }}?</strong></p>
+  <p>Clients will be able to plan creates, updates, upserts and deletes on <strong>{{ name }}</strong> and run those plans{{ ' after you approve them on this page' if approval else '' }}. Each plan is capped in rows and expires after a few minutes.</p>
+  {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+  <label>Type <strong>{{ name }}</strong> to confirm
+    <input name="confirm_name" autocomplete="off" required autofocus spellcheck="false"></label>
+  <div class="row">
+    <button class="danger" type="submit">Turn on Writes tools</button>
+    <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
+  </div>
+</form>

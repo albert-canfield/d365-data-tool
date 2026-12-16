@@ -1,0 +1,17 @@
+sql: SELECT c.fullname, a.name FROM contact c JOIN account a ON c.parentcustomerid = a.accountid WHERE
+  UPPER(a.name) LIKE 'CONTOSO%' AND c.statecode = 0
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - c__fullname
+  - a__name
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <filter>\n   \
+    \   <condition attribute='statecode' operator='eq' value='0' />\n    </filter>\n    <link-entity name='account'\
+    \ from='accountid' to='parentcustomerid' link-type='inner' alias='a'>\n      <attribute name='name'\
+    \ />\n    </link-entity>\n  </entity>\n</fetch>\n"
+local: SELECT __s1.c__fullname AS fullname, __s1.a__name AS name FROM __t1 AS __s1 WHERE UPPER(__s1.a__name)
+  LIKE 'CONTOSO%'
+columns:
+- fullname
+- name

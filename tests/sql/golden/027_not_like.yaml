@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE lastname NOT LIKE 'Mc%'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='lastname' operator='not-like' value='Mc%'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=not startswith(lastname,'Mc')

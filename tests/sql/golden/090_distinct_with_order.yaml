@@ -1,0 +1,10 @@
+sql: |
+  SELECT DISTINCT lastname FROM contact ORDER BY lastname
+fetchxml: |
+  <fetch distinct='true'>
+    <entity name='contact'>
+      <attribute name='lastname'/>
+      <order attribute='lastname'/>
+    </entity>
+  </fetch>
+odata: null

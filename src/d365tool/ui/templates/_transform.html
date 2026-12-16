@@ -1,0 +1,383 @@
+{# Tailored form for a transform step; included inside #node-form. `p.t` is the view of the
+   transform mapping, `p.cols` maps each input table to its columns (empty: unknown). #}
+{% set t = p.t %}
+{% from "_fieldhelp.html" import field_help %}
+{% macro colpick(name, value, cols, blank=False, label='column') %}
+{% if cols %}<select name="{{ name }}" aria-label="{{ label }}">{% if blank %}<option value="">(choose)</option>{% endif %}{% if value and value not in cols %}<option selected>{{ value }}</option>{% endif %}{% for c in cols %}<option {{ 'selected' if c == value }}>{{ c }}</option>{% endfor %}</select>
+{% else %}<input name="{{ name }}" value="{{ value or '' }}" placeholder="{{ label }}" aria-label="{{ label }}">{% endif %}
+{% endmacro %}
+{% macro colmulti(name, selected, cols, label) %}
+<fieldset class="sub"><legend>{{ label }}</legend>
+{% if cols %}<div class="checks">{% for c in cols %}<label class="check inline"><input type="checkbox" name="{{ name }}" value="{{ c }}" {{ 'checked' if c in (selected or []) }}> {{ c }}</label>{% endfor %}{% for s in (selected or []) if s not in cols %}<label class="check inline"><input type="checkbox" name="{{ name }}" value="{{ s }}" checked> {{ s }} <small class="muted">(not in the input)</small></label>{% endfor %}</div>
+{% else %}<textarea name="{{ name }}" rows="3" class="sql" placeholder="one column per line" spellcheck="false">{{ (selected or []) | join('\n') }}</textarea>{% endif %}
+</fieldset>
+{% endmacro %}
+{% macro tablepick(name, value, label) %}
+<label>{{ label }}
+  <select name="{{ name }}" hx-get="/jobs/node/form?{{ nq }}" hx-target="#panel" hx-include="#node-form" hx-vals='{"reload": "1"}'>
+    {% if value and value not in p.tables %}<option selected>{{ value }}</option>{% endif %}
+    {% for tb in p.tables %}<option {{ 'selected' if tb == value }}>{{ tb }}</option>{% endfor %}
+  </select></label>
+{% endmacro %}
+{% macro expr(name, value, label) %}
+<span class="exprwrap">
+<textarea name="{{ name }}" class="sql expr" rows="2" spellcheck="false" aria-label="{{ label }}"
+  hx-post="/jobs/expr/check?{{ nq }}" hx-trigger="keyup changed delay:500ms, load" hx-target="next .exprmsg"
+  hx-include="this, #node-form [name='t.input']">{{ value or '' }}</textarea>
+<small class="exprmsg" aria-live="polite"></small></span>
+{% endmacro %}
+{% macro rowbtn(label) %}<button type="button" class="ghost small" data-add-row>+ {{ label }}</button>{% endmacro %}
+{% macro delbtn() %}<button type="button" class="ghost small" data-del-row aria-label="Remove row" title="Remove row">&times;</button>{% endmacro %}
+{% macro check(name, on, label) %}<label class="check"><input type="hidden" name="{{ name }}" value="0"><input type="checkbox" name="{{ name }}" value="1" {{ 'checked' if on }}> {{ label }}</label>{% endmacro %}
+{% macro orderrows(rows, cols, label) %}
+<fieldset class="sub"><legend>{{ label }}</legend>
+<div data-rows class="rows">
+{% for c, d in (rows or [('', 'asc')]) %}
+  <div class="rowedit">{{ colpick('t.ord.col', c, cols, True, 'order column') }}<select name="t.ord.dir" aria-label="direction"><option value="asc" {{ 'selected' if d == 'asc' }}>ascending</option><option value="desc" {{ 'selected' if d == 'desc' }}>descending</option></select>{{ delbtn() }}</div>
+{% endfor %}
+</div>{{ rowbtn('Order column') }}</fieldset>
+{% endmacro %}
+{% macro fuzzyopts(t, default_threshold) %}
+<div class="grid">
+<label>Lowest score that matches (0 to 1){{ field_help('step.transform.fuzzy_lookup.threshold', title='Threshold') }}<input name="t.threshold" value="{{ t.threshold if t.threshold is not none else default_threshold }}" inputmode="decimal"></label>
+<label>Similarity<select name="t.method">{% for v, l in [('combined', 'combined (word order and typos)'), ('token_set', 'token set (extra words ignored)'), ('token_sort', 'token sort (word order ignored)'), ('jaro_winkler', 'Jaro-Winkler (whole text)')] %}<option value="{{ v }}" {{ 'selected' if (t.method or 'combined') == v }}>{{ l }}</option>{% endfor %}</select></label>
+</div>
+{{ check('t.ignore_accents', t.ignore_accents is not sameas false, "Ignore accents ('é' is 'e')") }}
+{{ check('t.ignore_punctuation', t.ignore_punctuation is not sameas false, 'Ignore punctuation') }}
+{{ check('t.remove_suffixes', t.remove_suffixes is not sameas false, 'Ignore business suffixes (Ltd, Limited, Inc, GmbH, ...)') }}
+<label class="wide" for="tf-stopwords">More words to ignore{{ field_help('step.transform.fuzzy_lookup.stopwords', 'tf-stopwords', 'lines', 'Words to ignore') }} <small class="muted">(one per line)</small>
+  <textarea id="tf-stopwords" name="t.stopwords" rows="2" class="sql" spellcheck="false">{{ (t.stopwords or []) | join('\n') }}</textarea></label>
+{% endmacro %}
+{% set delrow %}<button type="button" class="ghost small" data-del-row aria-label="Remove row" title="Remove row">&times;</button>{% endset %}
+{% set incols = p.cols.get(t.input) or [] %}
+
+<input type="hidden" name="ttype" value="{{ p.ttype }}">
+<fieldset class="sub transform">
+<legend>{{ p.tlabel }}</legend>
+{% if p.ttype not in ('merge_join', 'union_all') %}{{ tablepick('t.input', t.input, 'Input') }}{% endif %}
+
+{% if p.ttype == 'derived_column' %}
+  <p class="muted">New columns are added at the end; a name the input already has is replaced. Expressions{{ field_help('step.transform.expression', title='Expression') }}</p>
+  <div data-rows class="rows">
+  {% for name, e in (t.derived or [('', '')]) %}
+    <div class="rowedit wide2"><input name="t.col.name" value="{{ name }}" placeholder="column name" aria-label="column name">{{ expr('t.col.expr', e, 'expression') }}{{ delrow }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}
+
+{% elif p.ttype == 'conditional_split' %}
+  <p class="muted">A row goes to the first output whose condition is true. Each output is a table: <code>{{ p.step_name }}.&lt;output&gt;</code>. Conditions{{ field_help('step.transform.condition', title='Condition') }}</p>
+  <div data-rows class="rows">
+  {% for o in (t.outputs or [{'name': '', 'condition': ''}]) %}
+    <div class="rowedit wide2"><input name="t.out.name" value="{{ o.name }}" placeholder="output name" aria-label="output name">{{ expr('t.out.cond', o.condition, 'condition') }}{{ delrow }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Output') }}
+  <label>Default output (rows that match no condition)<input name="t.default_output" value="{{ t.default_output or 'default' }}"></label>
+
+{% elif p.ttype == 'lookup' %}
+  {{ tablepick('t.reference', t.reference, 'Reference table') }}
+  {% set rcols = p.cols.get(t.reference) or [] %}
+  <fieldset class="sub"><legend>Match on (input column = reference column)</legend>
+  <div data-rows class="rows">
+  {% for a, b in (t.keys_list or [('', '')]) %}
+    <div class="rowedit">{{ colpick('t.key.in', a, incols, True, 'input column') }}<span>=</span>{{ colpick('t.key.ref', b, rcols, True, 'reference column') }}{{ delrow }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Key') }}</fieldset>
+  <fieldset class="sub"><legend>Columns to copy (empty: every other reference column)</legend>
+  <div data-rows class="rows">
+  {% for n, r in (t['copy'] or [('', '')]) %}
+    <div class="rowedit"><input name="t.copy.name" value="{{ n }}" placeholder="output name (blank: same)" aria-label="output name"><span>&larr;</span>{{ colpick('t.copy.ref', r, rcols, True, 'reference column') }}{{ delrow }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}</fieldset>
+  <div class="grid">
+  <label>Several matches<select name="t.match">{% for v, l in [('first', 'use the first'), ('all', 'one row per match'), ('error', 'fail the step')] %}<option value="{{ v }}" {{ 'selected' if (t.match or 'first') == v }}>{{ l }}</option>{% endfor %}</select></label>
+  <label>No match<select name="t.no_match">{% for v, l in [('null', 'keep the row, empty columns'), ('redirect', 'send to the unmatched output'), ('error', 'fail the step')] %}<option value="{{ v }}" {{ 'selected' if (t.no_match or 'null') == v }}>{{ l }}</option>{% endfor %}</select></label>
+  </div>
+  <label class="check"><input type="hidden" name="t.ignore_case" value="0"><input type="checkbox" name="t.ignore_case" value="1" {{ 'checked' if t.ignore_case }}> Ignore case when matching text</label>
+
+{% elif p.ttype == 'sort' %}
+  <div data-rows class="rows">
+  {% for c, d in (t.sort or [('', 'asc')]) %}
+    <div class="rowedit">{{ colpick('t.by.col', c, incols, True, 'sort column') }}<select name="t.by.dir" aria-label="direction"><option value="asc" {{ 'selected' if d == 'asc' }}>ascending</option><option value="desc" {{ 'selected' if d == 'desc' }}>descending</option></select>{{ delrow }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Sort column') }}
+  <label class="check"><input type="hidden" name="t.remove_duplicates" value="0"><input type="checkbox" name="t.remove_duplicates" value="1" {{ 'checked' if t.remove_duplicates }}> Remove rows that repeat every column</label>
+
+{% elif p.ttype == 'aggregate' %}
+  {{ colmulti('t.group_by', t.group_by, incols, 'Group by') }}
+  <fieldset class="sub"><legend>Aggregations</legend>
+  <div data-rows class="rows">
+  {% for a in (t.aggregations or [{'name': '', 'function': 'count_all', 'column': ''}]) %}
+    <div class="rowedit"><input name="t.agg.name" value="{{ a.name }}" placeholder="output name" aria-label="output name">
+      <select name="t.agg.fn" aria-label="function">{% for f in ['count_all', 'count', 'count_distinct', 'sum', 'avg', 'min', 'max'] %}<option {{ 'selected' if a.function == f }}>{{ f }}</option>{% endfor %}</select>
+      {{ colpick('t.agg.col', a.column, incols, True, 'column') }}{{ delrow }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Aggregation') }}</fieldset>
+
+{% elif p.ttype == 'merge_join' %}
+  <div class="grid">{{ tablepick('t.left', t.left, 'Left table') }}{{ tablepick('t.right', t.right, 'Right table') }}
+  <label>Join<select name="t.join">{% for v, l in [('inner', 'inner: matching rows'), ('left', 'left: every left row'), ('full', 'full: every row')] %}<option value="{{ v }}" {{ 'selected' if (t.join or 'inner') == v }}>{{ l }}</option>{% endfor %}</select></label></div>
+  {% set lcols = p.cols.get(t.left) or [] %}{% set rcols = p.cols.get(t.right) or [] %}
+  <fieldset class="sub"><legend>Join keys (left column = right column)</legend>
+  <div data-rows class="rows">
+  {% for a, b in (t.keys_list or [('', '')]) %}
+    <div class="rowedit">{{ colpick('t.key.left', a, lcols, True, 'left column') }}<span>=</span>{{ colpick('t.key.right', b, rcols, True, 'right column') }}{{ delrow }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Key') }}</fieldset>
+  {{ colmulti('t.left_columns', t.left_columns, lcols, 'Left columns to output (none ticked: all)') }}
+  {{ colmulti('t.right_columns', t.right_columns, rcols, 'Right columns to output (none ticked: all new names)') }}
+  <label class="check"><input type="hidden" name="t.nulls_equal" value="0"><input type="checkbox" name="t.nulls_equal" value="1" {{ 'checked' if t.nulls_equal }}> Empty keys on both sides match</label>
+
+{% elif p.ttype == 'union_all' %}
+  <fieldset class="sub"><legend>Inputs, in order</legend>
+  <div data-rows class="rows">
+  {% for i in (t.inputs or ['', '']) %}
+    <div class="rowedit"><select name="t.in.table" aria-label="input table">{% if i and i not in p.tables %}<option selected>{{ i }}</option>{% endif %}{% for tb in p.tables %}<option {{ 'selected' if tb == i }}>{{ tb }}</option>{% endfor %}</select>{{ delrow }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Input') }}</fieldset>
+  {% set firstcols = p.cols.get((t.inputs or [''])[0]) or [] %}
+  <label class="wide" for="tf-union-columns">Output columns{{ field_help('step.transform.union_all.columns', 'tf-union-columns', 'lines', 'Output columns') }} <small class="muted">(one per line; empty: the first input's columns{% if firstcols %}: {{ firstcols | join(', ') }}{% endif %})</small>
+    <textarea id="tf-union-columns" name="t.columns" rows="3" class="sql" spellcheck="false">{{ (t.columns or []) | join('\n') }}</textarea></label>
+  <label class="wide" for="tf-union-mapping">Column mapping{{ field_help('step.transform.union_all.mapping', 'tf-union-mapping', 'yaml', 'Column mapping') }} <small class="muted">(YAML, only where names differ: <code>input: {output column: input column}</code>)</small>
+    <textarea id="tf-union-mapping" name="t.mapping" rows="3" class="sql" spellcheck="false">{{ t.mapping_text }}</textarea></label>
+
+{% elif p.ttype in ('data_conversion', 'cast') %}
+  <div data-rows class="rows">
+  {% for c in (t.conversions or [{'column': '', 'to': 'text'}]) %}
+    <div class="rowedit">{{ colpick('t.cv.col', c.column, incols, True, 'column') }}<span>&rarr;</span>
+      <select name="t.cv.to" aria-label="type">{% for ty in p.convert_types %}<option {{ 'selected' if c.to == ty }}>{{ ty }}</option>{% endfor %}</select>
+      <input name="t.cv.name" value="{{ c.name or '' }}" placeholder="new column (blank: replace)" aria-label="new column name">
+      <input name="t.cv.scale" value="{{ c.get('scale') if c.get('scale') is not none else '' }}" placeholder="decimals" inputmode="numeric" class="narrow" aria-label="decimals">{{ delrow }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Conversion') }}
+
+{% elif p.ttype == 'pivot' %}
+  {{ colmulti('t.keys', t['keys'], incols, 'Row keys') }}
+  <div class="grid">
+  <label>Pivot column (values become columns){{ colpick('t.pivot_column', t.pivot_column, incols, True) }}</label>
+  <label>Value column{{ colpick('t.value_column', t.value_column, incols, True) }}</label>
+  <label>Combine several values with<select name="t.aggregate">{% for f in ['max', 'min', 'sum', 'avg', 'count'] %}<option {{ 'selected' if (t.aggregate or 'max') == f }}>{{ f }}</option>{% endfor %}</select></label>
+  <label>Column name prefix<input name="t.prefix" value="{{ t.prefix or '' }}"></label>
+  </div>
+  <label class="wide" for="tf-pivot-values">Pivot values{{ field_help('step.transform.pivot.values', 'tf-pivot-values', 'lines', 'Pivot values') }} <small class="muted">(one per line; each becomes a column)</small>
+    <textarea id="tf-pivot-values" name="t.values" rows="3" class="sql" spellcheck="false">{{ (t['values'] or []) | join('\n') }}</textarea></label>
+
+{% elif p.ttype == 'unpivot' %}
+  {{ colmulti('t.columns', t.columns, incols, 'Columns to turn into rows') }}
+  {{ colmulti('t.keep', t.keep, incols, 'Columns to keep on every row (none ticked: all the others)') }}
+  <div class="grid">
+  <label>Name column<input name="t.name_column" value="{{ t.name_column or 'attribute' }}"></label>
+  <label>Value column<input name="t.value_column" value="{{ t.value_column or 'value' }}"></label>
+  </div>
+  <label class="check"><input type="hidden" name="t.skip_nulls" value="0"><input type="checkbox" name="t.skip_nulls" value="1" {{ 'checked' if t.skip_nulls is not sameas false }}> Leave out empty values</label>
+
+{% elif p.ttype == 'row_count' %}
+  <label>Job var that receives the count{{ field_help('step.transform.row_count.variable', title='Variable') }}<input name="t.variable" value="{{ t.variable or '' }}" required pattern="[A-Za-z_][A-Za-z0-9_]*"></label>
+  <p class="muted">Rows pass through unchanged. Later steps read the count as <code>@{{ t.variable or 'var' }}</code> in expressions or <code>:{{ t.variable or 'var' }}</code> in SQL.</p>
+
+{% elif p.ttype == 'select_columns' %}
+  {% if incols %}
+  <p class="muted">Untick to drop a column; type a new name to rename; change the numbers to reorder.</p>
+  <div class="tablewrap"><table class="seltable"><thead><tr><th>Keep</th><th>Column</th><th>New name</th><th>Order</th></tr></thead><tbody>
+  {% set order = t.columns or incols %}
+  {% for c in incols %}
+    <tr><td><input type="checkbox" name="t.sel.keep" value="{{ c }}" {{ 'checked' if c in order and c not in (t.drop or []) }} aria-label="keep {{ c }}"></td>
+      <td><code>{{ c }}</code><input type="hidden" name="t.sel.col" value="{{ c }}"></td>
+      <td><input name="t.sel.new" value="{{ (t.rename or {}).get(c, '') }}" aria-label="new name for {{ c }}"></td>
+      <td><input name="t.sel.pos" value="{{ (order.index(c) + 1) if c in order else loop.index }}" class="narrow" inputmode="numeric" aria-label="position of {{ c }}"></td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% else %}
+  <label class="wide" for="tf-sel-columns">Columns to keep, in order{{ field_help('step.transform.select_columns.columns', 'tf-sel-columns', 'lines', 'Columns to keep') }} <small class="muted">(one per line; empty: all)</small><textarea id="tf-sel-columns" name="t.columns" rows="3" class="sql">{{ (t.columns or []) | join('\n') }}</textarea></label>
+  <label class="wide" for="tf-sel-drop">Columns to drop{{ field_help('step.transform.select_columns.drop', 'tf-sel-drop', 'lines', 'Columns to drop') }} <small class="muted">(one per line)</small><textarea id="tf-sel-drop" name="t.drop" rows="2" class="sql">{{ (t.drop or []) | join('\n') }}</textarea></label>
+  <label class="wide" for="tf-sel-rename">Rename{{ field_help('step.transform.select_columns.rename', 'tf-sel-rename', 'kv', 'Rename') }} <small class="muted">(one <code>old = new</code> per line)</small><textarea id="tf-sel-rename" name="t.rename" rows="2" class="sql">{{ t.rename_text }}</textarea></label>
+  {% endif %}
+
+{% elif p.ttype == 'distinct' %}
+  {{ colmulti('t.columns', t.columns, incols, 'Columns that define a duplicate (none ticked: every column)') }}
+
+{% elif p.ttype == 'sample' %}
+  <div class="grid">
+  {% set pct = t.get('percent') %}{% set nrows = t.get('rows') %}
+  <label>Keep<select name="t.mode"><option value="rows" {{ 'selected' if pct is none }}>a number of rows</option><option value="percent" {{ 'selected' if pct is not none }}>a percentage of rows</option></select></label>
+  <label>How many<input name="t.amount" value="{{ pct if pct is not none else (nrows if nrows is not none else 100) }}" inputmode="decimal"></label>
+  <label>Seed<input name="t.seed" value="{{ t.seed or 0 }}" inputmode="numeric"></label>
+  </div>
+  <label class="check"><input type="hidden" name="t.random" value="0"><input type="checkbox" name="t.random" value="1" {{ 'checked' if t.random }}> Pick at random (the same seed picks the same rows)</label>
+{% elif p.ttype == 'compare' %}
+  {{ tablepick('t.compare_to', t.compare_to, 'Compare with (the existing data)') }}
+  <p class="muted">Outputs: <code>{{ p.step_name }}.new</code>, <code>.changed</code>, <code>.unchanged</code> and <code>.missing</code> (rows only in the table compared with). The step's own table has every row with a <code>_status</code> column.</p>
+  {{ colmulti('t.keys', t['keys'], incols, 'Key columns (in both tables)') }}
+  {{ colmulti('t.columns', t.columns, incols, 'Columns compared (none ticked: every column both tables have)') }}
+  {{ check('t.ignore_case', t.ignore_case, 'Ignore case in text and keys') }}
+  {{ check('t.ignore_whitespace', t.ignore_whitespace, 'Ignore leading, trailing and repeated spaces') }}
+  {{ check('t.empty_as_null', t.empty_as_null is not sameas false, 'Treat empty text as empty (as Dataverse does)') }}
+  <label>Column listing the changed columns (blank: none)<input name="t.changes_column" value="{{ t.changes_column or '' }}" placeholder="_changed_columns"></label>
+
+{% elif p.ttype == 'fingerprint' %}
+  {{ colmulti('t.columns', t.columns, incols, 'Columns hashed (none ticked: every column)') }}
+  <div class="grid">
+  <label>Hash column<input name="t.name" value="{{ t.name or '_hash' }}"></label>
+  <label>Algorithm<select name="t.algorithm">{% for a in ['sha256', 'md5'] %}<option {{ 'selected' if (t.algorithm or 'sha256') == a }}>{{ a }}</option>{% endfor %}</select></label>
+  </div>
+  {{ check('t.trim', t.trim is not sameas false, 'Ignore leading and trailing spaces') }}
+  {{ check('t.ignore_case', t.ignore_case, 'Ignore case') }}
+  {{ check('t.normalize_numbers', t.normalize_numbers is not sameas false, "Numeric text hashes like the number ('5.00' like 5)") }}
+  {{ check('t.empty_as_null', t.empty_as_null is not sameas false, 'Empty text hashes like an empty value') }}
+
+{% elif p.ttype == 'mask' %}
+  <p class="muted">Each column is replaced in place; the same value always gives the same result for the same seed. Settings{{ field_help('step.transform.mask.settings', title='Mask settings') }}</p>
+  <div data-rows class="rows">
+  {% for c, st, o in (t.mask_rows or [('', 'redact', '')]) %}
+    <div class="rowedit">{{ colpick('t.mk.col', c, incols, True, 'column') }}
+      <select name="t.mk.strategy" aria-label="strategy">{% for v in t.choices.mask %}<option value="{{ v }}" {{ 'selected' if st == v }}>{{ v | replace('_', ' ') }}</option>{% endfor %}</select>
+      <input name="t.mk.opts" value="{{ o }}" placeholder="settings, e.g. keep_domain: true" aria-label="settings">{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}
+  <label>Seed{{ field_help('step.transform.mask.seed', title='Seed') }}<input name="t.seed" value="{{ t.seed or 'env:D365TOOL_MASK_SEED' }}" spellcheck="false"></label>
+
+{% elif p.ttype == 'validate' %}
+  <p class="muted">Outputs: <code>{{ p.step_name }}.valid</code> and <code>{{ p.step_name }}.invalid</code> (with the errors column). Every rule but required passes empty values. Settings{{ field_help('step.transform.validate.settings', title='Rule settings') }}</p>
+  <div data-rows class="rows">
+  {% for c, r, o in (t.rule_rows or [('', 'required', '')]) %}
+    <div class="rowedit">{{ colpick('t.rule.col', c, incols, True, 'column') }}
+      <select name="t.rule.rule" aria-label="rule">{% for v in t.choices.rules %}<option value="{{ v }}" {{ 'selected' if r == v }}>{{ v | replace('_', ' ') }}</option>{% endfor %}</select>
+      <input name="t.rule.opts" value="{{ o }}" placeholder="settings, e.g. min: 1, max: 10" aria-label="settings">{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Rule') }}
+  <label>Errors column<input name="t.errors_column" value="{{ t.errors_column or '_errors' }}"></label>
+
+{% elif p.ttype == 'dedupe' %}
+  <p class="muted">The step keeps one row per key; <code>{{ p.step_name }}.duplicates</code> holds the others.</p>
+  {{ colmulti('t.keys', t['keys'], incols, 'Key columns') }}
+  {{ orderrows(t.order_rows, incols, 'Order within a key (empty: input order)') }}
+  <label>Keep<select name="t.keep"><option value="first" {{ 'selected' if (t.keep or 'first') == 'first' }}>the first row in that order</option><option value="last" {{ 'selected' if t.keep == 'last' }}>the last row in that order</option></select></label>
+  {{ check('t.ignore_case', t.ignore_case, 'Ignore case in text keys') }}
+
+{% elif p.ttype == 'row_number' %}
+  {{ colmulti('t.partition_by', t.partition_by, incols, 'Restart for each (none ticked: one sequence)') }}
+  {{ orderrows(t.order_rows, incols, 'Order (empty: input order)') }}
+  <fieldset class="sub"><legend>Columns to add{{ field_help('step.transform.row_number.settings', title='Window settings') }}</legend>
+  <div data-rows class="rows">
+  {% for n, f, c, o in (t.win_rows or [('row_number', 'row_number', '', '')]) %}
+    <div class="rowedit"><input name="t.win.name" value="{{ n }}" placeholder="output name" aria-label="output name">
+      <select name="t.win.fn" aria-label="function">{% for v in t.choices.window %}<option value="{{ v }}" {{ 'selected' if f == v }}>{{ v | replace('_', ' ') }}</option>{% endfor %}</select>
+      {{ colpick('t.win.col', c, incols, True, 'column') }}
+      <input name="t.win.opts" value="{{ o }}" placeholder="offset: 1, default: 0" aria-label="settings">{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}</fieldset>
+
+{% elif p.ttype == 'split_rows' %}
+  <div class="grid">
+  <label>Column to split{{ colpick('t.column', t.column, incols, True) }}</label>
+  <label>Separator<input name="t.separator" value="{{ t.separator if t.separator is not none else ';' }}"></label>
+  <label>Output column (blank: replace the column)<input name="t.name" value="{{ t.name or '' }}"></label>
+  <label>Position column (blank: none)<input name="t.position_column" value="{{ t.position_column if 'position_column' in t else '_position' }}"></label>
+  </div>
+  {{ check('t.trim', t.trim is not sameas false, 'Remove spaces around each part') }}
+  {{ check('t.skip_empty', t.skip_empty is not sameas false, 'Leave out empty parts') }}
+  {{ check('t.keep_empty_rows', t.keep_empty_rows, 'Keep rows with no parts (one empty part)') }}
+
+{% elif p.ttype == 'join_rows' %}
+  {{ colmulti('t.group_by', t.group_by, incols, 'Group by (none ticked: one group)') }}
+  <div class="grid">
+  <label>Column to join{{ colpick('t.column', t.column, incols, True) }}</label>
+  <label>Output column (blank: same name)<input name="t.name" value="{{ t.name or '' }}"></label>
+  <label>Separator<input name="t.separator" value="{{ t.separator if t.separator is not none else ', ' }}"></label>
+  </div>
+  {{ orderrows(t.order_rows, incols, 'Order of the values (empty: input order)') }}
+  {{ check('t.distinct', t.distinct, 'Leave out repeated values') }}
+
+{% elif p.ttype in ('json_extract', 'xml_extract') %}
+  {% set isxml = p.ttype == 'xml_extract' %}
+  <label>{{ 'XML' if isxml else 'JSON' }} column{{ colpick('t.column', t.column, incols, True) }}</label>
+  <fieldset class="sub"><legend>Fields (output column = {{ 'path' }}){{ field_help('step.transform.' ~ p.ttype ~ '.fields', title='Paths') }}</legend>
+  <div data-rows class="rows">
+  {% for n, path in (t.field_rows or [('', '')]) %}
+    <div class="rowedit"><input name="t.f.name" value="{{ n }}" placeholder="output column" aria-label="output column"><span>=</span><input name="t.f.path" value="{{ path }}" placeholder="{{ 'customer/name or a/@id' if isxml else '$.customer.name' }}" aria-label="path" spellcheck="false">{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Field') }}</fieldset>
+  {{ check('t.keep_source', t.keep_source is not sameas false, 'Keep the ' ~ ('XML' if isxml else 'JSON') ~ ' column') }}
+  {% if isxml %}{{ check('t.ignore_namespaces', t.ignore_namespaces is not sameas false, 'Match element names without namespaces') }}
+  <p class="muted">Documents with a DOCTYPE or entity declarations give empty values; nothing outside the document is read.</p>{% endif %}
+
+{% elif p.ttype == 'json_build' %}
+  <div class="grid">
+  <label>Output column<input name="t.name" value="{{ t.name or 'json' }}"></label>
+  <label>Shape<select name="t.shape"><option value="object" {{ 'selected' if (t.shape or 'object') == 'object' }}>object: key = column</option><option value="array" {{ 'selected' if t.shape == 'array' }}>array: the values in order</option></select></label>
+  </div>
+  <fieldset class="sub"><legend>Fields (JSON key = input column)</legend>
+  <div data-rows class="rows">
+  {% for k, c in (t.field_rows or [('', '')]) %}
+    <div class="rowedit"><input name="t.f.name" value="{{ k }}" placeholder="JSON key" aria-label="JSON key"><span>=</span>{{ colpick('t.f.col', c, incols, True, 'input column') }}{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Field') }}</fieldset>
+  {{ check('t.skip_nulls', t.skip_nulls, 'Leave out empty values') }}
+  {{ check('t.drop_columns', t.drop_columns, 'Drop the columns put into the JSON') }}
+
+{% elif p.ttype == 'audit_columns' %}
+  <p class="muted">Run id, start time, job and profile come from the run; a preview leaves them empty. The source file is the <code>_file</code> column of a multi-file source.</p>
+  <div data-rows class="rows">
+  {% for n, item in (t.audit_rows or [('', 'run_id')]) %}
+    <div class="rowedit"><input name="t.a.name" value="{{ n }}" placeholder="output column" aria-label="output column"><span>=</span>
+      <select name="t.a.item" aria-label="value">{% for v in t.choices.audit %}<option value="{{ v }}" {{ 'selected' if item == v }}>{{ v | replace('_', ' ') }}</option>{% endfor %}</select>{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}
+
+{% elif p.ttype == 'fuzzy_lookup' %}
+  {{ tablepick('t.reference', t.reference, 'Reference table') }}
+  {% set rcols = p.cols.get(t.reference) or [] %}
+  <p class="muted">Outputs: <code>{{ p.step_name }}.matched</code> and <code>{{ p.step_name }}.unmatched</code>; the step's own table has every input row.</p>
+  <fieldset class="sub"><legend>Compared fuzzily (input column = reference column, weight)</legend>
+  <div data-rows class="rows">
+  {% for a, b, w in (t.match_rows or [('', '', '')]) %}
+    <div class="rowedit">{{ colpick('t.m.in', a, incols, True, 'input column') }}<span>~</span>{{ colpick('t.m.ref', b, rcols, True, 'reference column') }}<input name="t.m.w" value="{{ w }}" placeholder="weight 1" inputmode="decimal" class="narrow" aria-label="weight">{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}</fieldset>
+  <fieldset class="sub"><legend>Must be equal (e.g. postcode; optional)</legend>
+  <div data-rows class="rows">
+  {% for a, b in (t.block_rows or [('', '')]) %}
+    <div class="rowedit">{{ colpick('t.b.in', a, incols, True, 'input column') }}<span>=</span>{{ colpick('t.b.ref', b, rcols, True, 'reference column') }}{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}</fieldset>
+  {{ fuzzyopts(t, 0.8) }}
+  <label>Matches per row<input name="t.top" value="{{ t.top or 1 }}" inputmode="numeric" class="narrow"></label>
+  <fieldset class="sub"><legend>Reference columns to copy (empty: all, with the prefix)</legend>
+  <div data-rows class="rows">
+  {% for n, r in (t['copy'] or [('', '')]) %}
+    <div class="rowedit"><input name="t.copy.name" value="{{ n }}" placeholder="output name (blank: same)" aria-label="output name"><span>&larr;</span>{{ colpick('t.copy.ref', r, rcols, True, 'reference column') }}{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}</fieldset>
+  <div class="grid">
+  <label>Prefix for copied columns<input name="t.prefix" value="{{ t.prefix if t.prefix is not none else 'ref_' }}"></label>
+  <label>Score column<input name="t.score_column" value="{{ t.score_column or '_score' }}"></label>
+  </div>
+
+{% elif p.ttype == 'fuzzy_group' %}
+  <p class="muted">Adds the group id (the canonical row's number), group size, a canonical flag and the similarity to the canonical row.</p>
+  <fieldset class="sub"><legend>Compared fuzzily (column, weight)</legend>
+  <div data-rows class="rows">
+  {% for a, _, w in (t.match_rows or [('', '', '')]) %}
+    <div class="rowedit">{{ colpick('t.m.in', a, incols, True, 'column') }}<input name="t.m.w" value="{{ w }}" placeholder="weight 1" inputmode="decimal" class="narrow" aria-label="weight">{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}</fieldset>
+  {{ colmulti('t.block', t.block, incols, 'Must be equal within a group (optional)') }}
+  {{ orderrows(t.order_rows, incols, 'Canonical row: first in this order (empty: input order)') }}
+  {{ fuzzyopts(t, 0.85) }}
+  <div class="grid">
+  <label>Row number column (blank: none)<input name="t.row_column" value="{{ t.row_column or '' }}" placeholder="_row"></label>
+  <label>Canonical value suffix (blank: none)<input name="t.clean_suffix" value="{{ t.clean_suffix or '' }}" placeholder="_clean"></label>
+  </div>
+{% endif %}
+</fieldset>
+
+{% if p.ttype in ('derived_column', 'conditional_split') %}
+<details class="fnlist"><summary>Expression help: columns and functions</summary>
+  {% if incols %}<p class="muted">Columns of <code>{{ t.input }}</code> (click to insert):</p>
+  <div class="chips">{% for c in incols %}<button type="button" class="chip" data-insert="[{{ c }}]">{{ c }}</button>{% endfor %}</div>{% endif %}
+  {% if p.job_vars %}<p class="muted">Job vars:</p><div class="chips">{% for v in p.job_vars %}<button type="button" class="chip" data-insert="@{{ v }}">@{{ v }}</button>{% endfor %}</div>{% endif %}
+  <p class="muted">{{ p.operators }}</p>
+  <div class="tablewrap"><table class="fns"><tbody>{% for name, sig, desc in p.functions %}
+    <tr><td><button type="button" class="chip" data-insert="{{ sig.split(' / ')[0] }}">{{ name }}</button></td><td><code>{{ sig }}</code></td><td>{{ desc }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</details>
+{% endif %}

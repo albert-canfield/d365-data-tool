@@ -1,0 +1,213 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty, env_type_badge, writes_pill %}
+{% from "_mcp_switch.html" import sw %}
+{% from "_fieldhelp.html" import field_help, field_note %}
+{% block title %}MCP - D365 Data Tools{% endblock %}
+{% set crumbs = [('Integrations', None), ('MCP', None)] %}
+{% block body %}
+<div class="page mcp-page">
+{% call page_header('MCP', 'Let MCP clients use this tool\'s environments through the Model Context Protocol. Everything is off until you turn it on; every call is checked against these switches and written to the MCP log.') %}
+  <a class="btn secondary" href="/integrations/mcp/log">{{ icon('history') }} MCP log</a>
+{% endcall %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+
+<section class="card mcp-status" aria-labelledby="mcp-status-title">
+  <div class="mcp-status-main">
+    <div class="mcp-status-text">
+      <h2 id="mcp-status-title">MCP access</h2>
+      <p class="muted">{% if s.active %}Active. MCP clients can start the server and use the tools switched on below.{% else %}Inactive. <code>d365 mcp</code> refuses to start and running servers refuse every call.{% endif %}</p>
+    </div>
+    <div class="mcp-status-switch">
+      <button type="button" role="switch" class="switch mcp-main" aria-checked="{{ 'true' if s.active else 'false' }}"
+        aria-label="MCP access {{ 'active' if s.active else 'inactive' }}. {{ 'Turn off' if s.active else 'Turn on' }}"
+        hx-post="/integrations/mcp/active" hx-vals='{{ {"state": "off" if s.active else "on"} | tojson }}'
+        data-toast-next="{{ 'MCP access is inactive. Clients are refused from the next call.' if s.active else 'MCP access is active.' }}"><span class="track"></span><span>{{ 'Active' if s.active else 'Inactive' }}</span></button>
+    </div>
+  </div>
+  <div class="stats inline mcp-stats">
+    <span class="stat"><span class="v">{{ open_count }}</span><span class="k">of {{ envs | length }} environment{{ 's' if envs | length != 1 }} open</span></span>
+    <span class="stat{{ ' bad' if pending }}"><span class="v">{{ pending | length }}</span><span class="k">waiting for approval</span></span>
+    <span class="stat"><span class="v">{{ calls_today }}</span><span class="k">calls in the last 24 hours</span></span>
+  </div>
+  <div class="card-foot">
+    <button type="button" class="secondary" hx-post="/integrations/mcp/test" hx-target="#mcp-test" hx-swap="innerHTML">{{ icon('play') }} Test</button>
+    <span class="muted mcp-test-note">Starts the server inside the app and lists the tools a client would see.</span>
+  </div>
+  <div id="mcp-test" aria-live="polite"></div>
+</section>
+
+{% if pending %}
+<section class="card" aria-labelledby="mcp-pending-title">
+  <div class="card-head"><h2 id="mcp-pending-title">Waiting for approval <small class="muted">{{ pending | length }}</small></h2></div>
+  <div class="mcp-approvals">
+  {% for p in pending %}{% set sm = p.summary %}
+    <article class="mcp-approval" id="plan-{{ p.plan_id }}" aria-labelledby="plan-t-{{ loop.index }}">
+      <div class="mcp-approval-head">
+        <h3 id="plan-t-{{ loop.index }}">{{ p.action | capitalize }} {{ p.total }} {{ p.entity }} record{{ 's' if p.total != 1 }}</h3>
+        <span class="badge">{{ p.profile }}</span>
+      </div>
+      <dl class="facts">
+        <div><dt>Requested</dt><dd>{{ (p.requested_at or p.created_at) | ago }}{% if p.client %} by {{ p.client }}{% endif %}</dd></div>
+        <div><dt>Expires</dt><dd>{{ p.expires_at | ts }}</dd></div>
+        <div><dt>Counts</dt><dd>{% for k, v in (sm.counts or {}).items() if v %}{{ k }} {{ v }}{{ ', ' if not loop.last }}{% endfor %}{% if sm.invalid_count %} &middot; <span class="badge bad">{{ sm.invalid_count }} invalid</span>{% endif %}{% if sm.skipped_count %} &middot; {{ sm.skipped_count }} skipped{% endif %}</dd></div>
+        <div><dt>Input</dt><dd>{% if sm.input == 'source' %}<code>{{ sm.source }}</code>{% else %}{{ sm.rows_read }} rows sent by the client{% endif %}</dd></div>
+        {% if sm.match %}<div><dt>Match</dt><dd><code>{{ sm.match | tojson }}</code></dd></div>{% endif %}
+        <div><dt>Plan</dt><dd><code>{{ p.plan_id }}</code></dd></div>
+      </dl>
+      {% if sm.warnings %}<div class="msg warn">{{ sm.warnings | join('\n') }}</div>{% endif %}
+      {% if sm.samples %}
+      <details class="mcp-samples"><summary>Sample records ({{ sm.samples | length }})</summary>
+        <pre class="mcp-code">{{ sm.samples | tojson(indent=2) }}</pre>
+      </details>
+      {% endif %}
+      <div class="row mcp-approval-actions">
+        <button class="danger" hx-get="/integrations/mcp/plans/{{ p.plan_id | urlencode }}/confirm?do=approve" hx-target="#plan-act-{{ loop.index }}">{{ icon('check') }} Approve and run</button>
+        <button class="secondary" hx-get="/integrations/mcp/plans/{{ p.plan_id | urlencode }}/confirm?do=reject" hx-target="#plan-act-{{ loop.index }}">{{ icon('x') }} Reject</button>
+      </div>
+      <div id="plan-act-{{ loop.index }}"></div>
+    </article>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<section class="card" aria-labelledby="mcp-envs-title">
+  <div class="card-head"><h2 id="mcp-envs-title">Environments</h2></div>
+  <p class="muted card-desc">Open an environment to MCP clients, then choose its tool groups. Writes tools need writes allowed on the environment and your typed confirmation.</p>
+  {% if not envs %}
+    {% call empty('server', 'No environments yet', 'Add an environment first; then come back to open it to MCP clients.') %}
+      <a class="btn" href="/welcome">{{ icon('plus') }} Add environment</a>
+    {% endcall %}
+  {% else %}
+  <div class="tablewrap"><table class="mcp-envs responsive">
+    <thead><tr><th>Environment</th><th>MCP</th><th>Read</th><th>Run control</th><th>Writes</th><th>Jobs authoring</th></tr></thead>
+    <tbody>
+    {% for r in envs %}{% set n = r.name %}{% set e = r.env %}{% set url = '/integrations/mcp/env/' ~ (n | urlencode) %}
+    <tr>
+      <td><div class="conn-name"><strong>{{ n }}</strong>
+        <span class="badges">{{ env_type_badge(r.view.type, r.view.guessed) }}{{ writes_pill(r.p.allow_writes, n) }}</span></div>
+        <small class="muted">{{ r.view.kind_label }} &middot; {{ r.view.where }}</small></td>
+      <td data-label="MCP" class="nowrap">{{ sw(url, 'enabled', e.enabled, 'Open', 'Closed', 'MCP access to ' ~ n) }}</td>
+      <td data-label="Read" class="nowrap">{{ sw(url, 'read', e.groups.read, 'On', 'Off', 'Read tools on ' ~ n, disabled=not e.enabled, title='' if e.enabled else 'Open the environment first') }}</td>
+      <td data-label="Run control" class="nowrap">{{ sw(url, 'control', e.groups.control, 'On', 'Off', 'Run control tools on ' ~ n, disabled=not e.enabled, title='' if e.enabled else 'Open the environment first') }}</td>
+      <td data-label="Writes" class="nowrap">
+        {% if not r.p.allow_writes %}
+        {{ sw(url, 'writes', False, 'On', 'Off', 'Writes tools on ' ~ n, 'writes', disabled=True, title=n ~ ' is read-only; allow writes on the Environments page first') }}
+        <small class="muted mcp-why">{{ 'Configured, but ' if e.groups.writes }}environment is read-only</small>
+        {% else %}
+        {{ sw(url, 'writes', e.groups.writes, 'On', 'Off', 'Writes tools on ' ~ n, 'writes', disabled=not e.enabled, title='' if e.enabled else 'Open the environment first', confirm_url=url ~ '/writes/confirm', target='#mw-' ~ loop.index) }}
+        <div id="mw-{{ loop.index }}"></div>
+        {% endif %}
+      </td>
+      <td data-label="Jobs authoring" class="nowrap">{{ sw(url, 'authoring', e.groups.authoring, 'On', 'Off', 'Jobs authoring tools on ' ~ n, disabled=not e.enabled, title='' if e.enabled else 'Open the environment first') }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+
+<div class="mcp-cols">
+<section class="card" aria-labelledby="mcp-groups-title">
+  <div class="card-head"><h2 id="mcp-groups-title">Tool groups</h2></div>
+  <ul class="mcp-groups">
+    {% for g, label, desc, tools in groups %}
+    <li>
+      <div class="mcp-group-head"><span class="mcp-group-icon">{{ icon({'read': 'eye', 'control': 'sliders', 'writes': 'unlock', 'authoring': 'pencil'}[g]) }}</span><strong>{{ label }}</strong></div>
+      <p class="muted">{{ desc }}</p>
+      <p class="mcp-tools">{% for t in tools %}<code>{{ t }}</code>{% endfor %}</p>
+    </li>
+    {% endfor %}
+    <li>
+      <div class="mcp-group-head"><span class="mcp-group-icon">{{ icon('server') }}</span><strong>Always</strong></div>
+      <p class="muted">Listed whenever MCP access is active: the environments open to clients, without secrets.</p>
+      <p class="mcp-tools"><code>list_profiles</code></p>
+    </li>
+  </ul>
+</section>
+
+<section class="card" aria-labelledby="mcp-set-title">
+  <div class="card-head"><h2 id="mcp-set-title">Write plans</h2></div>
+  <form class="mcp-settings" hx-post="/integrations/mcp/settings" hx-target="#mcp-set-msg" data-toast-next="Settings saved.">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="check"><input type="checkbox" name="require_approval" value="on" {{ 'checked' if s.require_approval }}> Require approval in the app{{ field_help('mcp.require_approval', title='Require approval in the app') }}</label>
+    {{ field_note('mcp.require_approval') }}
+    <div class="grid">
+      <label for="mcp-ttl">Plan expires after (minutes){{ field_help('mcp.plan_ttl_minutes', 'mcp-ttl', title='Plan expiry') }}
+        <input id="mcp-ttl" type="number" name="plan_ttl_minutes" min="1" max="240" value="{{ s.plan_ttl_minutes }}" required>
+        {{ field_note('mcp.plan_ttl_minutes') }}</label>
+      <label for="mcp-cap">Rows per plan, at most{{ field_help('mcp.plan_row_cap', 'mcp-cap', title='Row cap per plan') }}
+        <input id="mcp-cap" type="number" name="plan_row_cap" min="1" max="100000" value="{{ s.plan_row_cap }}" required>
+        {{ field_note('mcp.plan_row_cap') }}</label>
+    </div>
+    <div class="row"><button type="submit">Save</button><span id="mcp-set-msg"></span></div>
+  </form>
+</section>
+</div>
+
+<div class="mcp-cols">
+<section class="card" aria-labelledby="mcp-res-title">
+  <div class="card-head"><h2 id="mcp-res-title">Resources <small class="muted">{{ resources | length }}</small></h2></div>
+  <p class="muted card-desc">Documents a client can read: schemas, field help and examples. Listed while MCP access is active and the Read tools are on for an environment.</p>
+  <ul class="mcp-groups">
+    {% for uri, desc in resources %}<li><code>{{ uri }}</code><p class="muted">{{ desc }}</p></li>{% endfor %}
+  </ul>
+</section>
+<section class="card" aria-labelledby="mcp-prompts-title">
+  <div class="card-head"><h2 id="mcp-prompts-title">Prompts <small class="muted">{{ prompts | length }}</small></h2></div>
+  <p class="muted card-desc">Ready-made instructions a client can offer to its user. Each one points at the tools and resources to use.</p>
+  <ul class="mcp-groups">
+    {% for name, desc in prompts %}<li><code>{{ name }}</code><p class="muted">{{ desc }}</p></li>{% endfor %}
+  </ul>
+</section>
+</div>
+
+<section class="card mcp-tips" aria-labelledby="mcp-tips-title">
+  <div class="card-head"><h2 id="mcp-tips-title">Tips for coding clients</h2></div>
+  <ul>
+    {% for t in tips %}<li>{{ t }}</li>{% endfor %}
+  </ul>
+</section>
+
+<section class="card" aria-labelledby="mcp-snip-title">
+  <div class="card-head"><h2 id="mcp-snip-title">Connect a client</h2></div>
+  <p class="muted card-desc">In the standard (stdio) mode your MCP client starts this tool as a child process and talks to it through pipes &mdash; nothing listens on the network. Several clients mean several processes, not ports. Copy the configuration below into your MCP client.</p>
+  <form class="mcp-settings" hx-post="/integrations/mcp/server-name" hx-target="#mcp-name-msg">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="row">
+      <label for="mcp-name">Server name{{ field_help('mcp.server_name', 'mcp-name', title='Server name') }}
+        <input id="mcp-name" type="text" name="server_name" value="{{ s.server_name }}" pattern="[A-Za-z0-9_\-]+" maxlength="64" required></label>
+      <button type="submit" class="secondary">Save</button><span id="mcp-name-msg"></span>
+    </div>
+    {{ field_note('mcp.server_name') }}
+  </form>
+  <form class="mcp-snip-pick" hx-get="/integrations/mcp/snippets" hx-target="#mcp-snips" hx-swap="outerHTML" hx-trigger="change">
+    <label>Installed as
+      <select name="install">
+        {% for i, label, note in installs %}<option value="{{ i }}" {{ 'selected' if i == install }}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <label>Environments
+      <select name="env">
+        <option value="" {{ 'selected' if not snip_profile }}>All open environments (recommended)</option>
+        {% for r in envs %}<option {{ 'selected' if r.name == snip_profile }}>{{ r.name }}</option>{% endfor %}
+      </select></label>
+  </form>
+  <p class="muted">One server covers every environment that is open above; each tool takes a <code>profile</code> argument, which can be left out while exactly one environment is open.</p>
+  {% include "_mcp_snippets.html" %}
+</section>
+
+<section class="card" aria-labelledby="mcp-http-title">
+  <div class="card-head"><h2 id="mcp-http-title">HTTP access</h2></div>
+  <p class="muted card-desc">HTTP mode listens on 127.0.0.1 only and needs the token. It is off until you turn it on here; <code>d365 mcp --transport http</code> refuses to start without it.</p>
+  <div class="row">
+    {{ sw('/integrations/mcp/http', 'enabled', s.http_access, 'On', 'Off', 'HTTP access') }}
+    <span class="muted">Port {{ http_port }} by default.</span>
+  </div>
+  <div class="mcp-token">
+    <p class="muted">{% if has_token %}A bearer token is stored in the OS keyring. It cannot be shown again; rotate it to get a new one (the old one stops working at once).{% else %}No token yet. Every HTTP request needs <code>Authorization: Bearer &lt;token&gt;</code>.{% endif %}</p>
+    <button type="button" class="secondary" hx-post="/integrations/mcp/http/token" hx-vals='{{ {"csrf": csrf} | tojson }}' hx-target="#mcp-token" hx-swap="innerHTML">{{ icon('key') }} {{ 'Rotate token' if has_token else 'Generate token' }}</button>
+    <div id="mcp-token" aria-live="polite"></div>
+  </div>
+</section>
+</div>
+{% endblock %}

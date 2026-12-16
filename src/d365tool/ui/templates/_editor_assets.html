@@ -1,0 +1,7 @@
+{% set cmv = '/static/vendor/codemirror/' %}
+<link rel="stylesheet" href="{{ cmv }}codemirror.min.css">
+<link rel="stylesheet" href="{{ cmv }}show-hint.min.css">
+<link rel="stylesheet" href="/static/editor.css">
+<script src="{{ cmv }}codemirror.min.js"></script>
+{% for f in ['sql', 'xml', 'show-hint', 'matchbrackets', 'closebrackets', 'xml-fold', 'closetag', 'placeholder', 'comment'] %}<script src="{{ cmv }}{{ f }}.min.js"></script>
+{% endfor %}<script src="/static/editor.js"></script>

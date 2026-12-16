@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE parentcustomerid IS NOT NULL
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='parentcustomerid' operator='not-null'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=_parentcustomerid_value ne null

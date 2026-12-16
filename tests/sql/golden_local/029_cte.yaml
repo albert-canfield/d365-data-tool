@@ -1,0 +1,15 @@
+sql: WITH big AS (SELECT name, revenue FROM account WHERE revenue > 1000000) SELECT name FROM big ORDER
+  BY revenue DESC
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - name
+  - revenue
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='name' />\n    <attribute name='revenue'\
+    \ />\n    <filter>\n      <condition attribute='revenue' operator='gt' value='1000000' />\n    </filter>\n\
+    \  </entity>\n</fetch>\n"
+local: WITH big AS (SELECT account.name AS name, account.revenue AS revenue FROM __t1 AS account) SELECT
+  big.name AS name FROM big AS big ORDER BY big.revenue DESC
+columns:
+- name

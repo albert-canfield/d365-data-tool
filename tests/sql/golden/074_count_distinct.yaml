@@ -1,0 +1,9 @@
+sql: |
+  SELECT COUNT(DISTINCT lastname) FROM contact
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='contact'>
+      <attribute name='lastname' alias='countdistinct_lastname' aggregate='countcolumn' distinct='true'/>
+    </entity>
+  </fetch>
+odata: contacts?$apply=aggregate(lastname with countdistinct as countdistinct_lastname)

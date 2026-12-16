@@ -1,0 +1,10 @@
+sql: |
+  SELECT MIN(createdon) AS first, MAX(createdon) AS last FROM contact
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='contact'>
+      <attribute name='createdon' alias='first' aggregate='min'/>
+      <attribute name='createdon' alias='last' aggregate='max'/>
+    </entity>
+  </fetch>
+odata: contacts?$apply=aggregate(createdon with min as first,createdon with max as last)

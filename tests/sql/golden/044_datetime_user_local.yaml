@@ -1,0 +1,14 @@
+sql: |
+  SELECT fullname FROM contact WHERE createdon >= '2024-01-01T08:30:00'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='createdon' operator='ge' value='2024-01-01T08:30:00'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=createdon ge 2024-01-01T08:30:00Z
+warnings:
+- UTC

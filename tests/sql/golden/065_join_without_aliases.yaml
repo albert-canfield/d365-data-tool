@@ -1,0 +1,12 @@
+sql: |
+  SELECT contact.fullname, account.name FROM contact JOIN account ON contact.parentcustomerid = account.accountid
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <link-entity name='account' from='accountid' to='parentcustomerid' link-type='inner' alias='account'>
+        <attribute name='name'/>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$expand=parentcustomerid_account($select=name)&$filter=parentcustomerid_account/accountid ne null

@@ -1,0 +1,20 @@
+{% from "_ui.html" import icon %}
+{% set nwarn = findings | length - errors %}
+<div class="card findings">
+  <div class="card-head"><h2>{% if errors %}{{ icon('x-circle') }} {{ errors }} error{{ '' if errors == 1 else 's' }}{% elif nwarn %}{{ icon('alert') }} No errors{% else %}{{ icon('check-circle') }} No problems found{% endif %}
+    {% if nwarn %}<span class="badge on">{{ nwarn }} warning{{ '' if nwarn == 1 else 's' }}</span>{% endif %}
+    <span class="sr-only">Validation</span></h2></div>
+  {% for n in notes %}<p class="muted">{{ n }}</p>{% endfor %}
+  {% for n, errs, warns in by_node %}
+  <div class="finding-node">
+    <a href="/jobs/edit?job={{ ref | urlencode }}&node={{ n.id | urlencode }}" data-node-ref="{{ n.id }}"
+       hx-get="/jobs/edit?job={{ ref | urlencode }}&node={{ n.id | urlencode }}&panel=1" hx-target="#panel"><strong>{{ n.title }}</strong> {{ icon('arrow-right') }}</a>
+    <small class="muted">{{ n.subtitle }}</small>
+    {% for e in errs %}<div class="msg err">{{ e }}</div>{% endfor %}
+    {% for w in warns %}<div class="msg warn">{{ w }}</div>{% endfor %}
+  </div>
+  {% endfor %}
+  {% for l in loose %}<div class="msg {{ 'err' if l.startswith('error') else 'warn' }}">{{ l }}</div>{% endfor %}
+</div>
+<div id="diagram" class="dagwrap" hx-swap-oob="true">{{ oob_svg }}</div>
+<span class="badge {{ 'bad' if errors else 'on' }}" id="problem-count" hx-swap-oob="true"{{ ' hidden' if not findings }}>{{ findings | length }}</span>

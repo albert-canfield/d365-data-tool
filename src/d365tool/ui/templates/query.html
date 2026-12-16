@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% block title %}SQL query - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill{% endblock %}
+{% set crumbs = [('SQL Query', None)] %}
+{% block body %}
+<div class="page">
+{% call page_header('SQL query', 'Write SQL against ' ~ (profile or 'an environment') ~ '; it runs as FetchXML or OData, with anything else done locally.') %}
+  {% if not error %}<button type="button" id="help-toggle" class="btn ghost" aria-expanded="false" aria-controls="help">{{ icon('help') }} Syntax help</button>{% endif %}
+{% endcall %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% else %}
+{% include "_editor_assets.html" %}
+<div class="query grow">
+  <form id="qf" method="post" class="card qeditor">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="profile" value="{{ profile }}">
+    <div class="qbar" role="toolbar" aria-label="Query actions">
+      <button type="button" id="run-btn" hx-post="/query/run" hx-target="#qout" hx-include="#qf" hx-vals='{"background": "1"}' title="Run (Ctrl+Enter)">{{ icon('play') }} Run</button>
+      <button type="button" id="explain-btn" class="secondary" hx-post="/query/explain" hx-target="#qout" hx-include="#qf" title="Explain (Shift+Ctrl+Enter)">{{ icon('eye') }} Explain</button>
+      <button type="button" id="to-fetch" class="secondary" title="Open this SELECT in the FetchXML builder">{{ icon('code') }}<span class="lbl"> Open in FetchXML builder</span></button>
+      <details class="menu">
+        <summary class="btn secondary" aria-label="Download">{{ icon('download') }}<span class="lbl"> Download</span> {{ icon('chevron-down') }}</summary>
+        <div class="menu-list" role="menu">
+          <div class="menu-head">All rows, not just the preview</div>
+          <button type="submit" role="menuitem" formaction="/query/download?fmt=csv">{{ icon('file') }} CSV</button>
+          <button type="submit" role="menuitem" formaction="/query/download?fmt=xlsx">{{ icon('table') }} Excel</button>
+        </div>
+      </details>
+      <span class="spacer"></span>
+      <span class="keys">Run <kbd data-mod>Ctrl</kbd> <kbd>Enter</kbd> &middot; Stop <kbd>Esc</kbd> &middot; Suggest <kbd>Ctrl</kbd> <kbd>Space</kbd></span>
+    </div>
+    <textarea class="sql" id="sql" name="sql" spellcheck="false" aria-label="SQL" data-profile="{{ profile }}"
+      placeholder="SELECT TOP 10 fullname FROM contact   (Ctrl+Space for suggestions)">{{ sql }}</textarea>
+    <div id="qmsg" class="msg err" role="alert" hidden></div>
+  </form>
+  <div class="handle y" role="separator" tabindex="0" aria-label="Resize the editor" data-pane="#qf" data-side="before" data-var-x="--q-w" data-var-y="--q-h" data-key="query"></div>
+  <section id="qout" aria-label="Result" aria-live="polite"></section>
+</div>
+{% set help_topic = 'sql' %}{% include "_help.html" %}
+<script>D365Editor.initQueryPage();</script>
+{% endif %}
+</div>
+{% endblock %}

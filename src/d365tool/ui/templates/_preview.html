@@ -1,0 +1,8 @@
+{% for n in pv.notes %}<div class="msg warn">{{ n }}</div>{% endfor %}
+<div class="card preview">
+  <p class="muted"><code>{{ pv.table }}</code>: {{ pv.rows | length }} of {{ pv.total }} row{{ '' if pv.total == 1 else 's' }} &middot; {{ pv.columns | length }} columns</p>
+  <div class="tablewrap limit"><table data-sortable>
+    <thead><tr>{% for h in pv.columns %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for r in pv.rows %}<tr>{% for v in r %}<td>{{ '' if v is none else v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+</div>

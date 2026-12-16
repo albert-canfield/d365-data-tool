@@ -1,0 +1,41 @@
+# Scheduled Azure DevOps pipeline that runs a folder of jobs.
+# Create a variable group "d365tool-prod" with: D365_URL, D365_TENANT, D365_CLIENT_ID and
+# D365_CLIENT_SECRET (mark the secret as secret). The secret is passed through the
+# environment only; nothing is written to disk.
+schedules:
+  - cron: "0 2 * * *"
+    displayName: Nightly jobs
+    branches:
+      include: [main]
+    always: true
+
+trigger: none
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - group: d365tool-prod
+
+steps:
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: "3.12"
+  - script: |
+      pip install uv
+      uv tool install --from . d365tool || pip install .
+    displayName: Install d365
+  - script: d365 run-all jobs/ --profile prod --yes --continue-on-error --logs $(Build.ArtifactStagingDirectory)/runs
+    displayName: Run jobs
+    env:
+      D365TOOL_PROFILE_PROD_URL: $(D365_URL)
+      D365TOOL_PROFILE_PROD_AUTH: service-principal
+      D365TOOL_PROFILE_PROD_TENANT: $(D365_TENANT)
+      D365TOOL_PROFILE_PROD_CLIENT_ID: $(D365_CLIENT_ID)
+      D365TOOL_PROFILE_PROD_CLIENT_SECRET: $(D365_CLIENT_SECRET)
+      D365TOOL_PROFILE_PROD_ALLOW_WRITES: "true"
+  - task: PublishBuildArtifacts@1
+    condition: always()
+    inputs:
+      pathToPublish: $(Build.ArtifactStagingDirectory)/runs
+      artifactName: run-logs

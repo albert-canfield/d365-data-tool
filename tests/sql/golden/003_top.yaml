@@ -1,0 +1,10 @@
+sql: |
+  SELECT TOP 50 fullname, emailaddress1 FROM contact
+fetchxml: |
+  <fetch top='50'>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <attribute name='emailaddress1'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname,emailaddress1&$top=50

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% block title %}Run {{ run.id }} - D365 Data Tools{% endblock %}
+{% set crumbs = [('Runs', '/runs?profile=' ~ (profile | urlencode)), ('Run ' ~ run.id, None)] %}
+{% block body %}
+{% set pq = 'profile=' ~ (profile | urlencode) %}
+<div class="page">
+{% call page_header('Run ' ~ run.id, (run.kind ~ ' ' ~ (run.target or '')) ~ ' on ' ~ profile ~ ', started ' ~ (run.started_at | ts) ~ '.') %}
+  {% if files %}
+  <details class="menu">
+    <summary class="btn secondary">{{ icon('download') }} Log files {{ icon('chevron-down') }}</summary>
+    <div class="menu-list align-right" role="menu">{% for f in files %}<a role="menuitem" href="/runs/{{ run.id }}/files/{{ f }}?{{ pq }}">{{ icon('file') }} {{ f }}</a>{% endfor %}</div>
+  </details>
+  {% endif %}
+  <a class="btn ghost" href="/runs?{{ pq }}">{{ icon('history') }} All runs</a>
+{% endcall %}
+<div class="runhead">
+  <div class="stats">
+    <div class="stat{{ ' ok' if run.status == 'ok' else ' bad' if run.status in ('failed', 'interrupted', 'completed_with_errors') }}"><span class="v">{{ run.status }}</span><span class="k">status</span></div>
+    <div class="stat"><span class="v">{{ run.started_at | ts }}</span><span class="k">started</span></div>
+    <div class="stat"><span class="v">{{ run.finished_at | ts }}</span><span class="k">finished</span></div>
+    <div class="stat"><span class="v">{{ run.rows_read }}</span><span class="k">rows read</span></div>
+    <div class="stat"><span class="v">{{ run.rows_written }}</span><span class="k">written</span></div>
+    <div class="stat{{ ' bad' if run.rows_failed }}"><span class="v">{{ run.rows_failed }}</span><span class="k">failed</span></div>
+    {% if summary %}{% for k, v in (summary.counts or {}).items() | sort %}<div class="stat"><span class="v">{{ v }}</span><span class="k">{{ k }}</span></div>{% endfor %}
+    {% if summary.requests is defined %}<div class="stat"><span class="v">{{ summary.requests }}</span><span class="k">requests</span></div>{% endif %}{% endif %}
+  </div>
+</div>
+{% include "_run_live.html" %}
+{% if run.detail or wr %}
+<div class="card">
+  {% if run.detail %}<details class="run-raw"><summary><h2 class="flush">{{ icon('chevron-right') }} Raw detail</h2></summary><pre>{{ run.detail }}</pre></details>{% endif %}
+  {% if wr %}
+  <h2 class="{{ 'flush' if not run.detail }}">Write run</h2>
+  <p>Action <code>{{ wr.action }}</code> on <code>{{ wr.entity }}</code> &middot; plan <code>{{ wr.plan_id }}</code>
+    &middot; log folder <code>{{ wr.log_dir }}</code></p>
+  <div class="row">
+    {% for f in files %}<a class="btn secondary small" href="/runs/{{ run.id }}/files/{{ f }}?{{ pq }}">{{ icon('download') }} {{ f }}</a>{% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if wr %}
+<div class="columns two-wide">
+<div class="card">
+  <h2 class="flush">Operations ({{ ops_total }})</h2>
+  <div class="tablewrap limit"><table data-sortable>
+    <thead><tr><th class="num">Row</th><th>Action</th><th>Key</th><th>Record</th><th>Result</th><th class="num">HTTP</th><th>Message</th></tr></thead>
+    <tbody>{% for o in ops %}<tr><td class="num">{{ o.row_index }}</td><td>{{ o.action }}</td><td>{{ o.match_key or '' }}</td><td>{{ o.record_id or '' }}</td><td>{{ o.result }}</td><td class="num">{{ o.http_status or '' }}</td><td>{{ o.message or '' }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="footbar">
+    {% if ops_page > 1 %}<a href="?{{ pq }}&ops_page={{ ops_page - 1 }}&rej_page={{ rej_page }}">&larr; Prev</a>{% endif %}
+    <span>Page {{ ops_page }}</span>
+    {% if ops_page * page_size < ops_total %}<a href="?{{ pq }}&ops_page={{ ops_page + 1 }}&rej_page={{ rej_page }}">Next &rarr;</a>{% endif %}
+  </div>
+</div>
+{% if rej_cols %}
+<div class="card">
+  <h2 class="flush">Rejected rows ({{ rej_total }})</h2>
+  <div class="tablewrap limit"><table data-sortable>
+    <thead><tr>{% for c in rej_cols %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for r in rej_rows %}<tr>{% for v in r %}<td>{{ v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="footbar">
+    {% if rej_page > 1 %}<a href="?{{ pq }}&rej_page={{ rej_page - 1 }}&ops_page={{ ops_page }}">&larr; Prev</a>{% endif %}
+    <span>Page {{ rej_page }}</span>
+    {% if rej_page * page_size < rej_total %}<a href="?{{ pq }}&rej_page={{ rej_page + 1 }}&ops_page={{ ops_page }}">Next &rarr;</a>{% endif %}
+  </div>
+</div>
+{% endif %}
+</div>
+{% endif %}
+</div>
+{% endblock %}

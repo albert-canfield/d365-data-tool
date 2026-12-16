@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE firstname = N'Zoë'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='firstname' operator='eq' value='Zoë'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=firstname eq 'Zoë'

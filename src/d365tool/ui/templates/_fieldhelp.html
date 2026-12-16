@@ -1,0 +1,28 @@
+{# Field help: a "?" button next to a label that opens a small dialog with the accepted
+   format and examples (static/fieldhelp.js). `popover` takes a ui.fieldhelp.FieldHelp;
+   hand-written forms use field_help('schedule.cron', 'input-id') and field_note(key). #}
+{% macro popover(h, id, title, kind='text', target='') -%}
+{% if h and h.has_popover %}<button type="button" class="fh-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="{{ id }}" aria-label="Format and examples: {{ title }}" title="Format and examples" data-fh-open>?</button><div class="fh-pop" id="{{ id }}" role="dialog" aria-modal="false" aria-labelledby="{{ id }}-t" tabindex="-1" hidden{% if target %} data-fh-target="{{ target }}"{% endif %}>
+  <div class="fh-head"><strong id="{{ id }}-t">{{ title }}</strong><button type="button" class="fh-x" data-fh-close aria-label="Close">&times;</button></div>
+  {% if h.text %}<p class="fh-text">{{ h.text }}</p>{% endif %}
+  {% if h.format %}<p class="fh-fmt"><span class="fh-k">Format</span> {{ h.format }}</p>{% endif %}
+  {% if h.details and h.details != h.text %}<p class="fh-text fh-details">{{ h.details | replace('`', '') }}</p>{% endif %}
+  {% for label, text in h.examples_as(kind) %}
+  <div class="fh-ex">
+    <div class="fh-ex-h"><span>{{ label or ('Example' if loop.length == 1 else 'Example ' ~ loop.index) }}</span>{% if target %}<button type="button" class="fh-use" data-fh-use>Use this</button>{% endif %}</div>
+    <pre class="fh-code" tabindex="0">{{ text }}</pre>
+  </div>
+  {% endfor %}
+  {% if target %}<div class="fh-confirm" role="group" aria-label="Replace the current value" hidden><span>Replace what's in the field?</span> <button type="button" class="small" data-fh-replace>Replace</button> <button type="button" class="ghost small" data-fh-cancel>Cancel</button></div>{% endif %}
+  {% if h.docs %}<a class="fh-docs" href="{{ h.docs }}" target="_blank" rel="noopener">More in Help</a>{% endif %}
+</div>{% endif %}
+{%- endmacro %}
+
+{% macro field_help(key, target='', kind='text', title='') -%}
+{% set h = help_entry(key) %}
+{{ popover(h, 'fh-' ~ (target if target else (key | replace('.', '-')) ~ '-' ~ (range(1, 1000000) | random)), title or (key.split('.') | last | replace('_', ' ') | capitalize), kind, target) }}
+{%- endmacro %}
+
+{% macro field_note(key) -%}
+{% set h = help_entry(key) %}{% if h and h.text %}<small class="help">{{ h.text }}</small>{% endif %}
+{%- endmacro %}

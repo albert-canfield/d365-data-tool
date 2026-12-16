@@ -1,0 +1,6 @@
+sql: SELECT 1 + 2 AS three, 'a' + 'b' AS ab
+scans: []
+local: SELECT 1 + 2 AS three, 'a' + 'b' AS ab
+columns:
+- three
+- ab

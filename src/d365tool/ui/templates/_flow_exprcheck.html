@@ -1,0 +1,7 @@
+{% from "_ui.html" import icon %}
+{% if not results %}<p class="muted">No expressions to check.</p>{% endif %}
+<ul class="exprcheck">
+{% for where, text, err in results %}
+  <li class="{{ 'bad' if err else 'ok' }}">{{ icon('x-circle' if err else 'check-circle') }} <strong>{{ where }}</strong> <code>{{ text }}</code>{% if err %}<div class="err-text">{{ err }}</div>{% endif %}</li>
+{% endfor %}
+</ul>

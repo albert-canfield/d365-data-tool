@@ -1,0 +1,7 @@
+<div class="msg warn confirm" role="alertdialog">
+  <p>{{ message }}</p>
+  <div class="row">
+    <button class="danger" hx-post="{{ action }}">{{ label }}</button>
+    <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
+  </div>
+</div>

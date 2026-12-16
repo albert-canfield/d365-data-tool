@@ -1,0 +1,21 @@
+{% from "_ui.html" import icon %}
+{% set fq = 'flow=' ~ (ref | urlencode) %}
+<div class="handlers">
+<p class="help">Flow-level handlers run once the whole flow ends. A task's own handlers are on its <em>Handlers</em> tab.</p>
+{% for h in handlers if not h.owner %}
+<section class="hgroup">
+  <h3>{{ {'on_error': 'On error', 'on_success': 'On success', 'on_finish': 'On finish'}[h.key] }} <small class="muted">{{ {'on_error': 'when the flow failed; @error_task and @error_message say where and why', 'on_success': 'when the flow succeeded', 'on_finish': 'always, last'}[h.key] }}</small></h3>
+  {% if h.svg %}<div class="hdiag">{{ h.svg }}</div>{% else %}<p class="muted">No tasks.</p>{% endif %}
+  <div class="row">
+    <select aria-label="Task type" data-add-type>{% for t, lbl in [('mail', 'Send mail'), ('set', 'Set variable'), ('process', 'Run program'), ('sql', 'Execute SQL'), ('http', 'Web request'), ('job', 'Run job'), ('file', 'File system')] %}<option value="{{ t }}">{{ lbl }}</option>{% endfor %}</select>
+    <button type="button" class="ghost small" data-add-handler="/flows/add?{{ fq }}&into={{ h.key }}">{{ icon('plus') }} Add a handler task</button>
+  </div>
+</section>
+{% endfor %}
+{% set owned = handlers | selectattr('owner') | list %}
+{% if owned %}
+<section class="hgroup"><h3>Task handlers</h3>
+  <ul class="hlist">{% for h in owned %}<li><code>{{ h.owner }}</code> {{ h.key | replace('_', ' ') }}: {% for t in h.tasks %}<a href="/flows/edit?{{ fq }}&node={{ t | urlencode }}" hx-get="/flows/edit?{{ fq }}&node={{ t | urlencode }}&panel=1" hx-target="#panel">{{ t.rsplit('/', 1)[1] }}</a>{{ ', ' if not loop.last }}{% endfor %}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+</div>

@@ -1,0 +1,15 @@
+{% from "_ui.html" import icon %}
+<div class="sched-preview">
+{% if preview.error %}
+  <p class="sched-human err-text">{{ icon('alert') }} {{ preview.error }}</p>
+{% elif preview.human %}
+  <p class="sched-human">{{ icon('clock') }} <strong>{{ preview.human }}</strong></p>
+  {% if preview.warn %}<p class="sched-warn">{{ icon('alert') }} {{ preview.warn }}</p>{% endif %}
+  {% if preview.runs %}
+  <p class="sched-next-label">Next {{ preview.runs | length }} runs</p>
+  <ol class="sched-next">{% for t in preview.runs %}<li><time datetime="{{ t.isoformat() }}">{{ t.strftime('%a %d %b %Y, %H:%M') }}</time></li>{% endfor %}</ol>
+  {% else %}<p class="muted">No run in the next five years.</p>{% endif %}
+{% else %}
+  <p class="muted">Type a cron expression to see when it runs.</p>
+{% endif %}
+</div>

@@ -1,0 +1,9 @@
+sql: |
+  SELECT COUNT(1) AS n FROM account
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='account'>
+      <attribute name='accountid' alias='n' aggregate='count'/>
+    </entity>
+  </fetch>
+odata: accounts?$apply=aggregate($count as n)

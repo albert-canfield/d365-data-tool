@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% block title %}{{ ref }} - YAML - D365 Data Tools{% endblock %}
+{% set crumbs = [('Jobs', '/jobs'), (ref, '/jobs/edit?job=' ~ (ref | urlencode)), ('YAML', None)] %}
+{% block body %}
+<div class="page">
+{% call page_header(ref, 'The job file as saved. Edit it in the designer, or in any text editor.') %}
+  <a class="btn secondary" href="/jobs/download?job={{ ref | urlencode }}">{{ icon('download') }} Download YAML</a>
+  <a class="btn" href="/jobs/edit?job={{ ref | urlencode }}">{{ icon('workflow') }} Open in designer</a>
+{% endcall %}
+<pre class="yaml card">{{ code }}</pre>
+</div>
+{% endblock %}

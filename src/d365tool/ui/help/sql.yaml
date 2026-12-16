@@ -1,0 +1,183 @@
+# SQL cheat sheet for the help panel. Snippets mark placeholders as ${text}; the first one
+# is selected after inserting. `where` says what runs it: server (FetchXML), local (SQLite
+# on this computer, after the rows are read) or either.
+title: SQL
+sections:
+  - title: Shortcuts
+    items:
+      - title: Run and explain
+        text: Ctrl+Enter (Cmd+Enter on a Mac) runs the query; Shift+Ctrl+Enter explains it. Ctrl+Space opens the suggestions; arrow keys move, Enter or Tab picks, Esc closes.
+      - title: Suggestions
+        text: After FROM or JOIN you get tables, after SELECT / WHERE / ON / ORDER BY / GROUP BY columns of the tables in the query, after alias. that table's columns, and after a choice column followed by = or IN ( its labels.
+      - title: Comments
+        text: Ctrl+/ (Cmd+/) comments or uncomments the selected lines.
+  - title: Basics
+    items:
+      - title: Select columns
+        where: server
+        text: Use logical names (contact, not contacts). TOP limits the rows.
+        snippet: |
+          SELECT TOP ${10} fullname, emailaddress1
+          FROM ${contact}
+      - title: All columns
+        where: server
+        text: SELECT * reads every column; fine for exploring, slow on wide tables.
+        snippet: SELECT * FROM ${account}
+      - title: Distinct
+        where: server
+        snippet: SELECT DISTINCT ${address1_city} FROM ${account}
+      - title: Column alias
+        where: server
+        snippet: SELECT name AS ${company} FROM account
+      - title: Sort
+        where: server
+        text: ORDER BY with ASC (default) or DESC; several columns sort in turn.
+        snippet: |
+          SELECT name, createdon FROM account
+          ORDER BY ${createdon} DESC
+      - title: Paging with OFFSET
+        where: local
+        snippet: |
+          SELECT name FROM account ORDER BY name
+          OFFSET ${100} ROWS FETCH NEXT ${50} ROWS ONLY
+  - title: Filters
+    items:
+      - title: Compare
+        where: server
+        text: =, <>, >, >=, <, <= combined with AND, OR, NOT and parentheses.
+        snippet: |
+          SELECT name FROM account
+          WHERE ${revenue} > ${1000000} AND statecode = 0
+      - title: Choice labels
+        where: server
+        text: Choice (option set) columns accept their labels as well as numbers.
+        snippet: SELECT fullname FROM contact WHERE statecode = '${Active}'
+      - title: Pattern match
+        where: server
+        text: LIKE with % (any text) and _ (one character).
+        snippet: SELECT name FROM account WHERE name LIKE '${Contoso}%'
+      - title: List of values
+        where: server
+        snippet: SELECT name FROM account WHERE ${industrycode} IN (${1}, ${2})
+      - title: Range
+        where: server
+        snippet: SELECT name FROM account WHERE createdon BETWEEN '${2025-01-01}' AND '${2025-12-31}'
+      - title: Empty values
+        where: server
+        snippet: SELECT fullname FROM contact WHERE ${emailaddress1} IS NULL
+      - title: Lookup by id
+        where: server
+        text: Lookup columns compare with the related row's GUID.
+        snippet: SELECT fullname FROM contact WHERE parentcustomerid = '${00000000-0000-0000-0000-000000000000}'
+      - title: Subquery / EXISTS
+        where: local
+        text: Subqueries run locally after reading each table.
+        snippet: |
+          SELECT name FROM account a
+          WHERE EXISTS (SELECT 1 FROM contact c WHERE c.parentcustomerid = a.accountid)
+  - title: Joins
+    items:
+      - title: Many-to-one (lookup)
+        where: server
+        text: Join on a lookup and the related table's primary key; becomes a FetchXML link-entity.
+        snippet: |
+          SELECT c.fullname, a.name
+          FROM contact c
+          JOIN account a ON c.parentcustomerid = a.accountid
+      - title: Keep rows without a match
+        where: server
+        text: LEFT JOIN becomes an outer link-entity.
+        snippet: |
+          SELECT a.name, c.fullname
+          FROM account a
+          LEFT JOIN contact c ON c.parentcustomerid = a.accountid
+      - title: Owner name
+        where: server
+        snippet: |
+          SELECT c.fullname, u.fullname AS owner
+          FROM contact c
+          JOIN systemuser u ON c.owninguser = u.systemuserid
+      - title: Join on other columns
+        where: local
+        text: Joins that are not lookup relationships read each table and join locally.
+        snippet: |
+          SELECT a.name, b.name
+          FROM account a JOIN account b ON a.address1_city = b.address1_city
+  - title: Aggregates
+    items:
+      - title: Count rows
+        where: server
+        snippet: SELECT COUNT(*) AS total FROM ${account}
+      - title: Group
+        where: server
+        text: COUNT, SUM, AVG, MIN, MAX with GROUP BY run as an aggregate FetchXML.
+        snippet: |
+          SELECT ${ownerid}, COUNT(*) AS n, SUM(estimatedvalue) AS total
+          FROM opportunity
+          GROUP BY ${ownerid}
+      - title: HAVING
+        where: local
+        snippet: |
+          SELECT address1_city, COUNT(*) AS n FROM account
+          GROUP BY address1_city
+          HAVING COUNT(*) > ${10}
+      - title: COUNT(DISTINCT ...)
+        where: local
+        snippet: SELECT COUNT(DISTINCT ${address1_city}) FROM account
+      - title: Large aggregates
+        where: either
+        text: The server aggregates at most 50,000 rows; above that the rows are read in pages and aggregated locally, with a warning.
+  - title: Functions (run locally)
+    items:
+      - title: Text
+        where: local
+        text: UPPER, LOWER, LEN, LTRIM, RTRIM, TRIM, LEFT, RIGHT, SUBSTRING, REPLACE, CHARINDEX, CONCAT, + for joining text.
+        snippet: SELECT UPPER(${name}) AS name_upper, LEN(${name}) AS length FROM account
+      - title: Nulls and conditions
+        where: local
+        text: COALESCE, ISNULL, NULLIF, IIF and CASE WHEN ... THEN ... ELSE ... END.
+        snippet: |
+          SELECT name,
+            CASE WHEN ${revenue} > 1000000 THEN 'large' ELSE 'small' END AS size
+          FROM account
+      - title: Dates
+        where: local
+        text: GETDATE, GETUTCDATE, DATEADD, DATEDIFF, DATEPART, YEAR, MONTH, DAY, CAST(x AS date).
+        snippet: |
+          SELECT name, DATEDIFF(day, createdon, GETDATE()) AS age_days
+          FROM account
+      - title: Numbers
+        where: local
+        text: ROUND, ABS, FLOOR, CEILING, CAST / CONVERT.
+        snippet: SELECT name, ROUND(${revenue} / 1000, 0) AS revenue_k FROM account
+      - title: Window functions
+        where: local
+        snippet: |
+          SELECT name, ROW_NUMBER() OVER (ORDER BY ${createdon}) AS n
+          FROM account
+      - title: STRING_AGG
+        where: local
+        snippet: SELECT address1_city, STRING_AGG(name, ', ') AS names FROM account GROUP BY address1_city
+  - title: Where it runs
+    items:
+      - title: Server first
+        text: Everything FetchXML can express (columns, filters, lookup joins, sorting, TOP, grouping) runs on the server. Explain shows the FetchXML.
+      - title: Local remainder
+        text: Calculated columns, functions, HAVING, subqueries, UNION, window functions and non-lookup joins run in SQLite on this computer after the rows are read. Explain lists the local step; very large reads are refused.
+      - title: Explain
+        text: Explain shows the FetchXML, the OData URL when there is one, the local SQL and the output columns, without running anything.
+  - title: Changing data
+    items:
+      - title: Dry run by default
+        text: INSERT, UPDATE and DELETE build a write plan from a read query. Here they can be explained; run them from the command line, where they are a dry run unless --execute is given and the profile allows writes. DELETE without WHERE is refused.
+      - title: UPDATE
+        where: either
+        snippet: |
+          UPDATE contact SET ${jobtitle} = '${Buyer}'
+          WHERE parentcustomerid = '${00000000-0000-0000-0000-000000000000}'
+      - title: INSERT
+        where: either
+        snippet: INSERT INTO account (name, accountnumber) VALUES ('${Contoso}', '${A-100}')
+      - title: DELETE
+        where: either
+        snippet: DELETE FROM ${account} WHERE ${name} = '${Test}'

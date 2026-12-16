@@ -1,0 +1,25 @@
+sql: SELECT UPPER(fullname) AS u, LOWER(lastname) AS l, LEN(firstname) AS n, SUBSTRING(lastname, 1, 3)
+  AS s, LEFT(lastname, 2) AS lft, RIGHT(lastname, 2) AS rgt, CHARINDEX('a', lastname) AS pos, REPLACE(lastname,
+  'a', 'b') AS r FROM contact
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - fullname
+  - lastname
+  - firstname
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <attribute name='lastname'\
+    \ />\n    <attribute name='firstname' />\n  </entity>\n</fetch>\n"
+local: SELECT UPPER(contact.fullname) AS u, LOWER(contact.lastname) AS l, LEN(contact.firstname) AS n,
+  SUBSTRING(contact.lastname, 1, 3) AS s, LEFT(contact.lastname, 2) AS lft, RIGHT(contact.lastname, 2)
+  AS rgt, CHARINDEX('a', contact.lastname) AS pos, REPLACE(contact.lastname, 'a', 'b') AS r FROM __t1
+  AS contact
+columns:
+- u
+- l
+- n
+- s
+- lft
+- rgt
+- pos
+- r

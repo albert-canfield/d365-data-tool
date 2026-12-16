@@ -1,0 +1,13 @@
+sql: SELECT ownerid FROM opportunity GROUP BY ownerid ORDER BY SUM(estimatedvalue) DESC
+scans:
+- table: __t1
+  aggregate: true
+  columns:
+  - g0
+  - a0
+  fetchxml: "<fetch aggregate='true'>\n  <entity name='opportunity'>\n    <attribute name='ownerid' alias='g0'\
+    \ groupby='true' />\n    <attribute name='estimatedvalue' alias='a0' aggregate='sum' />\n  </entity>\n\
+    </fetch>\n"
+local: SELECT __s1.g0 AS ownerid FROM __t1 AS __s1 ORDER BY __s1.a0 DESC
+columns:
+- ownerid

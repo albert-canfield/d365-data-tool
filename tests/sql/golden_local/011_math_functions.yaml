@@ -1,0 +1,15 @@
+sql: SELECT ROUND(revenue, 2) AS r, ABS(revenue) AS a, FLOOR(revenue) AS f, CEILING(revenue) AS c FROM
+  account
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - revenue
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='revenue' />\n  </entity>\n</fetch>\n"
+local: SELECT ROUND(account.revenue, 2) AS r, ABS(account.revenue) AS a, FLOOR(account.revenue) AS f,
+  CEILING(account.revenue) AS c FROM __t1 AS account
+columns:
+- r
+- a
+- f
+- c

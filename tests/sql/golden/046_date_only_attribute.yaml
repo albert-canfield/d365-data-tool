@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE birthdate = '1980-05-17'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='birthdate' operator='eq' value='1980-05-17'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=birthdate eq 1980-05-17

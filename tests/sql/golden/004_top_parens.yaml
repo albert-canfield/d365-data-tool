@@ -1,0 +1,9 @@
+sql: |
+  SELECT TOP (10) name FROM account
+fetchxml: |
+  <fetch top='10'>
+    <entity name='account'>
+      <attribute name='name'/>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$top=10

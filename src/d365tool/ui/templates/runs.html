@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty %}
+{% block title %}Runs - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill{% endblock %}
+{% set crumbs = [('Runs', None)] %}
+{% block body %}
+<div class="page">
+{% call page_header('Runs', 'Queries, loads, jobs, flows and run-alls' ~ (' on ' ~ profile if profile else '') ~ ', newest first.') %}
+  {% if profile %}<a class="btn secondary" href="/jobs?profile={{ profile | urlencode }}">{{ icon('workflow') }} Jobs</a>{% endif %}
+{% endcall %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% else %}
+{% include "_runs_live.html" %}
+{% endif %}
+</div>
+{% endblock %}

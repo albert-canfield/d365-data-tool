@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% from "_fieldhelp.html" import field_help %}
+{% block title %}Mapping - {{ label }} - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill{% endblock %}
+{% set crumbs = ([('Jobs', '/jobs'), ('New load', None), ('Mapping', None)] if wizard else [('Jobs', '/jobs'), (ref, '/jobs/edit?job=' ~ (ref | urlencode)), (label, '/jobs/edit?job=' ~ (ref | urlencode) ~ '&node=dest:' ~ i), ('Mapping', None)]) %}
+{% block body %}
+{% set pq = ('&profile=' ~ (profile | urlencode)) if profile else '' %}
+{% set jq = 'job=' ~ (ref | urlencode) ~ pq %}
+<div class="page">
+{% if wizard %}{% include "_wizard_steps.html" %}
+{% else %}<a class="back" href="/jobs/edit?{{ jq }}&node=dest:{{ i }}">{{ icon('arrow-right') }} Back to the designer</a>{% endif %}
+<header class="pagehead">
+  <div class="pagehead-text">
+    <h1>{{ '3. ' if wizard }}Mapping <small class="muted">{{ label }} &rarr; <code>{{ entity or '?' }}</code> ({{ action }})</small></h1>
+    <p class="pagedesc">Say where each table field gets its value: an input column, a fixed value, an expression, a lookup or a choice label.</p>
+  </div>
+</header>
+<div class="msgs">{% if message %}<div class="msg ok" role="status">{{ message }}</div>{% endif %}{% if meta_error %}<div class="msg warn">{{ meta_error }}</div>{% endif %}{% for n in notes %}<div class="msg warn">{{ n }}</div>{% endfor %}{% if automapped %}<div class="msg ok">Auto-mapped {{ automapped }} column(s) by name. Check them, then save.</div>{% endif %}</div>
+
+<form method="post" action="{{ '/wizard/mapping?' ~ jq if wizard else '/jobs/mapping/save?' ~ jq ~ '&dest=' ~ i }}" id="mapform" class="mapform grow">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="mapping grow">
+  <section class="card pane mapcols" aria-label="Input columns">
+    <h2 class="flush">Input columns <small class="muted">{{ sample_count }} sample rows</small></h2>
+    {% if col_info %}<ul class="cols scroll">
+      {% for c, vals, used in col_info %}<li class="{{ 'used' if used else 'unused' }}">
+        <code>{{ c }}</code> {% if used %}<span class="badge ok">mapped</span>{% else %}<span class="badge">not used</span>{% endif %}
+        <br><small class="muted">{% for v in vals %}{{ '' if v is none else v }}{{ ' · ' if not loop.last }}{% endfor %}</small></li>
+      {% endfor %}</ul>
+    {% else %}<p class="muted">No input sample; column names can still be typed in the YAML.</p>{% endif %}
+  </section>
+  <section class="card pane mapattrs" aria-label="Dataverse fields">
+    <div class="toolbar-row">
+      <input type="search" id="mapfilter" placeholder="Filter fields" aria-label="Filter fields">
+      <label class="check inline"><input type="checkbox" id="showall"> Show all fields</label>
+      <a class="btn secondary small" href="{{ ('/wizard/mapping?' ~ jq) if wizard else ('/jobs/mapping?' ~ jq ~ '&dest=' ~ i) }}&auto=1">{{ icon('layers') }} Auto-map by name</a>
+      {% if n_errors %}<span class="badge bad">{{ n_errors }} problem{{ '' if n_errors == 1 else 's' }}</span>{% endif %}
+    </div>
+    <div class="tablewrap"><table class="maptable" id="maptable">
+      <thead><tr><th>Dataverse field</th><th>Mapped from{{ field_help('mapping.from', title='Mapped from') }}</th><th></th><th>Check</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+      {% set base = 'm.' ~ r.attr ~ '.' %}
+      <tr class="maprow{{ ' mapped' if r.mapped }}{{ ' extra' if not (r.mapped or r.required or r.errors) }}{{ ' bad' if r.errors }}"
+          data-mode="{{ r.mode }}" data-search="{{ (r.attr ~ ' ' ~ r.display) | lower }}">
+        <td><input type="hidden" name="attr" value="{{ r.attr }}">
+          <strong>{{ r.display or r.attr }}</strong><br><code>{{ r.attr }}</code>
+          <span class="badge t">{{ r.type }}</span>
+          {% if r.required %}<span class="badge bad">required</span>{% endif %}
+          {% if r.primary_id %}<span class="badge">id</span>{% endif %}
+          {% if r.known and not r.create and r.update %}<span class="badge">update only</span>{% endif %}
+          {% if r.known and r.create and not r.update %}<span class="badge">create only</span>{% endif %}
+          {% if r.auto %}<span class="badge on">auto</span>{% endif %}</td>
+        <td><select name="{{ base }}mode" class="mode" aria-label="How {{ r.attr }} is set">
+          {% for m in modes %}{% if m != 'optionset' or r.is_option or r.mode == m %}{% if m != 'lookup' or r.is_lookup or r.mode == m %}
+          <option value="{{ m }}" {{ 'selected' if m == r.mode }}>{{ mode_labels[m] }}</option>{% endif %}{% endif %}{% endfor %}
+        </select></td>
+        <td class="how">
+          <span class="m-column">
+            <select name="{{ base }}column" aria-label="Column">
+              <option value=""></option>
+              {% for c in columns %}<option {{ 'selected' if c == r.column }}>{{ c }}</option>{% endfor %}
+              {% if r.column and r.column not in columns %}<option selected>{{ r.column }}</option>{% endif %}
+            </select>
+            {% if r.is_lookup and r.targets | length > 1 %}
+            <select name="{{ base }}target" aria-label="Target entity"><option value="">(target)</option>
+              {% for t in r.targets %}<option {{ 'selected' if t == r.target }}>{{ t }}</option>{% endfor %}</select>
+            {% elif r.target %}<input type="hidden" name="{{ base }}target" value="{{ r.target }}">{% endif %}
+          </span>
+          <span class="m-value"><input name="{{ base }}value" value="{{ r.value }}" placeholder="{{ 'true / false' if r.type == 'Boolean' else 'value' }}" aria-label="Fixed value"></span>
+          <span class="m-expression"><input name="{{ base }}expression" class="code" value="{{ r.expression }}" placeholder="SQL, e.g. upper(&quot;name&quot;)" aria-label="Expression"></span>
+          <span class="m-lookup">
+            {% if r.targets %}<select name="{{ base }}lookup_entity" aria-label="Lookup entity">{% for t in r.targets %}<option {{ 'selected' if t == r.lookup_entity }}>{{ t }}</option>{% endfor %}
+              {% if r.lookup_entity and r.lookup_entity not in r.targets %}<option selected>{{ r.lookup_entity }}</option>{% endif %}</select>
+            {% else %}<input name="{{ base }}lookup_entity" value="{{ r.lookup_entity }}" placeholder="entity" aria-label="Lookup entity">{% endif %}
+            <input name="{{ base }}lookup_by" value="{{ r.lookup_by }}" placeholder="match by field" list="la-{{ r.attr }}" aria-label="Match by field"
+              hx-get="/jobs/meta/attributes?{{ pq[1:] }}" hx-include="[name='{{ base }}lookup_entity']" hx-trigger="focus" hx-target="#la-{{ r.attr }}" hx-swap="innerHTML">
+            <datalist id="la-{{ r.attr }}"></datalist>
+            <select name="{{ base }}lookup_value" aria-label="Value column"><option value=""></option>
+              {% for c in columns %}<option {{ 'selected' if c == r.lookup_value }}>{{ c }}</option>{% endfor %}
+              {% if r.lookup_value and r.lookup_value not in columns %}<option selected>{{ r.lookup_value }}</option>{% endif %}</select>
+            <select name="{{ base }}on_missing" aria-label="When not found">{% for o in on_missing %}<option value="{{ o }}" {{ 'selected' if o == r.on_missing }}>{{ o or '(if not found: default)' }}</option>{% endfor %}</select>
+          </span>
+          <span class="m-optionset">
+            <select name="{{ base }}label_column" aria-label="Label column"><option value=""></option>
+              {% for c in columns %}<option {{ 'selected' if c == r.label_column }}>{{ c }}</option>{% endfor %}
+              {% if r.label_column and r.label_column not in columns %}<option selected>{{ r.label_column }}</option>{% endif %}</select>
+            <select name="{{ base }}on_unknown" aria-label="Unknown labels">{% for o in on_unknown %}<option {{ 'selected' if o == r.on_unknown }}>{{ o }}</option>{% endfor %}</select>
+          </span>
+          {% if r.options %}<details class="opts"><summary>{{ r.options | length }} options</summary>
+            <table><thead><tr><th>Label</th><th>Value</th></tr></thead>
+            {% for v, l in r.options %}<tr><td>{{ l }}</td><td><code>{{ v }}</code></td></tr>{% endfor %}
+            {% for u in r.unknown_labels %}<tr class="bad"><td>{{ u }}</td><td><span class="badge bad">not in the option set</span></td></tr>{% endfor %}
+            </table></details>{% endif %}
+        </td>
+        <td class="issues">{% for e in r.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
+          {% for w in r.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
+          {% if r.mapped and not r.errors and not r.warnings %}<span class="badge ok">ok</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+</div>
+<div class="form-actions">
+  {% if n_errors %}<span class="note err-text">{{ icon('alert') }} {{ n_errors }} problem{{ '' if n_errors == 1 else 's' }} to fix</span>{% endif %}
+  {% if wizard %}<a class="btn ghost" href="/wizard/target?{{ jq }}">Back</a>{% else %}<a class="btn ghost" href="/jobs/edit?{{ jq }}&node=dest:{{ i }}">Cancel</a>{% endif %}
+  <button type="submit" name="do" value="check" class="secondary">{{ icon('shield') }} Check without saving</button>
+  {% if wizard %}<button type="submit" name="do" value="next">Save and continue {{ icon('arrow-right') }}</button>
+  {% else %}<button type="submit" name="do" value="save">{{ icon('check') }} Save mapping</button>{% endif %}
+</div>
+</form>
+</div>
+<script>
+(function () {
+  var table = document.getElementById("maptable");
+  table.addEventListener("change", function (ev) {
+    if (ev.target.classList.contains("mode")) ev.target.closest("tr").dataset.mode = ev.target.value;
+  });
+  document.getElementById("showall").addEventListener("change", function (ev) {
+    table.classList.toggle("show-all", ev.target.checked);
+  });
+  document.getElementById("mapfilter").addEventListener("input", function (ev) {
+    var q = ev.target.value.trim().toLowerCase();
+    table.classList.toggle("filtering", q !== "");
+    table.querySelectorAll("tr.maprow").forEach(function (tr) {
+      tr.classList.toggle("hit", q !== "" && tr.dataset.search.indexOf(q) >= 0);
+    });
+  });
+})();
+</script>
+{% endblock %}

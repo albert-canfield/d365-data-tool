@@ -1,0 +1,16 @@
+sql: |
+  SELECT fullname FROM contact WHERE (lastname = 'Smith' OR lastname = 'Jones') AND statecode = 0
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <filter type='or'>
+          <condition attribute='lastname' operator='eq' value='Smith'/>
+          <condition attribute='lastname' operator='eq' value='Jones'/>
+        </filter>
+        <condition attribute='statecode' operator='eq' value='0'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=(lastname eq 'Smith' or lastname eq 'Jones') and statecode eq 0

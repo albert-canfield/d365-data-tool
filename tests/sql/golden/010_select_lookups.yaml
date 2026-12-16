@@ -1,0 +1,15 @@
+sql: |
+  SELECT fullname, parentcustomerid, ownerid FROM contact
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <attribute name='parentcustomerid'/>
+      <attribute name='ownerid'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname,_parentcustomerid_value,_ownerid_value
+columns:
+- fullname: fullname
+- parentcustomerid: _parentcustomerid_value
+- ownerid: _ownerid_value

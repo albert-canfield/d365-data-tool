@@ -1,0 +1,11 @@
+sql: SELECT d.f FROM (SELECT fullname AS f FROM contact WHERE statecode = 0) d WHERE d.f LIKE 'a%'
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - fullname
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <filter>\n   \
+    \   <condition attribute='statecode' operator='eq' value='0' />\n    </filter>\n  </entity>\n</fetch>\n"
+local: SELECT d.f AS f FROM (SELECT contact.fullname AS f FROM __t1 AS contact) AS d WHERE d.f LIKE 'a%'
+columns:
+- f

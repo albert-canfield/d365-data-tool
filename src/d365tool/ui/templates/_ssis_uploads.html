@@ -1,0 +1,20 @@
+{% from "_ui.html" import icon %}
+<div class="ssis-uploads" id="ssis-uploads">
+{% if removed %}<div class="msg ok" role="status">Removed {{ removed | length }} upload folder{{ '' if removed | length == 1 else 's' }}.</div>{% endif %}
+{% if items %}
+  <p class="muted">Uploaded projects are kept in <code>.ssis-uploads/</code> as the source of their imports. Removing them doesn't touch the imported jobs and flows.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Upload</th><th class="num">Size</th><th>Uploaded</th><th>Source of</th></tr></thead>
+    <tbody>{% for u in items %}<tr><td><code>{{ u.name }}</code></td><td class="num">{{ u.size }}</td><td class="nowrap">{{ u.modified }}</td><td>{% if u.used %}<code>{{ u.used }}</code>{% else %}<span class="muted">not imported</span>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <details class="ssis-clean-confirm">
+    <summary class="btn secondary small danger">{{ icon('trash') }} Remove {{ items | length }} upload folder{{ '' if items | length == 1 else 's' }}&hellip;</summary>
+    <div class="banner warn" role="alert">{{ icon('alert') }}<span>This deletes the {{ items | length }} folder{{ '' if items | length == 1 else 's' }} listed above from <code>.ssis-uploads/</code>. Imported jobs and flows stay; to import one of these projects again you'll upload it again.</span></div>
+    <form hx-post="/jobs/ssis/uploads/clean" hx-target="#ssis-uploads" hx-swap="outerHTML" class="row">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% for u in items %}<input type="hidden" name="name" value="{{ u.name }}">{% endfor %}
+      <button type="submit" class="secondary small danger">{{ icon('trash') }} Yes, remove them</button>
+    </form>
+  </details>
+{% else %}<p class="muted">No uploads to clean up.</p>{% endif %}
+</div>

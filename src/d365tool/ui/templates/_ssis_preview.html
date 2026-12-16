@@ -1,0 +1,32 @@
+{% from "_ui.html" import icon %}
+<div class="ssis-preview">
+  <div class="ssis-preview-head">
+    {{ icon('package') }}
+    <div><strong>{{ info.name }}</strong><br><small class="muted"><code>{{ source }}</code>{% if info.version %} &middot; SSIS {{ info.version }}{% endif %}</small></div>
+  </div>
+  <div class="stats inline">
+    <div class="stat"><span class="v">{{ info.packages | length }}</span><span class="k">package{{ '' if info.packages | length == 1 else 's' }}</span></div>
+    <div class="stat"><span class="v">{{ info.data_flows }}</span><span class="k">data flow{{ '' if info.data_flows == 1 else 's' }}</span></div>
+    <div class="stat"><span class="v">{{ info.connections | length }}</span><span class="k">connection manager{{ '' if info.connections | length == 1 else 's' }}</span></div>
+    <div class="stat"><span class="v">{{ info.params | length }}</span><span class="k">parameter{{ '' if info.params | length == 1 else 's' }}</span></div>
+  </div>
+  <div class="ssis-preview-cols">
+    <div class="tablewrap"><table>
+      <thead><tr><th>Package</th><th class="num">Data flows</th><th class="num">Tasks</th></tr></thead>
+      <tbody>{% for p in info.packages %}<tr><td>{{ p.name }} <small class="muted">{{ p.file }}</small></td><td class="num">{{ p.data_flows }}</td><td class="num">{{ p.tasks }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% if info.connections %}<div class="tablewrap"><table>
+      <thead><tr><th>Connection manager</th><th>Type</th></tr></thead>
+      <tbody>{% for c in info.connections %}<tr><td>{{ c.name }}{% if c.scope == 'project' %} <small class="muted">project</small>{% endif %}</td><td><code>{{ c.type }}</code></td></tr>{% endfor %}</tbody>
+    </table></div>{% endif %}
+    {% if info.params %}<div class="tablewrap"><table>
+      <thead><tr><th>Parameter</th><th>Type</th><th>Value</th></tr></thead>
+      <tbody>{% for p in info.params %}<tr><td>{{ p.scope }}.{{ p.name }}</td><td>{{ p.data_type or '' }}</td><td>{% if p.sensitive %}<span class="muted">sensitive</span>{% else %}{{ p.value or '' }}{% endif %}</td></tr>{% endfor %}</tbody>
+    </table></div>{% endif %}
+  </div>
+  <form hx-post="/jobs/import-ssis" hx-target="#ssis-out" class="row">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ref" value="{{ ref }}">
+    <button type="submit">{{ icon('package') }} Import</button>
+    <span class="muted">Jobs and control flows are written to <code>{{ out }}</code>. Nothing runs; each gets a migration report.</span>
+  </form>
+</div>

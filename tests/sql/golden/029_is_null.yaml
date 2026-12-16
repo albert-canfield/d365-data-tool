@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE emailaddress1 IS NULL
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='emailaddress1' operator='null'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=emailaddress1 eq null

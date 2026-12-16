@@ -1,0 +1,16 @@
+sql: SELECT name FROM account UNION SELECT fullname FROM contact
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - name
+  fetchxml: "<fetch>\n  <entity name='account'>\n    <attribute name='name' />\n  </entity>\n</fetch>\n"
+- table: __t2
+  aggregate: false
+  columns:
+  - fullname
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n  </entity>\n</fetch>\n"
+local: SELECT account.name AS name FROM __t1 AS account UNION SELECT contact.fullname AS fullname FROM
+  __t2 AS contact
+columns:
+- name

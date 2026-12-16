@@ -1,0 +1,161 @@
+{% from "_fields.html" import field %}
+{% from "_fieldhelp.html" import field_help %}
+{% from "_ui.html" import icon %}
+{% set fq = 'flow=' ~ (p.ref | urlencode) ~ ('&profile=' ~ (profile | urlencode) if profile else '') %}
+{% set nq = fq ~ '&node=' ~ (p.node | urlencode) %}
+{% set lists = {'profile': 'dl-profiles', 'job': 'dl-jobs', '__conns': p.conns or [], '__loc': p.loc_keys or (), '__conn_select': True} %}
+<div class="panel-head">
+  <h2>{{ p.title }}</h2>
+  <span class="badge">{{ 'flow' if p.kind == 'flow' else p.type_label or p.kind }}</span>
+  {% if p.kind == 'task' %}
+  <span class="spacer"></span>
+  <button type="button" class="ghost small icon-only" title="Move up" aria-label="Move up" hx-post="/flows/move?{{ nq }}&dir=up" hx-target="#panel"{{ ' disabled' if p.index == 0 }}>&uarr;</button>
+  <button type="button" class="ghost small icon-only" title="Move down" aria-label="Move down" hx-post="/flows/move?{{ nq }}&dir=down" hx-target="#panel"{{ ' disabled' if p.index + 1 >= p.count }}>&darr;</button>
+  {% endif %}
+</div>
+<div class="panel-msgs">
+{% if p.message %}<div class="msg ok" role="status" data-toast data-toast-remove>{{ p.message }}</div>{% endif %}
+{% for e in p.errors %}<div class="msg err" role="alert">{{ e }}</div>{% endfor %}
+</div>
+
+{% if p.kind == 'flow' %}
+<div class="tabs" role="tablist" aria-label="Flow settings" data-remember="flowsettings">
+  <button type="button" role="tab" id="ftab-props" data-tab="fprops" aria-controls="fp-props" aria-selected="true">Settings</button>
+  <button type="button" role="tab" id="ftab-params" data-tab="fparams" aria-controls="fp-params" aria-selected="false" tabindex="-1">Params &amp; environments</button>
+</div>
+<div class="tabbody">
+<div role="tabpanel" id="fp-props" aria-labelledby="ftab-props">
+<form hx-post="/flows/node?{{ nq }}" hx-target="#panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Name <span class="req" aria-hidden="true">*</span><input name="name" value="{{ p.flow_name }}" required>
+    <small class="help">Shown in run history and schedules.</small></label>
+  <div class="fields">{% for f in p.fields %}{{ field(f, lists) }}{% endfor %}</div>
+  <div class="sticky-actions"><button type="submit">{{ icon('check') }} Save</button></div>
+</form>
+</div>
+<div role="tabpanel" id="fp-params" aria-labelledby="ftab-params" hidden>
+<form hx-post="/flows/params?{{ fq }}" hx-target="#panel" class="paramform">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <h3>Params {{ field_help('flow.params') }}</h3>
+  <p class="help">Inputs of the flow. Each environment can give its own value (<code>environments/&lt;name&gt;.yaml</code>); <code>--var</code> overrides both.</p>
+  <div class="tablewrap"><table class="ptable">
+    <thead><tr><th>Name</th><th>Type</th><th>Default</th>{% for e in p.params.envs %}<th title="environments/{{ e }}.yaml">{{ icon('server') }} {{ e }}</th>{% endfor %}<th title="Required">Req.</th></tr></thead>
+    <tbody>
+    {% for r in p.params.params + [{'name': '', 'type': 'any', 'default': '', 'envs': {}, 'required': False}] %}
+      {% set i = loop.index0 %}
+      <tr{% if not r.name %} class="newrow"{% endif %}>
+        <td><input name="params.name" value="{{ r.name }}" placeholder="{{ 'add a param' if not r.name }}" aria-label="Param name" spellcheck="false"></td>
+        <td><select name="params.type" aria-label="Type">{% for t in p.var_types %}<option {{ 'selected' if t == r.type }}>{{ t }}</option>{% endfor %}</select></td>
+        <td><input name="params.default" value="{{ r.default }}" aria-label="Default value" spellcheck="false"><input type="hidden" name="params.description" value="{{ r.description }}"></td>
+        {% for e in p.params.envs %}<td><input name="env.{{ e }}.{{ i }}" value="{{ r.envs.get(e, '') }}" aria-label="{{ r.name }} in {{ e }}" placeholder="(default)" spellcheck="false"></td>{% endfor %}
+        <td><input type="checkbox" name="params.required" value="{{ i }}" {{ 'checked' if r.required }} aria-label="Required"></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <label class="inline">Add an environment <input name="new_env" placeholder="uat" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" spellcheck="false"><small class="help">Creates environments/&lt;name&gt;.yaml next to the flows.</small></label>
+  <h3>Vars {{ field_help('flow.vars') }}</h3>
+  <p class="help">Working variables: set by <em>Set variable</em> tasks, loops and task results. Use <code>@name</code> in expressions and <code>{name}</code> in text.</p>
+  <div class="tablewrap"><table class="ptable">
+    <thead><tr><th>Name</th><th>Type</th><th>Starting value</th><th>Description</th></tr></thead>
+    <tbody>
+    {% for r in p.params.vars + [{'name': '', 'type': 'any', 'default': '', 'description': ''}] %}
+      <tr{% if not r.name %} class="newrow"{% endif %}>
+        <td><input name="vars.name" value="{{ r.name }}" placeholder="{{ 'add a var' if not r.name }}" aria-label="Var name" spellcheck="false"></td>
+        <td><select name="vars.type" aria-label="Type">{% for t in p.var_types %}<option {{ 'selected' if t == r.type }}>{{ t }}</option>{% endfor %}</select></td>
+        <td><input name="vars.default" value="{{ r.default }}" aria-label="Starting value" spellcheck="false"></td>
+        <td><input name="vars.description" value="{{ r.description }}" aria-label="Description"></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="help">Built-in: {% for v in ['flow_name', 'run_id', 'env', 'dry_run', 'error_task', 'error_message'] %}<code>{{ v }}</code>{{ ', ' if not loop.last }}{% endfor %}. Clear a name to remove its row.</p>
+  <div class="sticky-actions"><button type="submit">{{ icon('check') }} Save params and vars</button></div>
+</form>
+</div>
+</div>
+
+{% elif p.kind == 'task' %}
+<div class="tabs" role="tablist" aria-label="Task" data-remember="flowtask">
+  <button type="button" role="tab" id="ttab-props" data-tab="tprops" aria-controls="tp-props" aria-selected="true">Properties</button>
+  <button type="button" role="tab" id="ttab-prec" data-tab="tprec" aria-controls="tp-prec" aria-selected="false" tabindex="-1">Precedence{% if p.after_mode == 'custom' %} <span class="badge">{{ p.after_rows | length }}</span>{% endif %}</button>
+  <button type="button" role="tab" id="ttab-handlers" data-tab="thandlers" aria-controls="tp-handlers" aria-selected="false" tabindex="-1">Handlers{% set nh = p.handlers.values() | map('length') | sum %}{% if nh %} <span class="badge">{{ nh }}</span>{% endif %}</button>
+</div>
+<form id="node-form" hx-post="/flows/node?{{ nq }}" hx-target="#panel" class="tabbody">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div role="tabpanel" id="tp-props" aria-labelledby="ttab-props">
+    <label>Name <span class="req" aria-hidden="true">*</span><input name="name" value="{{ p.name }}" required pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*" spellcheck="false">
+      <small class="help">Unique in its list; precedence and breakpoints use it.</small></label>
+    {% if p.type in ('if', 'for', 'set') or p.after_mode == 'custom' %}
+    <p class="help scope">In scope: {% for n in p.scope %}<code>@{{ n }}</code>{{ ' ' }}{% endfor %}</p>
+    {% endif %}
+    <div class="fields">{% for f in p.fields %}{{ field(f, lists) }}{% endfor %}</div>
+    {% if p.expr_fields or p.type == 'for' %}
+    <div class="row"><button type="button" class="secondary small" hx-post="/flows/expr/check?{{ nq }}" hx-include="#node-form" hx-target="#expr-out">{{ icon('check') }} Check expressions</button></div>
+    <div id="expr-out" aria-live="polite"></div>
+    {% endif %}
+    {% if p.type == 'script' %}
+    {% if p.script_lang == 'python' %}<div class="msg warn localcode" role="note"><strong>Runs local Python code.</strong> <code>def process(rows, ctx)</code> gets one row with the flow's vars; return a dict of vars to change.</div>
+    {% else %}<div class="msg warn localcode" role="note"><strong>Runs local {{ 'VB.NET' if p.script_lang == 'vb' else 'C#' }} code</strong> (SSIS Script Task: <code>Main()</code>, <code>Dts.Variables</code>, <code>Dts.TaskResult</code>); needs the .NET runtime 8 or later.</div>{% endif %}
+    <div class="row script-tools" data-script-editor data-code-field="f.code" data-lang-field="f.language" data-language="{{ p.script_lang }}">
+      <script type="application/json" data-script-templates>{{ p.script_templates | tojson }}</script>
+      <button type="button" class="ghost small" data-script-new>{{ icon('plus') }} New script</button>
+      <button type="button" class="secondary small" hx-post="/flows/script/compile?{{ nq }}" hx-include="#node-form" hx-target="#script-out" data-script-compile>{{ icon('check') }} Compile</button>
+    </div>
+    <div id="script-out" aria-live="polite"></div>
+    {% endif %}
+    {% if p.todos %}<div class="msg warn"><strong>TODO</strong><ul>{% for t in p.todos %}<li>{{ t.reason }}{% if t.original %}<pre class="sql">{{ t.original }}</pre>{% endif %}</li>{% endfor %}</ul></div>{% endif %}
+  </div>
+  <div role="tabpanel" id="tp-prec" aria-labelledby="ttab-prec" hidden>
+    <fieldset class="sub prec"><legend>Run this task {{ field_help('flow.task.after') }}</legend>
+      {% if p.in_handler %}<p class="help">Event handler task: it runs when its owner fails / succeeds / finishes.</p>{% endif %}
+      <label class="check"><input type="radio" name="after_kind" value="previous" {{ 'checked' if p.after_mode == 'previous' }}> after the previous task succeeded{% if p.previous %} (<code>{{ p.previous }}</code>){% else %} (this is the first task: at the start){% endif %}</label>
+      <label class="check"><input type="radio" name="after_kind" value="start" {{ 'checked' if p.after_mode == 'start' }}> when its container starts (no constraint)</label>
+      <label class="check"><input type="radio" name="after_kind" value="custom" {{ 'checked' if p.after_mode == 'custom' }}> after these tasks:</label>
+      <div class="prec-rows" data-rows>
+        {% for r in p.after_rows %}
+        <div class="prec-row">
+          <select name="after_task" aria-label="Task">
+            <option value="">(task)</option>
+            {% for s in p.siblings %}<option {{ 'selected' if s == r.task }}>{{ s }}</option>{% endfor %}
+          </select>
+          <select name="after_on" aria-label="Outcome">
+            {% for o, lbl in [('success', 'succeeded'), ('failure', 'failed'), ('completion', 'finished either way')] %}<option value="{{ o }}" {{ 'selected' if o == r.on }}>{{ lbl }}</option>{% endfor %}
+          </select>
+          <input name="after_when" value="{{ r.when }}" placeholder="and expression (optional), e.g. @loaded > 0" aria-label="Expression" class="mono" spellcheck="false">
+          <button type="button" class="ghost small icon-only" data-row-remove aria-label="Remove this constraint">{{ icon('x') }}</button>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="row"><button type="button" class="ghost small" data-row-add>{{ icon('plus') }} Add a constraint</button></div>
+      <label>With several constraints
+        <select name="after_mode"><option value="all" {{ 'selected' if p.after_logic == 'all' }}>all must hold (AND)</option><option value="any" {{ 'selected' if p.after_logic == 'any' }}>one is enough (OR)</option></select></label>
+      <p class="help">Line styles on the canvas: solid = success, dashed = failure, dotted = completion; ƒx = with an expression.</p>
+      <div class="row"><button type="button" class="secondary small" hx-post="/flows/expr/check?{{ nq }}" hx-include="#node-form" hx-target="#prec-out">{{ icon('check') }} Check expressions</button></div>
+      <div id="prec-out" aria-live="polite"></div>
+    </fieldset>
+  </div>
+  <div role="tabpanel" id="tp-handlers" aria-labelledby="ttab-handlers" hidden>
+    {% for h, label, hint in [('on_error', 'On error', 'Runs when this task fails; @error_message says why.'), ('on_success', 'On success', 'Runs when this task succeeds.'), ('on_finish', 'On finish', 'Runs after this task either way.')] %}
+    <fieldset class="sub"><legend>{{ label }}</legend>
+      <p class="help">{{ hint }}</p>
+      {% if p.handlers[h] %}<ul class="hlist">{% for n in p.handlers[h] %}<li><a href="/flows/edit?{{ fq }}&node={{ (p.node ~ '/' ~ h ~ '/' ~ n) | urlencode }}" hx-get="/flows/edit?{{ fq }}&node={{ (p.node ~ '/' ~ h ~ '/' ~ n) | urlencode }}&panel=1" hx-target="#panel">{{ n }}</a></li>{% endfor %}</ul>{% endif %}
+      <div class="row">
+        <select aria-label="Task type" data-add-type>{% for t, lbl in [('mail', 'Send mail'), ('set', 'Set variable'), ('process', 'Run program'), ('sql', 'Execute SQL'), ('http', 'Web request'), ('job', 'Run job'), ('file', 'File system'), ('fail', 'Fail')] %}<option value="{{ t }}">{{ lbl }}</option>{% endfor %}</select>
+        <button type="button" class="ghost small" data-add-handler="/flows/add?{{ nq }}&into={{ h }}">{{ icon('plus') }} Add</button>
+      </div>
+    </fieldset>
+    {% endfor %}
+  </div>
+  <div class="sticky-actions">
+    <button type="submit">{{ icon('check') }} Save</button>
+    <span class="spacer"></span>
+    {% if p.container %}<button type="button" class="ghost small" data-pal-into="{{ p.node }}" title="New tasks from the palette go inside this container">{{ icon('plus') }} Add inside</button>{% endif %}
+    <button type="button" class="ghost small danger-text" hx-get="/flows/confirm-remove?{{ nq }}" hx-target="#panel-out">{{ icon('trash') }} Remove</button>
+  </div>
+</form>
+{% else %}
+<p class="muted">Pick a task on the canvas.</p>
+{% endif %}
+<div id="panel-out"></div>
+<datalist id="dl-jobs">{% for j in p.jobs or [] %}<option value="{{ j }}">{% endfor %}</datalist>

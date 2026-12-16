@@ -1,0 +1,280 @@
+"""`d365 run` and `d365 validate`: run or check a YAML job."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+import yaml
+from pydantic import ValidationError
+from rich.markup import escape
+
+from d365tool.cli._common import ProfileOpt, console, fail, load_profile, make_client
+from d365tool.cli._common import run as arun
+from d365tool.config import Profile
+from d365tool.jobs import Job, load_job
+from d365tool.jobs.report import print_report
+from d365tool.jobs.runner import JobRefused, JobReport, RunOptions, preflight, run_job
+from d365tool.jobs.validate import PLACEHOLDER_PROFILE, Finding, validate_job
+from d365tool.metadata.cache import MetadataCache
+from d365tool.metadata.models import EntityMeta, UnknownEntityError
+from d365tool.store import open_store
+
+VarOpt = Annotated[
+    list[str] | None, typer.Option("--var", help="Override a job var: name=value (repeatable)")
+]
+
+
+def _load(path: Path) -> Job:
+    if not path.exists():
+        raise fail(f"{path}: no such file")
+    try:
+        return load_job(path)
+    except ValidationError as e:
+        msgs = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
+        raise fail(f"{path}: {msgs}") from None
+    except (ValueError, yaml.YAMLError) as e:
+        raise fail(f"{path}: {e}") from None
+
+
+def parse_vars(items: list[str] | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for item in items or []:
+        k, sep, v = item.partition("=")
+        if not sep or not k.strip():
+            raise fail(f"--var expects name=value, got '{item}'")
+        try:
+            val = yaml.safe_load(v) if v.strip() else ""
+        except yaml.YAMLError:
+            val = v
+        out[k.strip()] = val if isinstance(val, str | int | float | bool) or val is None else v
+    return out
+
+
+def _profile(job: Job, name: str | None) -> tuple[str, Profile]:
+    if name is None and job.profile and job.profile.strip() != PLACEHOLDER_PROFILE:
+        name = job.profile
+    if name is None and job.profile and job.profile.strip() == PLACEHOLDER_PROFILE:
+        raise fail("the job's profile is '<set me>'; pass --profile NAME")
+    return load_profile(name)
+
+
+async def _run(
+    job: Job,
+    name: str,
+    prof: Profile,
+    opts: RunOptions,
+    verbose: bool = True,
+    resume_from: int | None = None,
+) -> JobReport:
+    def event(msg: str) -> None:
+        if verbose:
+            console.print(msg, style="dim", soft_wrap=True, markup=False, highlight=False)
+
+    with open_store(name) as store:
+        async with make_client(prof) as client:
+            return await run_job(
+                job,
+                profile_name=name,
+                profile=prof,
+                store=store,
+                client=client,
+                options=opts,
+                on_event=event,
+                resume_from=resume_from,
+            )
+
+
+def _exit(rep: JobReport) -> int:
+    return {"ok": 0, "planned": 0, "completed_with_errors": 2, "stopped": 3}.get(rep.status, 1)
+
+
+def run(
+    job_file: Annotated[Path, typer.Argument(help="Job YAML file")],
+    profile: ProfileOpt = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Read sources and plan every write; write nothing")
+    ] = False,
+    strict: Annotated[
+        bool,
+        typer.Option("--strict", help="Treat safety warnings (upserts with empty keys) as errors"),
+    ] = False,
+    var: VarOpt = None,
+    max_records: Annotated[
+        int | None, typer.Option(help="Refuse to write more than N records per destination")
+    ] = None,
+    logs: Annotated[Path | None, typer.Option(help="Log folder root (default ./logs)")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask for confirmation")] = False,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Run a job marked enabled: false; with --resume, accept a job changed in "
+            "work already done (that work is redone)",
+        ),
+    ] = False,
+    resume: Annotated[
+        int | None,
+        typer.Option(
+            "--resume",
+            metavar="RUN_ID",
+            help="Continue a stopped, failed or interrupted run of this job where it was",
+        ),
+    ] = None,
+    chunk_rows: Annotated[
+        int | None,
+        typer.Option(help="Rows a Dataverse destination plans and writes at a time"),
+    ] = None,
+    count_rows: Annotated[
+        bool,
+        typer.Option("--count-rows", help="Count Dataverse source rows first, for progress totals"),
+    ] = False,
+    full: Annotated[
+        bool,
+        typer.Option("--full", help="Change-tracking sources: ignore the stored token, read all"),
+    ] = False,
+    explain_steps: Annotated[
+        bool,
+        typer.Option(
+            "--explain-steps",
+            help="Print the SQL each step runs (transforms compiled) and stop; reads nothing "
+            "from Dataverse",
+        ),
+    ] = False,
+) -> None:
+    """Run a YAML job. A real run first does a dry run and asks before writing.
+
+    A run can be paused, resumed or stopped from another terminal (d365 runs pause|resume|
+    stop ID). A stopped, failed or interrupted run continues with --resume ID: work already
+    done is skipped and rows already written are not written again."""
+    job = _load(job_file)
+    if explain_steps:
+        _explain(job, job_file.resolve().parent, parse_vars(var))
+        return
+    name, prof = _profile(job, profile)
+    base = job_file.resolve().parent
+    opts = RunOptions(
+        dry_run=True,
+        strict=strict,
+        vars=parse_vars(var),
+        max_records=max_records,
+        force=force,
+        log_root=logs,
+        base_dir=base,
+        full=full,
+        count_rows=count_rows,
+    )
+    if chunk_rows is not None:
+        if chunk_rows < 1:
+            raise fail("--chunk-rows must be at least 1")
+        opts.chunk_rows = chunk_rows
+    if resume is not None:
+        if dry_run:
+            raise fail("--resume continues a real run; it can't be a --dry-run")
+        if not yes:
+            typer.confirm(
+                f"Continue run {resume} of job '{job.job}' on profile '{name}' (writes)?",
+                abort=True,
+            )
+        opts.dry_run = False
+        try:
+            rep = arun(_run(job, name, prof, opts, resume_from=resume))
+        except JobRefused as e:
+            raise fail(f"Refused: {e}") from None
+        print_report(rep, console)
+        raise typer.Exit(_exit(rep))
+    try:
+        preflight(job, name, prof, RunOptions(**{**opts.__dict__, "dry_run": dry_run}))
+        rep = arun(_run(job, name, prof, opts))
+    except JobRefused as e:
+        raise fail(f"Refused: {e}") from None
+    print_report(rep, console)
+    if dry_run:
+        console.print(
+            f"Dry run: nothing written. Report: {Path(rep.log_dir) / 'dryrun.md'}", soft_wrap=True
+        )
+        raise typer.Exit(_exit(rep))
+    if not rep.ok:
+        raise fail("the dry run found errors; nothing was written")
+    totals = rep.totals()
+    summary = ", ".join(f"{k} {v}" for k, v in totals.items() if v) or "nothing"
+    if not yes:
+        typer.confirm(
+            f"Dry run planned: {summary}. Run job '{job.job}' for real on profile '{name}'?",
+            abort=True,
+        )
+    opts.dry_run = False
+    try:
+        rep = arun(_run(job, name, prof, opts))
+    except JobRefused as e:
+        raise fail(f"Refused: {e}") from None
+    print_report(rep, console)
+    raise typer.Exit(_exit(rep))
+
+
+def _explain(job: Job, base: Path, vars: dict[str, Any]) -> None:
+    from d365tool.jobs.validate import explain_steps
+
+    steps = explain_steps(job, base_dir=base, vars=vars)
+    if not steps:
+        console.print(f"{job.job} has no steps.")
+    for s in steps:
+        console.print(f"[bold]-- step {escape(s.name)}[/bold] ({s.kind})", soft_wrap=True)
+        if s.note:
+            console.print(f"-- {escape(s.note)}", style="dim", soft_wrap=True)
+        if s.sql:
+            console.print(s.sql, markup=False, highlight=False, soft_wrap=True)
+        console.print()
+
+
+async def _validate(
+    job: Job, base: Path, vars: dict[str, Any], name: str | None, prof: Profile | None
+) -> list[Finding]:
+    if prof is None or name is None:
+        return await validate_job(job, base_dir=base, vars=vars)
+    with open_store(name) as store:
+        async with make_client(prof) as client:
+            cache = MetadataCache(client, store)
+
+            async def entity_of(n: str) -> EntityMeta | None:
+                try:
+                    return await cache.get(n)
+                except UnknownEntityError:
+                    return None
+
+            return await validate_job(job, base_dir=base, vars=vars, entity_of=entity_of)
+
+
+def validate(
+    job_file: Annotated[Path, typer.Argument(help="Job YAML file")],
+    profile: ProfileOpt = None,
+    offline: Annotated[
+        bool, typer.Option("--offline", help="Structure checks only; don't read metadata")
+    ] = False,
+    var: VarOpt = None,
+) -> None:
+    """Check a job: SQL and mappings offline, then entities, attributes, keys, option values
+    and lookups against the profile's metadata (read-only)."""
+    job = _load(job_file)
+    name: str | None = None
+    prof: Profile | None = None
+    if not offline:
+        name, prof = _profile(job, profile)
+    findings = arun(_validate(job, job_file.resolve().parent, parse_vars(var), name, prof))
+    errors = [x for x in findings if x.level == "error"]
+    for x in findings:
+        colour = "red" if x.level == "error" else "yellow"
+        console.print(
+            f"[{colour}]{x.level}[/{colour}] {escape(x.where)}: {escape(x.message)}",
+            soft_wrap=True,
+        )
+    where = "offline" if offline else f"against profile '{name}'"
+    if errors:
+        console.print(f"[red]{len(errors)} error(s)[/red] in {job.job} ({where}).")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]OK[/green]: {job.job} is valid ({where}); "
+        f"{len(findings)} warning(s), {len(job.sources)} sources, {len(job.steps)} steps, "
+        f"{len(job.destinations)} destinations."
+    )

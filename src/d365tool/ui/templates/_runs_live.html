@@ -1,0 +1,52 @@
+{% from "_ui.html" import icon, empty %}
+{% from "_run_controls.html" import run_controls %}
+{% set pq = 'profile=' ~ (profile | urlencode) %}
+<div id="runs-live" class="runs-live"{% if any_live %} hx-get="/runs/live?{{ pq }}" hx-trigger="every 2s [!document.querySelector('#runs-live details[open]')]" hx-swap="outerHTML"{% endif %}>
+{% if action_error %}<div class="banner err" role="alert">{{ icon('alert') }}<span>{{ action_error }}</span></div>{% endif %}
+{% for t in notices %}
+  {% if t.status == 'running' %}<div class="banner info" role="status">{{ icon('refresh') }}<span>Resuming {{ t.kind }} run {{ t.run_id }}{{ ' with --force' if t.force }}.</span></div>
+  {% elif t.status in ('refused', 'error') %}<div class="banner err" role="alert">{{ icon('alert') }}<span>Resume of run {{ t.run_id }}: {{ t.message }}</span></div>
+  {% else %}<div class="banner info" role="status">{{ icon('check-circle') }}<span>Resumed run {{ t.run_id }} finished: {{ t.message | replace('_', ' ') }}.</span></div>{% endif %}
+{% endfor %}
+{% if running %}<div class="banner info" role="status">{{ icon('clock') }}<span>{{ running }} run{{ '' if running == 1 else 's' }} started from the job designer in progress.</span></div>{% endif %}
+{% if runs %}
+<div class="stats">
+  <div class="stat"><span class="v">{{ stats.runs }}</span><span class="k">recent runs</span></div>
+  <div class="stat"><span class="v">{{ stats.active }}</span><span class="k">active now</span></div>
+  <div class="stat ok"><span class="v">{{ stats.ok }}</span><span class="k">ok</span></div>
+  <div class="stat{{ ' bad' if stats.bad }}"><span class="v">{{ stats.bad }}</span><span class="k">failed or with errors</span></div>
+  <div class="stat"><span class="v">{{ stats.written }}</span><span class="k">rows written</span></div>
+  <div class="stat{{ ' bad' if stats.failed }}"><span class="v">{{ stats.failed }}</span><span class="k">rows failed</span></div>
+</div>
+{% endif %}
+<div class="card pane grow">
+{% if runs %}
+<div class="toolbar-row">
+  <input id="runs-filter" hx-preserve="true" type="search" placeholder="Filter runs" aria-label="Filter runs" data-filter="#runs-table" data-count="#runs-count">
+  <span class="muted" id="runs-count"></span>
+  {% if any_live %}<span class="muted run-live-note" role="status">{{ icon('refresh') }} Updating every 2 s</span>{% endif %}
+</div>
+<div class="tablewrap"><table id="runs-table" class="responsive" data-sortable>
+  <thead><tr><th class="num">Run</th><th>Kind</th><th>Target</th><th>State</th><th>Started</th><th class="num">Read</th><th class="num">Written</th><th class="num">Failed</th><th><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {% for r in runs %}
+  <tr{% if r.live %} class="run-active"{% endif %}>
+    <td class="num"><a href="/runs/{{ r.id }}?{{ pq }}"><strong>{{ r.id }}</strong></a></td>
+    <td data-label="Kind">{% if r.kind in ('job', 'flow', 'orchestration') %}<span class="badge kind kind-{{ r.kind }}">{{ icon({'job': 'workflow', 'flow': 'layers', 'orchestration': 'package'}[r.kind]) }} {{ r.kind }}</span>{% else %}{{ r.kind }}{% endif %}</td>
+    <td data-label="Target">{{ r.target or '' }}{% if r.dry_run %} <small class="muted">dry run</small>{% endif %}</td>
+    <td data-label="State"><span class="badge {{ r.badge }}">{% if r.live %}{{ icon('clock') }} {% endif %}{{ r.state | replace('_', ' ') }}</span></td>
+    <td class="nowrap" data-label="Started" data-sort="{{ r.started_at or 0 }}" title="{{ r.started_at | ts }}">{{ r.started_at | ts }} <small class="muted">{{ r.started_at | ago }}</small></td>
+    <td class="num" data-label="Read">{{ r.rows_read }}</td><td class="num" data-label="Written">{{ r.rows_written }}</td><td class="num{{ ' err-text' if r.rows_failed }}" data-label="Failed">{{ r.rows_failed }}</td>
+    <td data-label="Actions">{{ run_controls(r, profile, 'list') }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+  {% call empty('history', 'No runs yet', 'Every query, load, job, flow and run-all on this environment is recorded here with its counts and log files.') %}
+    <a class="btn" href="/query?{{ pq }}">{{ icon('terminal') }} Run a query</a>
+    <a class="btn secondary" href="/jobs?{{ pq }}">{{ icon('workflow') }} Open a job</a>
+  {% endcall %}
+{% endif %}
+</div>
+</div>

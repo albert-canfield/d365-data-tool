@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, empty %}
+{% block title %}{{ op.data.job or ref }} - Jobs - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill designer-page{% endblock %}
+{% set jq = 'job=' ~ (ref | urlencode) ~ ('&profile=' ~ (profile | urlencode) if profile else '') %}
+{% set crumbs = [('Jobs', '/jobs' ~ ('?profile=' ~ (profile | urlencode) if profile else '')), (op.data.job or ref, '/jobs/edit?job=' ~ (ref | urlencode), 'crumb-job'), (panel.title if panel and panel.kind != 'job' else ('Job settings' if panel else ''), None, 'crumb-node')] %}
+{% set nproblems = (todos | length) + (loose | length) + (op.errors | length) %}
+{% block body %}
+<script>document.documentElement.classList.add("nav-collapsed");</script>
+<script src="{{ asset('scripteditor.js') }}" defer></script>
+<div class="msgs">{% if saved %}<div class="msg ok" role="status">Saved as {{ ref }}. Run it when the dry run looks right.</div>{% endif %}{% if profile_error %}<div class="msg warn">{{ profile_error }}</div>{% endif %}</div>
+
+<div class="card dz-top" role="toolbar" aria-label="Job actions" data-debug-scope="job" data-debug-key="job:{{ ref }}" data-profile="{{ profile or '' }}">
+  {% with name = op.data.job or ref %}{% include "_jobname.html" %}{% endwith %}
+  {% if op.data.enabled is sameas false %}<span class="badge">disabled</span>{% endif %}
+  {% if draft %}<span class="badge on">wizard draft</span>{% endif %}
+  <span class="dz-env" title="Runs against this environment">{{ icon('server') }} {{ profile or 'no environment' }}<span class="lbl">{% if profile %} &middot; {{ 'writes on' if writes else 'read-only' }}{% endif %}</span></span>
+  <span class="spacer"></span>
+  <button type="button" class="ghost small" data-palette-toggle aria-pressed="true" title="Show or hide the node palette">{{ icon('layers') }} Palette</button>
+  <details class="menu dz-add" style="display:none">
+    <summary class="btn secondary small">{{ icon('plus') }} Add {{ icon('chevron-down') }}</summary>
+    <div class="menu-list" role="menu">
+      <button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=source">{{ icon('database') }} Source</button>
+      <button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=step">{{ icon('terminal') }} SQL step</button>
+      {% for group, items in palette %}<div class="menu-head">{{ group }}</div>
+        {% for t, label in items %}<button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=transform&type={{ t }}">{{ icon('transform') }} {{ label }}</button>{% endfor %}{% endfor %}
+      <div class="menu-head">Script and destinations</div>
+      <button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=script">{{ icon('braces') }} Python script</button>
+      <button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=script&language=csharp">{{ icon('braces') }} C# script</button>
+      <button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=dest">{{ icon('target') }} Dataverse destination</button>
+      <button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=file">{{ icon('file') }} File output</button>
+      <div class="menu-head">After the job</div>
+      <button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=post&action=copy">{{ icon('copy') }} Copy files</button>
+      <button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=post&action=move">{{ icon('arrow-right') }} Move files</button>
+      <button role="menuitem" hx-post="/jobs/add?{{ jq }}&kind=post&action=delete">{{ icon('trash') }} Delete files</button>
+    </div>
+  </details>
+  <button type="button" class="ghost small" hx-get="/jobs/edit?{{ jq }}&node=job&panel=1" hx-target="#panel" title="Job settings">{{ icon('sliders') }}<span class="lbl"> Job settings</span></button>
+  <span class="sep" aria-hidden="true"></span>
+  <button type="button" class="secondary small" hx-post="/jobs/validate?{{ jq }}" hx-target="#problems">{{ icon('shield') }} Validate</button>
+  <button type="button" class="ghost small debug-toggle" data-debug-toggle aria-pressed="false" title="Debug: show breakpoint dots; runs hold at them">{{ icon('target') }} Debug</button>
+  <button type="button" class="secondary small" hx-post="/jobs/dryrun?{{ jq }}" hx-target="#out">{{ icon('flask') }} Dry run</button>
+  <button type="button" class="small{{ ' danger' if writes }}" hx-post="/jobs/run?{{ jq }}" hx-target="#out"
+    title="{{ 'Does a dry run first, then asks before writing to ' ~ profile if writes else 'The environment is read-only; use Dry run' }}">{{ icon('play') }} Run&hellip;</button>
+  <span class="sep" aria-hidden="true"></span>
+  <a class="btn ghost small" href="/jobs/yaml?{{ jq }}" title="View YAML">{{ icon('code') }}<span class="lbl"> YAML</span></a>
+  <a class="btn ghost small" href="/jobs/download?{{ jq }}" title="Download YAML">{{ icon('download') }}<span class="lbl"> Download</span></a>
+</div>
+
+{% include "_debugbar.html" %}
+<div class="designer grow">
+  <nav class="card dpalette" aria-label="Add a node">
+    <div class="dpal-search">{{ icon('search') }}<input type="search" placeholder="Find a node type" aria-label="Find a node type" data-pal-filter autocomplete="off"></div>
+    <p class="dpal-hint">Click to add after the selected box, or drag onto the canvas.</p>
+    {% macro item(kind_cls, url, label, title='') %}<button type="button" class="pal-item {{ kind_cls }}" draggable="true" data-add="{{ url | safe }}" hx-post="{{ url | safe }}"{% if title %} title="{{ title }}"{% endif %}><span class="sw"></span>{{ label }}{{ icon('plus', 'add') }}</button>{% endmacro %}
+    <details open data-group="sources"><summary>Sources {{ icon('chevron-down', 'chev') }}</summary>
+      {{ item('k-source-file', '/jobs/add?' ~ jq ~ '&kind=source', 'Source', 'File, Dataverse, SQL Server or web API; pick the type in Properties') }}
+    </details>
+    <details data-group="transforms"><summary>Transforms {{ icon('chevron-down', 'chev') }}</summary>
+      <div class="pgrp">{{ item('k-step', '/jobs/add?' ~ jq ~ '&kind=step', 'SQL step') }}</div>
+      {% for group, items in palette %}<div class="pgrp"><div class="pgroup">{{ group }}</div>
+        {% for t, label in items %}{{ item('k-step-transform', '/jobs/add?' ~ jq ~ '&kind=transform&type=' ~ t, label) }}{% endfor %}
+      </div>{% endfor %}
+    </details>
+    <details data-group="script"><summary>Script {{ icon('chevron-down', 'chev') }}</summary>
+      {{ item('k-step-script', '/jobs/add?' ~ jq ~ '&kind=script', 'Python script', 'Python code run on this computer') }}
+      {{ item('k-step-script', '/jobs/add?' ~ jq ~ '&kind=script&language=csharp', 'C# script', 'SSIS Script Component code (C#) run with .NET on this computer') }}
+    </details>
+    <details data-group="destinations"><summary>Destinations {{ icon('chevron-down', 'chev') }}</summary>
+      {{ item('k-dest-dataverse', '/jobs/add?' ~ jq ~ '&kind=dest', 'Dataverse table') }}
+      {{ item('k-dest-file', '/jobs/add?' ~ jq ~ '&kind=file', 'File output') }}
+    </details>
+    <details data-group="post"><summary>After the job {{ icon('chevron-down', 'chev') }}</summary>
+      {{ item('k-post', '/jobs/add?' ~ jq ~ '&kind=post&action=copy', 'Copy files', 'Runs once every destination succeeded') }}
+      {{ item('k-post', '/jobs/add?' ~ jq ~ '&kind=post&action=move', 'Move files', 'Runs once every destination succeeded') }}
+      {{ item('k-post', '/jobs/add?' ~ jq ~ '&kind=post&action=delete', 'Delete files', 'Runs once every destination succeeded') }}
+    </details>
+    <p class="dpal-none muted" hidden>No node type matches.</p>
+  </nav>
+
+  <div class="dcanvas">
+    <div class="card pane dagcard">
+      <div class="daghead">
+        <div class="legend" aria-label="Legend">
+          <span class="lg k-source-file">file</span><span class="lg k-source-dataverse">Dataverse source</span>
+          <span class="lg k-step">SQL</span><span class="lg k-step-transform">transform</span><span class="lg k-step-script">script</span>
+          <span class="lg k-dest-dataverse">Dataverse destination</span><span class="lg k-dest-file">file output</span><span class="lg k-post">after the job</span>
+        </div>
+        <div class="zoom" role="group" aria-label="Zoom">
+          <button type="button" class="ghost small" data-zoom="out" title="Zoom out" aria-label="Zoom out">&minus;</button>
+          <button type="button" class="ghost small" data-zoom="one" title="Actual size" id="zoom-level">100%</button>
+          <button type="button" class="ghost small" data-zoom="in" title="Zoom in" aria-label="Zoom in">+</button>
+          <button type="button" class="ghost small" data-zoom="fit" title="Fit to the canvas">Fit</button>
+        </div>
+      </div>
+      <div id="diagram" class="dagwrap">{{ svg }}</div>
+      {% if not op.data.sources and not op.data.steps and not op.data.destinations %}
+      <p class="dag-empty">This job is empty. Add a source from the palette, or use <a href="/wizard{{ '?profile=' ~ (profile | urlencode) if profile }}">New load</a>.</p>{% endif %}
+    </div>
+    <section class="card dock{{ '' if nproblems or task else ' collapsed' }}" id="dock" aria-label="Problems and output"{% if nproblems or task %} data-keep-open="1"{% endif %}>
+      <div class="dock-head">
+        <div class="tabs" role="tablist" aria-label="Problems and output">
+          <button type="button" role="tab" id="dtab-problems" data-tab="problems" aria-controls="dp-problems" aria-selected="{{ 'false' if task and not nproblems else 'true' }}">{{ icon('alert') }} Problems <span class="badge bad" id="problem-count"{{ ' hidden' if not nproblems }}>{{ nproblems }}</span></button>
+          <button type="button" role="tab" id="dtab-out" data-tab="out" aria-controls="dp-out" aria-selected="{{ 'true' if task and not nproblems else 'false' }}" tabindex="-1">{{ icon('play') }} Run output</button>
+          <button type="button" role="tab" id="dtab-timeline" data-tab="timeline" aria-controls="dp-timeline" aria-selected="false" tabindex="-1">{{ icon('history') }} Timeline</button>
+          <button type="button" role="tab" id="dtab-data" data-tab="data" aria-controls="dp-data" aria-selected="false" tabindex="-1">{{ icon('table') }} Data viewer</button>
+        </div>
+        <button type="button" class="ghost small" data-clear="#out" title="Clear the run output">Clear</button>
+        <button type="button" class="ghost small icon-only" data-dock-toggle aria-expanded="{{ 'true' if nproblems or task else 'false' }}" aria-controls="dock-body" title="Show or hide">{{ icon('chevron-down') }}</button>
+      </div>
+      <div class="dock-body" id="dock-body">
+        <div role="tabpanel" id="dp-problems" aria-labelledby="dtab-problems">
+          <div id="problems" aria-live="polite">
+            {% if nproblems %}
+            {% for e in op.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
+            {% if todos %}<p><strong>Unfinished (TODO)</strong></p>
+            <ul>{% for t in todos %}<li><strong>{{ t.component }}</strong> <span class="badge bad">{{ t.kind }}</span> {{ t.reason }}</li>{% endfor %}</ul>{% endif %}
+            {% for l in loose %}<div class="msg err">{{ l }}</div>{% endfor %}
+            {% else %}
+            {% call empty('shield', 'No problems checked yet', 'Validate checks every box against the files and the environment metadata.') %}
+              <button type="button" class="secondary small" hx-post="/jobs/validate?{{ jq }}" hx-target="#problems">{{ icon('shield') }} Validate now</button>
+            {% endcall %}
+            {% endif %}
+          </div>
+        </div>
+        <div role="tabpanel" id="dp-out" aria-labelledby="dtab-out" hidden>
+          <div id="out" aria-live="polite">{% if task %}{% with t = task %}<div hx-get="/jobs/task/{{ t.id }}" hx-trigger="load" hx-swap="outerHTML"></div>{% endwith %}{% endif %}</div>
+        </div>
+        <div role="tabpanel" id="dp-timeline" aria-labelledby="dtab-timeline" hidden>
+          <ol class="timeline" id="debug-log" aria-live="polite"><li class="muted tl-empty">Start a dry run or a run to follow its events here.</li></ol>
+        </div>
+        <div role="tabpanel" id="dp-data" aria-labelledby="dtab-data" hidden>
+          <div id="dataview"><p class="muted">During or after a run, click a box or an arrow to see the first 100 rows of its table.</p></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="handle" role="separator" tabindex="0" aria-label="Resize the inspector" data-pane="#panel" data-side="after" data-var-x="--panel-w" data-var-y="--sheet-h" data-key="designer"></div>
+  <aside id="panel" class="card panel" aria-label="Inspector">
+    {% if panel %}{% with p = panel %}{% include "_panel_body.html" %}{% endwith %}
+    {% else %}
+      {% call empty('pencil', 'Nothing selected', 'Click a box in the diagram to edit it, or add one from the palette.') %}
+        <button type="button" class="secondary small" hx-get="/jobs/edit?{{ jq }}&node=job&panel=1" hx-target="#panel">{{ icon('sliders') }} Job settings</button>
+      {% endcall %}
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

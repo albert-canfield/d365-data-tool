@@ -1,0 +1,15 @@
+sql: SELECT fullname, CASE WHEN numberofchildren > 2 THEN 'large' WHEN numberofchildren > 0 THEN 'small'
+  ELSE 'none' END AS family FROM contact
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - fullname
+  - numberofchildren
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <attribute name='numberofchildren'\
+    \ />\n  </entity>\n</fetch>\n"
+local: SELECT contact.fullname AS fullname, CASE WHEN contact.numberofchildren > 2 THEN 'large' WHEN contact.numberofchildren
+  > 0 THEN 'small' ELSE 'none' END AS family FROM __t1 AS contact
+columns:
+- fullname
+- family

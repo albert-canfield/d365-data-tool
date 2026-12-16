@@ -1,0 +1,130 @@
+{% from "_fields.html" import field %}
+{% from "_ui.html" import icon %}
+{% set jq = 'job=' ~ (p.ref | urlencode) ~ ('&profile=' ~ (profile | urlencode) if profile else '') %}
+{% set nq = jq ~ '&node=' ~ (p.node | urlencode) %}
+{% set lists = {'from': 'dl-tables' if p.kind != 'post' else 'dl-files', 'to': 'dl-files', 'path': 'dl-files', 'files': 'dl-files', 'entity': 'dl-entities', 'primary_key': 'dl-attrs', 'profile': 'dl-profiles', 'key_name': 'dl-keys', '__conns': p.conns, '__loc': p.loc_keys, '__conn_select': p.conn_select} %}
+{% set has_map = p.kind == 'dest' and p.type == 'dataverse' %}
+{% set has_preview = p.kind in ('source', 'step', 'dest') %}
+{% set is_post = p.kind == 'post' %}
+{% set has_sql = (p.kind == 'step' and p.step_kind == 'transform') or (p.kind == 'source' and p.type == 'dataverse') %}
+<div class="panel-head">
+  <h2>{{ p.title }}</h2>
+  <span class="badge">{{ p.kind }}{% if p.type and p.kind != 'step' %} &middot; {{ p.type }}{% endif %}{% if p.kind == 'step' %} &middot; {{ p.tlabel if p.step_kind == 'transform' else (({'csharp': 'C#', 'vb': 'VB.NET'}.get(p.script_lang, 'Python') ~ ' script') if p.step_kind == 'script' else 'SQL') }}{% endif %}</span>
+</div>
+<div class="panel-msgs">
+{% if p.message %}<div class="msg ok" role="status" data-toast data-toast-remove>{{ p.message }}</div>{% endif %}
+{% for e in p.errors %}<div class="msg err" role="alert">{{ e }}</div>{% endfor %}
+</div>
+<div class="tabs" role="tablist" aria-label="Inspector" data-remember="inspector">
+  <button type="button" role="tab" id="itab-props" data-tab="props" aria-controls="ip-props" aria-selected="true">Properties</button>
+  {% if has_map %}<button type="button" role="tab" id="itab-map" data-tab="map" aria-controls="ip-map" aria-selected="false" tabindex="-1">Mapping <span class="badge">{{ p.mapped }}</span></button>{% endif %}
+  {% if has_preview %}<button type="button" role="tab" id="itab-preview" data-tab="preview" aria-controls="ip-preview" aria-selected="false" tabindex="-1">Preview</button>{% endif %}
+  {% if has_sql %}<button type="button" role="tab" id="itab-sql" data-tab="sql" aria-controls="ip-sql" aria-selected="false" tabindex="-1">{{ 'Generated SQL' if p.kind == 'step' else 'SQL' }}</button>{% endif %}
+</div>
+<div class="tabbody">
+<div role="tabpanel" id="ip-props" aria-labelledby="itab-props">
+<form id="node-form" hx-post="/jobs/node?{{ nq }}" hx-target="#panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if p.types %}
+  <label>Type
+    <select name="type" hx-get="/jobs/node/form?{{ nq }}" hx-target="#panel" hx-include="this">
+      {% for t in p.types %}<option {{ 'selected' if t == p.type }}>{{ t }}</option>{% endfor %}
+    </select><small class="help">Changing the type keeps the fields both types share.</small></label>
+  {% endif %}
+  {% if p.kind == 'source' %}
+  <label>Name <span class="req" aria-hidden="true">*</span><input name="name" value="{{ p.key }}" required pattern="[A-Za-z_][A-Za-z0-9_]*">
+    <small class="help">The table name later steps read from.</small></label>
+  {% endif %}
+  {% if has_map %}
+  {% if p.meta_error %}<div class="msg warn">Metadata: {{ p.meta_error }}</div>{% endif %}
+  {% if p.meta and p.meta['keys'] %}
+  <label>Use an alternate key
+    <select onchange="var o=this.selectedOptions[0];if(o.value){var f=this.form;f.elements['f.match.alternate_key'].value=o.dataset.attrs;f.elements['f.match.key_name'].value=o.value;f.elements['f.match.primary_key'].value='';f.elements['f.match.fields'].value='';}">
+      <option value="">(pick to fill in the match below)</option>
+      {% for k in p.meta['keys'] %}<option value="{{ k.logical_name }}" data-attrs="{{ k.key_attributes | join(', ') }}">{{ k.logical_name }} ({{ k.key_attributes | join(', ') }})</option>{% endfor %}
+    </select></label>
+  {% endif %}
+  {% endif %}
+  <div class="fields">{% for f in p.fields %}{{ field(f, lists) }}{% endfor %}</div>
+  {% if p.checks %}{% include "_checks.html" %}{% endif %}
+  {% if p.kind == 'step' and p.step_kind == 'transform' %}{% include "_transform.html" %}{% endif %}
+  {% if p.kind == 'step' and p.step_kind == 'script' %}
+  {% set lang_label = {'python': 'Python', 'csharp': 'C#', 'vb': 'VB.NET'}[p.script_lang] if p.script_lang in ('python', 'csharp', 'vb') else p.script_lang %}
+  <div class="msg warn localcode" role="note"><strong>Runs local {{ lang_label }} code.</strong> The script runs on this computer with your permissions (files, network), in dry runs and previews too. Only use scripts you trust.{% if p.script_lang != 'python' %} C# and VB.NET need the .NET runtime 8 or later.{% endif %}</div>
+  <fieldset class="sub script"><legend>{{ lang_label }} script</legend>
+    <div class="fields">{% for f in p.script_fields %}{{ field(f, {'inputs': 'dl-tables'}) }}{% endfor %}</div>
+    <div class="row script-tools" data-script-editor data-code-field="f.script.code" data-lang-field="f.script.language" data-language="{{ p.script_lang }}">
+      <script type="application/json" data-script-templates>{{ p.script_templates | tojson }}</script>
+      <button type="button" class="ghost small" data-script-new>{{ icon('plus') }} New script</button>
+      <button type="button" class="secondary small" hx-post="/jobs/script/compile?{{ nq }}" hx-include="#node-form" hx-target="#script-out" data-script-compile>{{ icon('check') }} Compile</button>
+      {% if p.script_lang == 'csharp' %}<button type="button" class="secondary small" hx-post="/jobs/script/convert?{{ nq }}" hx-include="#node-form" hx-target="#panel" hx-confirm="Convert this C# script to Python? The C# is kept as original; Back to C# restores it.">{{ icon('braces') }} Convert to Python</button>{% endif %}
+      {% if p.script_original %}<button type="button" class="ghost small" hx-post="/jobs/script/revert?{{ nq }}" hx-include="#node-form" hx-target="#panel">Back to {{ {'csharp': 'C#', 'vb': 'VB.NET'}.get(p.script_original.language or 'csharp', 'the original') }}</button>{% endif %}
+      {% if p.script_lang == 'csharp' or p.script_original %}<button type="button" class="secondary small" hx-post="/jobs/script/compare?{{ nq }}" hx-include="#node-form" hx-target="#script-out" title="Run the C# and the Python version on the same sample rows and compare">Compare</button>{% endif %}
+    </div>
+    <div id="script-out" aria-live="polite"></div>
+    {% if p.script_lang == 'python' %}
+    <p class="muted">Inputs: the first is processed; the others are in <code>ctx.tables["name"]</code>. <code>ctx.vars</code> holds the job vars, <code>ctx.log(...)</code> writes to the run log, <code>ctx.write_file(path, text)</code> writes a file next to the job.</p>
+    {% else %}
+    <p class="muted">SSIS Script Component code: <code>Row.Column</code> and <code>Row.Column_IsNull</code>, <code>Variables.Name</code> (job vars), <code>Output0Buffer.AddRow()</code>, <code>ComponentMetaData.FireError</code>. Hard-coded Windows paths go through <em>path map</em>.</p>
+    {% endif %}
+  </fieldset>
+  {% endif %}
+  <div class="sticky-actions">
+    <button type="submit">{{ icon('check') }} Save</button>
+    <span class="spacer"></span>
+    {% if p.kind != 'job' %}
+    <button type="button" class="ghost small danger-text" hx-get="/jobs/confirm-remove?{{ nq }}" hx-target="#panel-out">{{ icon('trash') }} Remove</button>
+    {% endif %}
+  </div>
+</form>
+{% if p.kind == 'source' and p.type in ('csv', 'xlsx') %}
+<details class="upload"><summary>Upload a file into the jobs folder</summary>
+  <form hx-post="/jobs/upload?{{ jq }}" hx-encoding="multipart/form-data" hx-target="#upload-out">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="file" name="file" accept=".csv,.xlsx,.xlsm" required>
+    <button type="submit" class="secondary small">{{ icon('upload') }} Upload</button>
+  </form>
+  <div id="upload-out"></div>
+</details>
+{% endif %}
+</div>
+
+{% if has_map %}
+<div role="tabpanel" id="ip-map" aria-labelledby="itab-map" hidden>
+  <p><strong>{{ p.mapped }}</strong> field{{ '' if p.mapped == 1 else 's' }} mapped from the input to <code>{{ (p.fields | selectattr('key', 'equalto', 'entity') | map(attribute='text') | first) or 'the table' }}</code>.</p>
+  {% if p.meta %}<p class="muted">Primary key: <code>{{ p.meta.primary_id_attribute }}</code></p>{% endif %}
+  <a class="btn" href="/jobs/mapping?{{ jq }}&dest={{ p.index }}">{{ icon('table') }} Open mapping editor</a>
+</div>
+{% endif %}
+
+{% if has_preview %}
+<div role="tabpanel" id="ip-preview" aria-labelledby="itab-preview" hidden>
+  <div class="row">
+    <button type="button" class="secondary small" hx-post="/jobs/preview?{{ nq }}" hx-target="#preview-out"{% if p.outputs and p.outputs | length > 1 %} hx-include="#preview-table"{% endif %}>{{ icon('eye') }} Preview 20 rows{% if p.kind == 'dest' %} of the input{% endif %}</button>
+    {% if p.outputs and p.outputs | length > 1 %}<select id="preview-table" name="table" aria-label="Output to preview">{% for o in p.outputs %}<option value="{{ o }}">{{ 'all rows' if loop.first and p.ttype == 'conditional_split' else ('main' if loop.first else o.split('__', 1)[1]) }}</option>{% endfor %}</select>{% endif %}
+  </div>
+  <div id="preview-out" aria-live="polite"><p class="muted">Reads the first rows through this box, using saved settings. Nothing is written.</p></div>
+</div>
+{% endif %}
+
+{% if has_sql %}
+<div role="tabpanel" id="ip-sql" aria-labelledby="itab-sql" hidden>
+  {% if p.kind == 'step' %}
+  <p class="muted">Read-only: the SQL this step runs.</p>
+  {% if p.gen_note %}<div class="msg warn">{{ p.gen_note }}</div>{% endif %}
+  {% if p.gen_sql %}<pre class="sql" tabindex="0">{{ p.gen_sql }}</pre>{% endif %}
+  <div class="row"><button type="button" class="secondary small" hx-get="/jobs/step/confirm-sql?{{ nq }}" hx-target="#panel-out" title="Replace the transform with its SQL, to edit freely (one-way)">Convert to SQL&hellip;</button></div>
+  {% else %}
+  <div class="row"><button type="button" class="secondary small" hx-post="/jobs/explain?{{ nq }}" hx-include="#node-form" hx-target="#sql-out">{{ icon('eye') }} Explain SQL</button></div>
+  <div id="sql-out" aria-live="polite"><p class="muted">Shows the FetchXML or OData the source's SQL becomes.</p></div>
+  {% endif %}
+</div>
+{% endif %}
+</div>
+<div id="panel-out"></div>
+<datalist id="dl-tables">{% for t in p.tables %}<option value="{{ t }}">{% endfor %}</datalist>
+<datalist id="dl-files">{% for f in p.files %}<option value="{{ f }}">{% endfor %}</datalist>
+<datalist id="dl-profiles">{% for n in p.profiles %}<option value="{{ n }}">{% endfor %}</datalist>
+<datalist id="dl-attrs">{% if p.meta %}{% for a in p.meta.attributes.values() %}<option value="{{ a.logical_name }}">{{ a.display_name or '' }}</option>{% endfor %}{% endif %}</datalist>
+<datalist id="dl-keys">{% if p.meta %}{% for k in p.meta['keys'] %}<option value="{{ k.logical_name }}">{% endfor %}{% endif %}</datalist>
+{% if p.kind == 'dest' %}<datalist id="dl-entities" hx-get="/jobs/meta/entities{{ '?profile=' ~ (profile | urlencode) if profile else '' }}" hx-trigger="load" hx-swap="innerHTML"></datalist>{% endif %}

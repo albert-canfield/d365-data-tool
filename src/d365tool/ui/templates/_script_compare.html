@@ -1,0 +1,13 @@
+{# The C# and Python versions of a script step run on the same sample rows. #}
+<div class="script-result">
+  {% if rep.identical %}<div class="msg ok" role="status"><strong>Identical</strong>: {{ rep.rows_in }} sample row{{ '' if rep.rows_in == 1 else 's' }} in, the same rows{% if rep.files %} and files{% endif %} out.</div>
+  {% else %}<div class="msg warn" role="status"><strong>Different</strong>: {{ rep.identical_rows }} identical, {{ rep.different_rows }} different, {{ rep.missing_rows }} missing on one side ({{ rep.rows_in }} sample rows in).</div>{% endif %}
+  {% for side, err in rep.errors.items() %}<div class="msg err">{{ side }} failed: <pre class="sql">{{ err }}</pre></div>{% endfor %}
+  {% if rep.diffs %}<table class="grid"><thead><tr><th>Row</th><th>Column</th><th>C#</th><th>Python</th></tr></thead><tbody>
+    {% for d in rep.diffs[:30] %}<tr><td>{{ d.row }}</td><td>{{ d.column }}</td><td><code>{{ d.csharp }}</code></td><td><code>{{ d.python }}</code></td></tr>{% endfor %}
+  </tbody></table>{% endif %}
+  {% if rep.files %}<ul>{% for f in rep.files %}<li>file <code>{{ f.name }}</code>: {{ f.status }}{% if f.detail %} ({{ f.detail }}){% endif %}</li>{% endfor %}</ul>{% endif %}
+  {% for k, v in rep.vars.items() %}<p>var <code>{{ k }}</code>: C# <code>{{ v[0] }}</code> / Python <code>{{ v[1] }}</code></p>{% endfor %}
+  {% if rep.todos %}<p class="muted">The Python has {{ rep.todos }} TODO(C#) line{{ '' if rep.todos == 1 else 's' }} to review.</p>{% endif %}
+  {% for n in notes %}<p class="muted">{{ n }}</p>{% endfor %}
+</div>

@@ -1,0 +1,14 @@
+sql: |
+  SELECT c.fullname, a.name FROM contact c JOIN account a ON c.parentcustomerid = a.accountid ORDER BY c.lastname, a.name DESC
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <order attribute='lastname'/>
+      <link-entity name='account' from='accountid' to='parentcustomerid' link-type='inner' alias='a'>
+        <attribute name='name'/>
+        <order attribute='name' descending='true'/>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: null

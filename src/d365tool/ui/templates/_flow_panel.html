@@ -1,0 +1,4 @@
+{% include "_flow_panel_body.html" %}
+{% if oob_svg %}<div id="diagram" class="dagwrap" hx-swap-oob="true">{{ oob_svg }}</div>{% endif %}
+{% if oob_handlers is not none %}{% with handlers = oob_handlers, ref = p.ref %}<div id="handlers" hx-swap-oob="true">{% include "_flow_handlers.html" %}</div>{% endwith %}{% endif %}
+<span id="crumb-node" hx-swap-oob="true" aria-current="page">{{ 'Flow settings' if p.kind == 'flow' else p.title }}</span>

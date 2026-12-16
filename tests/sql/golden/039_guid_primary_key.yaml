@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE contactid = '{11111111-2222-3333-4444-555555555555}'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='contactid' operator='eq' value='11111111-2222-3333-4444-555555555555'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=contactid eq 11111111-2222-3333-4444-555555555555

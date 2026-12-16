@@ -1,0 +1,16 @@
+sql: SELECT fullname, ROW_NUMBER() OVER (PARTITION BY parentcustomerid ORDER BY createdon DESC) AS rn
+  FROM contact
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - fullname
+  - parentcustomerid
+  - createdon
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <attribute name='parentcustomerid'\
+    \ />\n    <attribute name='createdon' />\n  </entity>\n</fetch>\n"
+local: SELECT contact.fullname AS fullname, ROW_NUMBER() OVER (PARTITION BY contact.parentcustomerid ORDER
+  BY contact.createdon DESC) AS rn FROM __t1 AS contact
+columns:
+- fullname
+- rn

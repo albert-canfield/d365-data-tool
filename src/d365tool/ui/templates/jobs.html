@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty, status_badge %}
+{% block title %}Jobs - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill{% endblock %}
+{% set crumbs = [('Jobs', None)] %}
+{% set pq = '?profile=' ~ (profile | urlencode) if profile else '' %}
+{% block body %}
+<div class="page">
+{% call page_header('Jobs', 'Reusable loads and data fixes, saved as YAML files you can version and schedule.') %}
+  <button type="button" class="btn secondary" data-focus-target="#import-ssis summary">{{ icon('package') }} Import SSIS</button>
+  <details class="pop" id="new-job-pop">
+    <summary class="btn secondary">{{ icon('plus') }} New job</summary>
+    <form method="post" action="/jobs/new{{ pq }}" class="popform">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Job name <span class="req" aria-hidden="true">*</span>
+        <input name="name" required placeholder="contacts-nightly" aria-label="New job name" pattern="[A-Za-z0-9][A-Za-z0-9 ._-]*">
+        <small class="help">Letters, digits, spaces, dots, dashes. It becomes the file name.</small></label>
+      <div class="row"><button type="submit" class="small">Create and open</button></div>
+    </form>
+  </details>
+  <details class="pop" id="new-flow-pop">
+    <summary class="btn secondary">{{ icon('workflow') }} New flow</summary>
+    <form method="post" action="/flows/new{{ pq }}" class="popform">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Flow name <span class="req" aria-hidden="true">*</span>
+        <input name="name" required placeholder="nightly-load" aria-label="New flow name" pattern="[A-Za-z0-9][A-Za-z0-9 ._-]*">
+        <small class="help">A flow runs jobs and other tasks in order, in loops and branches.</small></label>
+      <div class="row"><button type="submit" class="small">Create and open</button></div>
+    </form>
+  </details>
+  <a class="btn" href="/wizard{{ pq }}">{{ icon('upload') }} New load from a file</a>
+{% endcall %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
+<details class="card ssisimport" id="import-ssis" {{ 'open' if import_open }}>
+  <summary><span class="qa-icon c-orange">{{ icon('package') }}</span><span><strong>Import SSIS project</strong><br><small class="muted">Turn packages into jobs. Nothing runs; each job gets a migration report.</small></span>{{ icon('chevron-down', 'chev') }}</summary>
+  {% include "_ssis_picker.html" %}
+</details>
+<div class="card pane grow">
+{% if rows %}
+<div class="toolbar-row">
+  <input type="search" placeholder="Filter jobs" aria-label="Filter jobs" data-filter="#jobs-table" data-count="#jobs-count">
+  {% set nflows = rows | selectattr('0.kind', 'equalto', 'flow') | list | length %}
+  <span class="muted">{{ rows | length - nflows }} job{{ '' if rows | length - nflows == 1 else 's' }}{% if nflows %}, {{ nflows }} flow{{ '' if nflows == 1 else 's' }}{% endif %} <span id="jobs-count"></span></span>
+  <span class="folder-note" title="{{ root }}">{{ icon('folder') }} <code>{{ root }}</code></span>
+</div>
+<div class="tablewrap"><table class="jobs jobs-table responsive" id="jobs-table" data-sortable>
+  <thead><tr><th>Job</th><th>Type</th><th>Environment</th><th>Last run</th><th>File</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {% for e, run in rows %}
+  {% set edit = ('/flows/edit?flow=' if e.kind == 'flow' else '/jobs/edit?job=') ~ (e.ref | urlencode) %}
+  <tr id="job-{{ loop.index }}">
+    <td data-sort="{{ e.name }}"><a href="{{ edit }}"><strong>{{ e.name }}</strong></a>
+      {% if not e.enabled %} <span class="badge">disabled</span>{% endif %}
+      {% if e.description %}<br><small class="muted">{{ e.description }}</small>{% endif %}
+      {% if e.error %}<br><span class="badge bad">{{ e.error }}</span>{% endif %}</td>
+    <td data-label="Type" data-sort="{{ e.kind }}"><span class="badge kind-{{ e.kind }}" title="{{ 'Runs jobs and other tasks in order, loops and branches' if e.kind == 'flow' else 'Reads sources, transforms rows, writes destinations' }}">{{ icon('workflow' if e.kind == 'flow' else 'table') }} {{ e.kind }}</span></td>
+    <td data-label="Environment">{{ e.profile or '' }}</td>
+    <td class="nowrap" data-label="Last run" data-sort="{{ run.started_at if run else 0 }}">{% if run %}<a href="/runs/{{ run.id }}?profile={{ e.profile | urlencode }}"><span class="badge {{ 'ok' if run.status in ('ok', 'planned') else 'bad' if run.status in ('failed', 'interrupted', 'completed_with_errors') else '' }}">{{ (run.status or 'running') | replace('_', ' ') }}</span></a>
+      <small class="muted" title="{{ run.started_at | ts }}">{{ run.started_at | ago }}</small>{% else %}<span class="muted">never</span>{% endif %}</td>
+    <td data-label="File"><code class="muted">{{ e.ref }}</code></td>
+    <td class="actions" id="act-{{ loop.index }}">
+      <a class="btn secondary small" href="{{ edit }}">{{ icon('pencil') }} Open</a>
+      {% if e.kind == 'job' %}<details class="pop"><summary class="btn ghost small" title="Duplicate">{{ icon('copy') }}<span class="sr-only">Duplicate</span></summary>
+        <form method="post" action="/jobs/duplicate?job={{ e.ref | urlencode }}" class="row">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input name="name" required value="{{ e.name }}-copy" aria-label="Name of the copy">
+          <button type="submit" class="small">Duplicate</button>
+        </form>
+      </details>{% endif %}
+      <button class="ghost small icon-only" title="Delete" aria-label="Delete {{ e.name }}" hx-get="/jobs/confirm-delete?job={{ e.ref | urlencode }}" hx-target="#confirm-{{ loop.index }}">{{ icon('trash') }}</button>
+      <div id="confirm-{{ loop.index }}"></div>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+  {% call empty('workflow', 'No jobs yet' if exists else 'The jobs folder is empty', 'A job reads files or tables, reshapes the rows and writes them to Dataverse or a file. ' ~ ('' if exists else 'The folder is created with the first job.')) %}
+    <a class="btn" href="/wizard{{ pq }}">{{ icon('upload') }} New load from a file</a>
+    <button type="button" class="btn secondary" data-focus-target="#new-job-pop summary">{{ icon('plus') }} Empty job</button>
+    <button type="button" class="btn secondary" data-focus-target="#new-flow-pop summary">{{ icon('workflow') }} New flow</button>
+    <button type="button" class="btn secondary" data-focus-target="#import-ssis summary">{{ icon('package') }} Import SSIS</button>
+  {% endcall %}
+{% endif %}
+</div>
+</div>
+{% endblock %}

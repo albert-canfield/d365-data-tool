@@ -1,0 +1,41 @@
+{% from "_ui.html" import icon %}
+{# Import SSIS panel body (ui/ssisimport.py): searchable picker, browse / upload / drop, preview. #}
+{% set sp = ssis_picker() if ssis_picker is defined else {'results': [], 'total': 0, 'truncated': False, 'roots': []} %}
+<div class="ssis-picker" data-ssis-picker data-drop>
+  <form id="ssis-pick" class="stack" hx-post="/jobs/ssis/preview" hx-target="#ssis-out" hx-trigger="ssis-pick">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="ref" id="ssis-ref">
+    <label for="ssis-q">Solution, project, package or folder</label>
+    <div class="ssis-combo">
+      <span class="ssis-combo-field">
+        {{ icon('search') }}
+        <input id="ssis-q" type="text" role="combobox" autocomplete="off" spellcheck="false"
+          aria-autocomplete="list" aria-expanded="false" aria-controls="ssis-list"
+          placeholder="Search .slnx, .sln, .dtproj, .dtsx, .ispac or a folder">
+        <button type="button" class="ghost small icon-only" data-ssis-refresh title="Look for SSIS files again" aria-label="Look for SSIS files again">{{ icon('refresh') }}</button>
+      </span>
+      <ul id="ssis-list" class="ssis-list" role="listbox" aria-label="SSIS files" hidden>
+        {% for r in sp.results %}
+        <li role="option" id="ssis-opt-{{ loop.index }}" data-ref="{{ r.ref }}" data-name="{{ r.name }}" aria-selected="false">
+          {{ icon(r.icon, 'ssis-ico k-' ~ r.kind) }}<span class="ssis-opt-text"><strong>{{ r.name }}</strong><small class="muted">{{ r.folder or '(top folder)' }}</small></span>
+          <small class="ssis-opt-meta muted">{% if r.recent %}<span class="badge">recent</span> {% endif %}{{ r.size }}{{ ' · ' if r.size }}{{ r.modified }}</small>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    <small class="help" id="ssis-count">{{ sp.total }} SSIS file{{ '' if sp.total == 1 else 's' }} and folder{{ '' if sp.total == 1 else 's' }} found{% if sp.truncated %} (the search stopped early; add a narrower folder below){% endif %}. Type to filter; &uarr; &darr; and Enter to pick.</small>
+    <div class="row ssis-actions">
+      <button type="button" class="secondary small" data-ssis-browse>{{ icon('folder') }} Browse&hellip;</button>
+      <button type="button" class="secondary small" data-ssis-folder>{{ icon('upload') }} Upload a folder&hellip;</button>
+      <span class="muted ssis-drop-hint">or drop a project folder, .zip, .ispac or .dtproj here</span>
+      <button type="button" class="ghost small ssis-clean-btn" hx-get="/jobs/ssis/uploads" hx-target="#ssis-uploads" hx-swap="outerHTML">{{ icon('trash') }} Clean up uploads&hellip;</button>
+      <input type="file" id="ssis-files" multiple hidden accept=".zip,.ispac,.slnx,.sln,.dtproj,.dtsx,.params,.conmgr">
+      <input type="file" id="ssis-dir" multiple hidden webkitdirectory>
+    </div>
+  </form>
+  {% include "_ssis_roots.html" %}
+  <div id="ssis-uploads"></div>
+  <div id="ssis-out" aria-live="polite"></div>
+  <div class="ssis-drop-veil" aria-hidden="true">{{ icon('upload') }} Drop to upload the SSIS project</div>
+</div>
+<script src="{{ asset('ssis-picker.js') if asset is defined else '/static/ssis-picker.js' }}" defer></script>

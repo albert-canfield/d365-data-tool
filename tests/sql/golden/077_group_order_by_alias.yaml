@@ -1,0 +1,11 @@
+sql: |
+  SELECT lastname, COUNT(*) AS n FROM contact GROUP BY lastname ORDER BY n DESC
+fetchxml: |
+  <fetch aggregate='true'>
+    <entity name='contact'>
+      <attribute name='lastname' alias='lastname' groupby='true'/>
+      <attribute name='contactid' alias='n' aggregate='count'/>
+      <order alias='n' descending='true'/>
+    </entity>
+  </fetch>
+odata: null

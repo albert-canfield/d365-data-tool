@@ -1,0 +1,32 @@
+{# Checks editor (ui/checkforms.py): one row per data-quality check. Needs p.checks, p.kind. #}
+{% set job_level = p.kind == 'job' %}
+{% from "_fieldhelp.html" import field_help %}
+<fieldset class="sub checks-ed">
+  <legend>Checks</legend>
+  <input type="hidden" name="ck.present" value="1">
+  <small class="help">{% if job_level %}Checks on any table, run as soon as it exists.{% else %}Data-quality checks on this table, run as soon as it is made.{% endif %} An <em>error</em> check that fails stops the run before anything is written; <em>warn</em> only reports.</small>
+  <div data-rows class="rows ck-rows">
+  {% for c in p.checks %}
+    <div class="rowedit ck-row">
+      <label>Type<select name="ck.type">
+        <option value="">(choose)</option>
+        {% for t in p.check_types %}<option value="{{ t }}" {{ 'selected' if t == c.type }}>{{ t | replace('_', ' ') }}</option>{% endfor %}
+      </select></label>
+      <label>Severity<select name="ck.severity">{% for s in ['error', 'warn'] %}<option {{ 'selected' if s == c.severity }}>{{ s }}</option>{% endfor %}</select></label>
+      <label>Name<input name="ck.name" value="{{ c.name }}" placeholder="optional label"></label>
+      {% if job_level %}<label>Table<input name="ck.table" value="{{ c.table }}" list="dl-tables" placeholder="table"></label>{% endif %}
+      <label class="ck-wide">Columns<input name="ck.columns" value="{{ c.columns }}" placeholder="column, or columns separated by commas"></label>
+      <label>Min rows<input name="ck.min" value="{{ c.min }}" inputmode="numeric"></label>
+      <label>Max rows<input name="ck.max" value="{{ c.max }}" inputmode="numeric"></label>
+      <label class="ck-wide">Rule{{ field_help('check.rule', title='Rule') }}<input name="ck.rule" value="{{ c.rule }}" placeholder="values, table.column, expression, SQL or max age"></label>
+      <label>Sample rows<input name="ck.sample" value="{{ c.sample }}" inputmode="numeric" placeholder="0"></label>
+      <label class="ck-wide">Description<input name="ck.description" value="{{ c.description }}"></label>
+      <button type="button" class="ghost small ck-del" data-del-row aria-label="Remove check" title="Remove check">&times;</button>
+    </div>
+  {% endfor %}
+  </div>
+  <button type="button" class="ghost small" data-add-row>+ Check</button>
+  <details class="ck-help"><summary>What each type reads</summary>
+    <dl>{% for t, h in p.check_help.items() %}<dt>{{ t | replace('_', ' ') }}</dt><dd>{{ h }}</dd>{% endfor %}</dl>
+  </details>
+</fieldset>

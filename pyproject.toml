@@ -1,0 +1,95 @@
+[project]
+name = "d365-data-tool"
+version = "0.1.0"
+description = "D365 Data Tools: open-source data loads, queries and jobs for Microsoft Dynamics 365 & Dataverse, on Mac, Windows and Linux."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+authors = [{ name = "Albert Canfield" }]
+dependencies = [
+    "httpx[http2]>=0.27",
+    "azure-identity>=1.17",
+    "msal-extensions>=1.2",
+    "keyring>=25",
+    "platformdirs>=4.2",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "typer>=0.12",
+    "rich>=13.7",
+    "structlog>=24.1",
+    "sqlglot>=25",
+    "openpyxl>=3.1",
+    "mcp>=2.3",
+    "starlette>=0.40",
+    "uvicorn>=0.30",
+    "jinja2>=3.1",
+    "ruamel.yaml>=0.18",
+    "tzdata>=2024.1 ; sys_platform == 'win32'",
+    "tree-sitter>=0.23",
+    "tree-sitter-c-sharp>=0.23",
+]
+
+[project.optional-dependencies]
+parquet = ["pyarrow>=16"]
+tds = ["pyodbc>=5.1"]
+desktop = ["pywebview>=5.3"]
+sftp = [
+    "paramiko>=3.4",
+]
+azure = [
+    "azure-storage-blob>=12.20",
+    "azure-storage-file-datalake>=12.15",
+]
+s3 = [
+    "boto3>=1.34",
+]
+postgres = [
+    "psycopg[binary]>=3.2",
+]
+mysql = [
+    "pymysql>=1.1",
+]
+oracle = [
+    "oracledb>=2.2",
+]
+
+[project.scripts]
+d365 = "d365tool.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "respx>=0.21",
+    "ruff>=0.5",
+]
+build = [
+    "pyinstaller>=6.10",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/d365tool"]
+# The built C# script host (packaging/build_csharp_host.sh) is git-ignored but ships.
+artifacts = ["src/d365tool/hosts/csharp_host/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["slow: long volume tests, skipped by default; run them with `pytest -m slow`"]
+addopts = "-m 'not slow'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+extend-select = ["PLW1514"]
+# PLW1514 (unspecified-encoding) is a preview rule; enable only explicitly named preview rules.
+preview = true
+explicit-preview-rules = true

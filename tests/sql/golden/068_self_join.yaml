@@ -1,0 +1,12 @@
+sql: |
+  SELECT a.name, p.name AS parent FROM account a JOIN account p ON a.parentaccountid = p.accountid
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <attribute name='name'/>
+      <link-entity name='account' from='accountid' to='parentaccountid' link-type='inner' alias='p'>
+        <attribute name='name'/>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$expand=parentaccountid($select=name)&$filter=_parentaccountid_value ne null

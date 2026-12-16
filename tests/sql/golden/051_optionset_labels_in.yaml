@@ -1,0 +1,16 @@
+sql: |
+  SELECT name FROM account WHERE industrycode IN ('Accounting', 'Wholesale', 7)
+fetchxml: |
+  <fetch>
+    <entity name='account'>
+      <attribute name='name'/>
+      <filter>
+        <condition attribute='industrycode' operator='in'>
+          <value>1</value>
+          <value>33</value>
+          <value>7</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$filter=(industrycode eq 1 or industrycode eq 33 or industrycode eq 7)

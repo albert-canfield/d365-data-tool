@@ -1,0 +1,15 @@
+sql: SELECT c.fullname FROM contact c JOIN account a ON c.parentcustomerid = a.accountid WHERE c.lastname
+  = a.name
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - c__fullname
+  - c__lastname
+  - a__name
+  fetchxml: "<fetch>\n  <entity name='contact'>\n    <attribute name='fullname' />\n    <attribute name='lastname'\
+    \ />\n    <link-entity name='account' from='accountid' to='parentcustomerid' link-type='inner' alias='a'>\n\
+    \      <attribute name='name' />\n    </link-entity>\n  </entity>\n</fetch>\n"
+local: SELECT __s1.c__fullname AS fullname FROM __t1 AS __s1 WHERE __s1.c__lastname = __s1.a__name
+columns:
+- fullname

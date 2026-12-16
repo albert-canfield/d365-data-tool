@@ -1,0 +1,12 @@
+sql: |
+  SELECT fullname FROM contact WHERE emailaddress1 LIKE '%@contoso.com'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='emailaddress1' operator='like' value='%@contoso.com'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=endswith(emailaddress1,'@contoso.com')

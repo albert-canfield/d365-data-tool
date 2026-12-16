@@ -1,0 +1,2 @@
+{% if error %}<div class="msg err compact" role="alert">Could not start {{ s.name }}: {{ error }}</div>
+{% else %}<div class="msg ok compact" role="status">Started {{ s.name }} (process {{ pid }}). It appears under Runs when it finishes.<br><small>Output: <code>{{ out }}</code></small></div>{% endif %}

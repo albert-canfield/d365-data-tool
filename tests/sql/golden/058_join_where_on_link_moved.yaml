@@ -1,0 +1,18 @@
+sql: |
+  SELECT c.fullname, a.name FROM contact c JOIN account a ON c.parentcustomerid = a.accountid WHERE a.statecode = 0 AND c.lastname LIKE 'Mc%'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='lastname' operator='like' value='Mc%'/>
+      </filter>
+      <link-entity name='account' from='accountid' to='parentcustomerid' link-type='inner' alias='a'>
+        <attribute name='name'/>
+        <filter>
+          <condition attribute='statecode' operator='eq' value='0'/>
+        </filter>
+      </link-entity>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$expand=parentcustomerid_account($select=name)&$filter=startswith(lastname,'Mc') and parentcustomerid_account/statecode eq 0 and parentcustomerid_account/accountid ne null

@@ -1,0 +1,15 @@
+sql: |
+  SELECT fullname FROM contact WHERE birthdate NOT BETWEEN '1980-01-01' AND '1989-12-31'
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <filter>
+        <condition attribute='birthdate' operator='not-between'>
+          <value>1980-01-01</value>
+          <value>1989-12-31</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname&$filter=(birthdate lt 1980-01-01 or birthdate gt 1989-12-31)

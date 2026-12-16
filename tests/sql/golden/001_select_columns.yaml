@@ -1,0 +1,10 @@
+sql: |
+  SELECT fullname, emailaddress1 FROM contact
+fetchxml: |
+  <fetch>
+    <entity name='contact'>
+      <attribute name='fullname'/>
+      <attribute name='emailaddress1'/>
+    </entity>
+  </fetch>
+odata: contacts?$select=fullname,emailaddress1

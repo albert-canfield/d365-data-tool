@@ -1,0 +1,14 @@
+sql: |
+  SELECT TOP 5 name, revenue FROM account WHERE revenue > 0 ORDER BY revenue DESC
+fetchxml: |
+  <fetch top='5'>
+    <entity name='account'>
+      <attribute name='name'/>
+      <attribute name='revenue'/>
+      <order attribute='revenue' descending='true'/>
+      <filter>
+        <condition attribute='revenue' operator='gt' value='0'/>
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name,revenue&$filter=revenue gt 0&$orderby=revenue desc&$top=5

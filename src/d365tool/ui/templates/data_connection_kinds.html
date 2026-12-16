@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% block title %}Add data connection - D365 Data Tools{% endblock %}
+{% set crumbs = [('Environments', '/connections'), ('Data connections', '/connections#data'), ('New', None)] %}
+{% block body %}
+<div class="page form">
+<a class="back" href="/connections#data">{{ icon('arrow-right') }} Data connections</a>
+{% call page_header('Add a data connection', 'Pick what to connect to. Jobs then refer to it by name, and its secrets stay in the system keychain.') %}{% endcall %}
+{% for group, items in kind_groups %}
+<section class="kindgroup" aria-labelledby="kg-{{ loop.index }}">
+  <h2 id="kg-{{ loop.index }}">{{ group }}</h2>
+  <div class="quickgrid">
+    {% for k, label, ic, desc in items %}
+    <a class="qa" href="/data-connections/new?kind={{ k }}"><span class="qa-icon kind-{{ k }}">{{ icon(ic) }}</span><span><strong>{{ label }}</strong><small>{{ desc }}</small></span></a>
+    {% endfor %}
+  </div>
+</section>
+{% endfor %}
+</div>
+{% endblock %}
