@@ -19,8 +19,8 @@ you can watch, pause, debug and prove correct — in a desktop app, a local web 
 single command line. It talks to Dynamics 365 through its public APIs, so it runs the same
 on macOS, Windows and Linux with nothing to install on the server.
 
-> **Status:** v0.1.0, early release. [Download the desktop app](https://github.com/albert-canfield/d365-data-tool/releases/latest)
-> for macOS or Windows, or install from source in a minute with [uv](https://docs.astral.sh/uv/).
+> **Status:** v0.2.0, early release. [Download the desktop app](https://github.com/albert-canfield/d365-data-tool/releases/latest)
+> for macOS (Apple Silicon or Intel) or Windows, or install from source in a minute with [uv](https://docs.astral.sh/uv/).
 
 ## Highlights
 
@@ -68,9 +68,9 @@ and zip. Dataverse change tracking for incremental loads, audit history, files a
 
 ### SSIS projects in and out
 Import SSIS solutions, projects and packages — data flows, control flows, parameters and
-Dataverse components — into readable YAML jobs with a migration report. Script components
-and tasks run as they are, and C# scripts can be translated to Python. Export jobs back to
-an SSIS project.
+Dataverse components — into readable YAML jobs with a migration report. C# and VB.NET
+script components and tasks run as they are, and can be translated to Python. Export jobs
+back to an SSIS project.
 
 </td>
 <td valign="top">
@@ -97,6 +97,26 @@ group, writes need a typed confirmation, and every call is logged.
 Customer Engagement and Dataverse first, plus Finance & Operations data entities and
 Business Central APIs: query, export, and use them as job sources and destinations. Copy
 data between environments in one job.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### Code view and versions
+Every job and flow has a Code tab next to the designer: a YAML editor with completion for
+job keys, tables and columns, live validation, and the SQL each step really runs. Every
+save keeps a version you can compare, tag and restore, and project bundles package jobs
+and flows with a version number.
+
+</td>
+<td valign="top">
+
+### Solutions and data quality
+See the solutions in each environment, compare versions across dev, UAT and production,
+inspect components and environment variables, and export or import solutions behind the
+same write guards. Profile data, match fuzzily with confidence scores, maintain slowly
+changing dimensions and detect net changes from any source.
 
 </td>
 </tr>
@@ -146,6 +166,7 @@ managed identity or workload identity for unattended runs.
 | Platform | File |
 |---|---|
 | macOS (Apple Silicon) | `D365DataTools-<version>-macos-arm64.dmg` — open it and drag **D365 Data Tools** to Applications |
+| macOS (Intel) | `D365DataTools-<version>-macos-x86_64.dmg` |
 | Windows 10/11 (x64) | `D365DataTools-<version>-windows-x64-Setup.exe` — per-user install, no admin rights |
 
 The builds aren't code-signed yet: on macOS right-click the app and choose **Open** the first time; on
@@ -178,10 +199,12 @@ uv run d365 query "SELECT TOP 10 fullname, emailaddress1 FROM contact
 | Query | T-SQL with autocomplete, explain plans, option-set labels in filters, FetchXML ↔ SQL, Excel/CSV download, SQL `INSERT`/`UPDATE`/`DELETE` with a dry run first |
 | Load | Create, update, upsert, delete, merge, assign, set state, N:N associate, file and image columns, notes, activity parties, Custom APIs |
 | Match | Primary key, alternate key, any columns or duplicate-detection rules; lookups by name; option-set labels to values |
-| Transform | SQL steps, visual transforms (derived column, lookup, split, aggregate, pivot and more) and Python or C# script steps |
+| Transform | SQL steps, 31 visual transforms (derived column, lookup, split, aggregate, pivot, fuzzy lookup and grouping, slowly changing dimension, profiling, net changes and more) and Python, C# or VB.NET script steps |
 | Orchestrate | Flows with containers, precedence, variables, per-environment parameters, event handlers, retries and timeouts |
 | Debug | Breakpoints, Continue / Step / Pause / Stop, live row counts, timeline and data viewer |
 | Operate | Run history with operation, rejected-row and summary logs; schedules; email and webhook notifications |
+| Edit | Visual designer or Code tab with completion and validation; version history with compare, tags and restore; project bundles |
+| Solutions | List, compare across environments, components, dependencies, environment variables; export, and guarded import, upgrade and publish |
 | Interchange | SSIS import (with script compatibility) and export; JSON schemas for jobs and flows for editor completion |
 
 ## Screenshots

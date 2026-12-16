@@ -15,6 +15,8 @@ ORDER BY c.fullname
 The tool turns your SQL into a plan. The parts Dataverse can do itself (filters, joins, aggregates, sorting and paging) run on the server as FetchXML. Whatever FetchXML cannot express (`HAVING`, functions, `CASE`, window functions, `UNION`, subqueries, CTEs) is finished locally in SQLite on the rows the server returned.
 
 - **Option-set and state labels** work in filters: `WHERE statuscode = 'Active'`.
+- **Name columns**: add `name` to a choice or lookup column to get its label or the related record's name, as on the SQL endpoint: `SELECT fullname, statecodename, owneridname FROM contact WHERE statecodename = 'Active'`. They work in `SELECT`, `WHERE`, `ORDER BY` and `GROUP BY`.
+- **Sorting**: choice columns sort by their value and lookups by the related record's name; sort on the name column (`ORDER BY industrycodename`) to sort by label.
 - **Explain** (Shift+Ctrl+Enter) shows the FetchXML or OData sent, the local SQL step and which back end ran it, without running the query. On the command line: `d365 query "SELECT ..." --explain`.
 - **Long queries** run in the background and can be cancelled from the progress panel.
 - `--tds` on the command line sends read-only SQL as-is to the environment's SQL (TDS) endpoint instead.
@@ -44,6 +46,14 @@ Not every SQL query has a FetchXML equivalent. Where it does not, Explain shows 
 ## Aggregates past 50,000 rows {#aggregates}
 
 Dataverse refuses to aggregate more than 50,000 records in one FetchXML request. When a query hits that limit the tool does not give up: it reads the underlying rows page by page and computes the aggregate locally, so `SELECT COUNT(*) FROM account` over a large table still answers. This is slower than a server-side aggregate and is bounded by `--max-local-rows`.
+
+## Sorting on joined tables past 50,000 rows {#linked-sort}
+
+When a query sorts on a joined table (`ORDER BY u.fullname` with `JOIN systemuser u`), Dataverse pages by page number and stops at 50,000 records without saying so. The tool rewrites such queries to read every row in record-id order and sorts them locally, so the result is complete; `DISTINCT` and `TOP` are applied after the local sort. Reading everything takes longer than a server-side sort, and a warning says so when `TOP` is larger than 50,000.
+
+## Checking results against the SQL endpoint {#compare-tds}
+
+`d365 query --compare-tds -p <profile>` runs a built-in set of read-only queries both through FetchXML and through the environment's SQL (TDS) endpoint and reports row counts and row-by-row differences; `d365 query "SELECT ..." --compare-tds` compares one query. It never writes, needs the `tds` extra and Microsoft's ODBC Driver 18, and exits with an error when anything differs.
 
 ## Exporting results {#export}
 
