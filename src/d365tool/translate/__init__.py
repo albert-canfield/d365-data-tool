@@ -1,1 +1,1 @@
-"""Convert SSIS C# script code to Python (see `csharp_to_python`)."""
+"""Convert SSIS C# and VB.NET script code to Python (see `csharp_to_python`)."""

@@ -57,9 +57,9 @@
       <script type="application/json" data-script-templates>{{ p.script_templates | tojson }}</script>
       <button type="button" class="ghost small" data-script-new>{{ icon('plus') }} New script</button>
       <button type="button" class="secondary small" hx-post="/jobs/script/compile?{{ nq }}" hx-include="#node-form" hx-target="#script-out" data-script-compile>{{ icon('check') }} Compile</button>
-      {% if p.script_lang == 'csharp' %}<button type="button" class="secondary small" hx-post="/jobs/script/convert?{{ nq }}" hx-include="#node-form" hx-target="#panel" hx-confirm="Convert this C# script to Python? The C# is kept as original; Back to C# restores it.">{{ icon('braces') }} Convert to Python</button>{% endif %}
+      {% if p.script_lang in ('csharp', 'vb') %}<button type="button" class="secondary small" hx-post="/jobs/script/convert?{{ nq }}" hx-include="#node-form" hx-target="#panel" hx-confirm="Convert this {{ lang_label }} script to Python? The {{ lang_label }} is kept as original; Back to {{ lang_label }} restores it.">{{ icon('braces') }} Convert to Python</button>{% endif %}
       {% if p.script_original %}<button type="button" class="ghost small" hx-post="/jobs/script/revert?{{ nq }}" hx-include="#node-form" hx-target="#panel">Back to {{ {'csharp': 'C#', 'vb': 'VB.NET'}.get(p.script_original.language or 'csharp', 'the original') }}</button>{% endif %}
-      {% if p.script_lang == 'csharp' or p.script_original %}<button type="button" class="secondary small" hx-post="/jobs/script/compare?{{ nq }}" hx-include="#node-form" hx-target="#script-out" title="Run the C# and the Python version on the same sample rows and compare">Compare</button>{% endif %}
+      {% if p.script_lang in ('csharp', 'vb') or p.script_original %}<button type="button" class="secondary small" hx-post="/jobs/script/compare?{{ nq }}" hx-include="#node-form" hx-target="#script-out" title="Run the original ({{ 'VB.NET' if p.script_lang == 'vb' or (p.script_original and p.script_original.language == 'vb') else 'C#' }}) and the Python version on the same sample rows and compare">Compare</button>{% endif %}
     </div>
     <div id="script-out" aria-live="polite"></div>
     {% if p.script_lang == 'python' %}

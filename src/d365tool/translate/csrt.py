@@ -1,5 +1,6 @@
-"""Small helpers that Python code converted from C# imports where Python has no direct
-equivalent (.NET number formats, TryParse, AddMonths, LINQ GroupBy, half-up rounding)."""
+"""Small helpers that Python code converted from C# or VB.NET imports where Python has no
+direct equivalent (.NET number formats, TryParse, AddMonths, LINQ GroupBy, half-up rounding,
+VB IsNumeric / Val)."""
 
 from __future__ import annotations
 
@@ -14,12 +15,14 @@ __all__ = [
     "add_months",
     "cs_format",
     "group_by",
+    "is_numeric",
     "parse_datetime",
     "round_half_up",
     "try_datetime",
     "try_decimal",
     "try_float",
     "try_int",
+    "vb_val",
 ]
 
 
@@ -115,3 +118,23 @@ def group_by(items: Iterable[Any], key: Callable[[Any], Any]) -> list[Grouping]:
             groups[k] = Grouping(k)
         groups[k].append(item)
     return list(groups.values())
+
+
+def is_numeric(v: Any) -> bool:
+    """VB IsNumeric: a number, or text that reads as one."""
+    if isinstance(v, bool):
+        return True
+    if isinstance(v, int | float | Decimal):
+        return True
+    if v is None:
+        return False
+    try:
+        return Decimal(str(v).strip().replace(",", "")).is_finite()
+    except (InvalidOperation, ValueError):
+        return False
+
+
+def vb_val(v: Any) -> float:
+    """VB Val: the number at the start of the text (0 when there is none)."""
+    m = re.match(r"\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)", str(v or ""))
+    return float(m.group(1)) if m else 0.0
