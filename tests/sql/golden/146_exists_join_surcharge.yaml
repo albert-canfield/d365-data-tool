@@ -1,0 +1,27 @@
+sql: SELECT COUNT(*) FROM contoso_subscription s WHERE s.statecode = 0 AND EXISTS (SELECT 1 FROM contoso_subscriptionline
+  l JOIN product p ON l.contoso_product = p.productid WHERE l.contoso_subscription = s.contoso_subscriptionid
+  AND l.statecode = 0 AND l.contoso_unitprice = 0.12 AND p.name LIKE '%surcharge%')
+fetchxml: |
+  <fetch aggregate="true">
+    <entity name="contoso_subscription">
+      <attribute name="contoso_subscriptionid" alias="count" aggregate="count" />
+      <filter>
+        <condition attribute="statecode" operator="eq" value="0" />
+        <link-entity name="contoso_subscriptionline" from="contoso_subscription" to="contoso_subscriptionid" link-type="any">
+          <filter>
+            <condition attribute="statecode" operator="eq" value="0" />
+            <condition attribute="contoso_unitprice" operator="eq" value="0.12" />
+            <link-entity name="product" from="productid" to="contoso_product" link-type="any">
+              <filter>
+                <condition attribute="name" operator="like" value="%surcharge%" />
+              </filter>
+            </link-entity>
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- count: count
+warnings: []

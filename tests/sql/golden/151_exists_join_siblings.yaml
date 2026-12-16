@@ -1,0 +1,29 @@
+sql: SELECT c.fullname FROM contact c WHERE EXISTS (SELECT 1 FROM incident i JOIN account a ON i.customerid
+  = a.accountid JOIN systemuser u ON i.createdby = u.systemuserid WHERE i.primarycontactid = c.contactid
+  AND a.statecode = 0 AND u.isdisabled = 1)
+fetchxml: |
+  <fetch>
+    <entity name="contact">
+      <attribute name="fullname" />
+      <filter>
+        <link-entity name="incident" from="primarycontactid" to="contactid" link-type="any">
+          <filter>
+            <link-entity name="account" from="accountid" to="customerid" link-type="any">
+              <filter>
+                <condition attribute="statecode" operator="eq" value="0" />
+              </filter>
+            </link-entity>
+            <link-entity name="systemuser" from="systemuserid" to="createdby" link-type="any">
+              <filter>
+                <condition attribute="isdisabled" operator="eq" value="1" />
+              </filter>
+            </link-entity>
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- fullname: fullname
+warnings: []

@@ -1,0 +1,24 @@
+sql: SELECT s.contoso_name FROM contoso_subscription s WHERE EXISTS (SELECT 1 FROM product p JOIN contoso_subscriptionline
+  l ON l.contoso_product = p.productid WHERE l.contoso_subscription = s.contoso_subscriptionid AND p.name
+  LIKE '%surcharge%')
+fetchxml: |
+  <fetch>
+    <entity name="contoso_subscription">
+      <attribute name="contoso_name" />
+      <filter>
+        <link-entity name="contoso_subscriptionline" from="contoso_subscription" to="contoso_subscriptionid" link-type="any">
+          <filter>
+            <link-entity name="product" from="productid" to="contoso_product" link-type="any">
+              <filter>
+                <condition attribute="name" operator="like" value="%surcharge%" />
+              </filter>
+            </link-entity>
+          </filter>
+        </link-entity>
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- contoso_name: contoso_name
+warnings: []
