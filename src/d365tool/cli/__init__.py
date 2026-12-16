@@ -107,7 +107,8 @@ def version() -> None:
 
 
 def main() -> None:
+    from d365tool.cli._common import run_app
     from d365tool.oscompat import ensure_utf8_stdio
 
     ensure_utf8_stdio()
-    app()
+    run_app(app)
