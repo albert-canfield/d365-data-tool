@@ -982,6 +982,11 @@ class ColumnMap(_Model):
         "replace",
         description="Party lists on update: replace this list's parties, or add to them.",
     )
+    changed_from: str | None = Field(
+        None,
+        description="Input column saying whether this field changed (true/false); when false "
+        "the field is left out of the row's write, so a source can send sparse updates.",
+    )
 
     @model_validator(mode="after")
     def _one(self) -> ColumnMap:
@@ -1051,10 +1056,23 @@ class Options(_Model):
     ignore_unchanged: bool = False
     ignore_nulls: bool = False
     bypass: list[Bypass] = Field(default_factory=list)
-    # Switch these off for the run and restore them afterwards (KingswaySoft "tentatively").
+    # Switch these off while the destination writes and back on afterwards (also after a
+    # crash: see `write.logic`). Plug-ins: the table's enabled custom steps for the messages
+    # the action sends; workflows: its activated classic workflows with a matching trigger;
+    # auditing: the table's audit setting.
     disable_plugins: bool = False
     disable_workflows: bool = False
     disable_auditing: bool = False
+    strip_invalid_chars: bool = Field(
+        False,
+        description="Remove characters XML 1.0 can't carry (control characters other than "
+        "tab, CR and LF, unpaired surrogates) from text values before writing.",
+    )
+    truncate_text: bool = Field(
+        False,
+        description="Cut text longer than the column's maximum length (with a warning count) "
+        "instead of failing the row.",
+    )
     duplicate_detection: bool = Field(
         False,
         description="Let duplicate detection rules reject rows; rejected rows name the "
@@ -1205,6 +1223,8 @@ class DataverseDestination(_Model):
                 cols.append(m)
             elif m.column and not (m.target_from or m.content):
                 cols.append(m.column)
+                if m.changed_from:
+                    cols.append(m.changed_from)
             else:
                 raise ValueError(
                     f"{attr}: only plain column mappings convert to a WriteSpec; "

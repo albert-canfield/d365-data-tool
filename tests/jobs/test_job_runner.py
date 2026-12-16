@@ -92,7 +92,10 @@ async def test_dry_run_plans_everything_and_writes_nothing(
 
     contact = dest(rep, "contact_update")
     assert contact.counts == {"upsert": 2}
-    assert any("bypass" in w for w in dest(rep, "create_line").warnings)
+    made = dest(rep, "create_line")
+    assert made.logic_off == ["plug-in step 'Line audit'"]
+    assert any("would switch off while writing: 1 plug-in step" in w for w in made.warnings)
+    assert dv.step_switches == []
 
     log = tmp_path / "logs" / "line-fix" / str(rep.run_id)
     md = (log / "dryrun.md").read_text(encoding="utf-8")
@@ -148,6 +151,10 @@ async def test_real_run_chains_record_ids_and_logs_errors(
     create = table(rep, "create_line")
     assert [r["SavedRecordId"] for r in create] == dv.created[:3]
     assert [r["_result"] for r in create] == ["created"] * 3
+    # disable_plugins: the step is switched off around the writes and back on after.
+    assert [s for _, s in dv.step_switches] == [1, 0]
+    assert dest(rep, "create_line").logic_off == ["plug-in step 'Line audit'"]
+    assert store.open_logic_toggles() == []
 
     upserts = dv.writes["x_lines.UpsertMultiple"]
     old = [u for u in upserts if "x_unitprice" in u]

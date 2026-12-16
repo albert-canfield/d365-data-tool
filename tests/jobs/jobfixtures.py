@@ -40,6 +40,7 @@ L_UNKNOWN = gid("a", 9)
 P1 = gid("b", 1)
 S1, S2, S3 = gid("c", 1), gid("c", 2), gid("c", 3)
 PL = gid("d", 1)
+STEP = gid("e", 1)
 CP1, CP2, CP3 = gid("e", 1), gid("e", 2), gid("e", 3)
 
 
@@ -347,9 +348,17 @@ class FakeDataverse:
         self.writes: dict[str, list[dict[str, Any]]] = {}
         self.created: list[str] = []
         self.batch = BatchFake()
+        # (step id, statecode) of plug-in step switches (disable_plugins).
+        self.step_switches: list[tuple[str, int]] = []
 
     def install(self, router: Any) -> None:
         router.post(BASE + "$batch").mock(side_effect=self.batch)
+        router.get(BASE + "sdkmessageprocessingsteps").mock(
+            return_value=httpx.Response(
+                200, json={"value": [{"sdkmessageprocessingstepid": STEP, "name": "Line audit"}]}
+            )
+        )
+        router.patch(f"{BASE}sdkmessageprocessingsteps({STEP})").mock(side_effect=self._switch)
         router.get(BASE + "x_lines").mock(side_effect=self._read("x_lines", "x_lineid", LINES))
         router.get(BASE + "x_coupons").mock(
             side_effect=self._read("x_coupons", "_x_line_value", COUPONS)
@@ -359,6 +368,10 @@ class FakeDataverse:
                 router.post(f"{BASE}{es}/Microsoft.Dynamics.CRM.{msg}").mock(
                     side_effect=self._write(es, msg)
                 )
+
+    def _switch(self, request: httpx.Request) -> httpx.Response:
+        self.step_switches.append((STEP, json.loads(request.content)["statecode"]))
+        return httpx.Response(204)
 
     def _read(self, entity_set: str, key: str, data: Any):
         rows = list(data.values()) if isinstance(data, dict) else data

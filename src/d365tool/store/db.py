@@ -177,6 +177,25 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (scope, key)
     ) WITHOUT ROWID;
     """,
+    # Plug-in steps, workflows and entity auditing a load switched off, so they are switched
+    # back on even after a crash (`write.logic`). restored_at is set once it's back on.
+    """
+    CREATE TABLE logic_toggles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner TEXT NOT NULL,
+        run_id INTEGER,
+        kind TEXT NOT NULL,
+        entity TEXT NOT NULL,
+        object_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        host TEXT,
+        pid INTEGER,
+        disabled_at REAL NOT NULL,
+        restored_at REAL,
+        error TEXT
+    );
+    CREATE INDEX logic_toggles_open ON logic_toggles(restored_at);
+    """,
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 
@@ -783,6 +802,45 @@ class Store:
         with self.tx() as c:
             c.execute("DELETE FROM snapshot_rows WHERE scope=?", (scope,))
             c.execute("DELETE FROM snapshots WHERE scope=?", (scope,))
+
+    # switched-off business logic (write.logic)
+
+    def add_logic_toggle(
+        self,
+        *,
+        owner: str,
+        run_id: int | None,
+        kind: str,
+        entity: str,
+        object_id: str,
+        name: str,
+        host: str,
+        pid: int,
+    ) -> int:
+        with self.tx() as c:
+            cur = c.execute(
+                "INSERT INTO logic_toggles (owner, run_id, kind, entity, object_id, name, host, "
+                "pid, disabled_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (owner, run_id, kind, entity, object_id, name, host, pid, time.time()),
+            )
+            return int(cur.lastrowid or 0)
+
+    def finish_logic_toggle(self, toggle_id: int, error: str | None = None) -> None:
+        """Mark a toggle restored, or record why restoring it failed (it stays open)."""
+        with self.tx() as c:
+            if error is None:
+                c.execute(
+                    "UPDATE logic_toggles SET restored_at=?, error=NULL WHERE id=?",
+                    (time.time(), toggle_id),
+                )
+            else:
+                c.execute("UPDATE logic_toggles SET error=? WHERE id=?", (error, toggle_id))
+
+    def open_logic_toggles(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM logic_toggles WHERE restored_at IS NULL ORDER BY id"
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def _split(script: str) -> list[str]:

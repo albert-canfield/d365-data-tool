@@ -861,6 +861,8 @@ ul.cols li.unused code { color: var(--muted); }
 .maprow[data-mode=column] .m-column, .maprow[data-mode=value] .m-value,
 .maprow[data-mode=expression] .m-expression, .maprow[data-mode=lookup] .m-lookup,
 .maprow[data-mode=optionset] .m-optionset { display: inline-flex; }
+.maprow .m-flag select { max-width: 11rem; }
+.maprow[data-mode=none] .m-flag { display: none; }
 .maprow .issues .msg { margin: 2px 0; padding: 3px 6px; font-size: 12px; }
 .maprow input.code { font-family: var(--mono); }
 ol.wsteps { display: flex; list-style: none; padding: 0; margin: 0 0 var(--s5); counter-reset: ws; overflow-x: auto; }

@@ -495,7 +495,7 @@ A Dataverse destination's `columns:` maps **attribute to source column**. Each e
 | `lookup` | Find a record by text: `entity`, `by` attributes, `value` column(s), plus `on_missing` and `on_multiple`. Writes its id. |
 | `optionset` | Turn a choice label into its value: `from_label`, and `on_unknown` (`error`, `null`, `skip_row` or `create`). |
 
-Other mapping settings are `target` / `target_from` for polymorphic lookups (customer, owner, regarding), `content` and `file_name_from` for file, image and note-attachment columns, and `party_mode` for activity parties.
+Other mapping settings are `target` / `target_from` for polymorphic lookups (customer, owner, regarding), `content` and `file_name_from` for file, image and note-attachment columns, `party_mode` for activity parties, and `changed_from` for change flags (below).
 
 ```yaml
 destinations:
@@ -514,6 +514,17 @@ destinations:
 ```
 
 If `columns:` is empty, columns map by name.
+
+### Change flags {#change-flags}
+
+When a source sends a whole row but only some of its fields changed, give a field `changed_from:`, an input column holding true or false. Where the flag is false the field is left out of that row's write, so it keeps its current value in Dataverse; an empty flag sends the field. A row whose fields are all left out is skipped as `NO_CHANGES`. Match columns can't have a flag. The mapping editor sets it in the **Send when** column, and the plan reports how many values were left out.
+
+```yaml
+columns:
+  accountnumber: account_no
+  name: {column: name, changed_from: name_changed}
+  telephone1: {column: phone, changed_from: phone_changed}
+```
 
 ## Destinations {#destinations}
 
@@ -597,19 +608,33 @@ Under `options:` for a Dataverse destination:
 | `input_time_zone` | Zone of date/times that have no offset (an IANA name, `+01:00`, `utc` or `user`). |
 | `max_records` | Stop after this many records. |
 | `deterministic_ids` | On by default: new records get ids derived from the run and row, so a retried create cannot duplicate. |
+| `strip_invalid_chars` | Remove characters Dataverse can't store from text values: control characters other than tab, CR and LF, and unpaired surrogates. Off by default; the run reports how many values were cleaned. |
+| `truncate_text` | Cut text longer than the column's maximum length (from metadata) instead of failing the row. Off by default; the run reports how many values were cut. Match columns are never cut. |
 
 ### Bypass options {#bypass}
 
 To load quickly without triggering business logic, a destination can skip some of it while it writes:
 
 - `bypass: [custom_sync]`: skip synchronous custom plug-in logic. `custom_async` skips asynchronous custom logic, and `power_automate` suppresses Power Automate flow triggers.
-- `disable_plugins`, `disable_workflows` and `disable_auditing`: turn the feature off for the run and restore it afterwards.
+- `disable_plugins`, `disable_workflows` and `disable_auditing`: switch the feature off on the destination's table while it writes, and back on afterwards, whether the writes succeed, fail or are stopped.
+
+What each switch covers:
+
+| Option | Switches off |
+|---|---|
+| `disable_plugins` | The table's enabled custom plug-in steps for the messages the action sends (create: Create and CreateMultiple; update: Update and UpdateMultiple; upsert: both and Upsert; delete: Delete; other actions: every message). System steps are left alone. |
+| `disable_workflows` | The table's activated classic workflows (processes) with a trigger the action fires. |
+| `disable_auditing` | The table's auditing setting (organization auditing stays on). |
+
+Switching off changes the environment for every user while the destination writes, and needs `allow_writes: true` on the profile. A dry run only lists what would be switched off. Each item is recorded before it is switched off, so if the run crashes the next job run on that profile switches it back on; `d365 runs restore-logic` does the same by hand (`--dry-run` lists what is left off). If something can't be switched off, the destination stops before writing.
 
 ```yaml
 options:
   batch_size: 200
   bypass: [custom_sync, power_automate]
   ignore_unchanged: true
+  disable_workflows: true
+  strip_invalid_chars: true
 ```
 
 > Bypassing changes what a load triggers in the environment, and Dataverse may require a privilege for it. Try it on a non-production environment first.

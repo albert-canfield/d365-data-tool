@@ -76,6 +76,7 @@ from d365tool.write.prepare import (
     resolve_columns,
     resolve_match,
     resolve_pending,
+    stats_warnings,
 )
 from d365tool.write.spec import CRUD_ACTIONS, Action, WriteSpec
 from d365tool.write.timezone import (
@@ -124,6 +125,8 @@ class WritePlan(BaseModel):
     caller: Caller | None = None
     # Elastic table: deletes go through DeleteMultiple.
     elastic: bool = False
+    # Values changed or left out while preparing rows (see `prepare.stats_warnings`).
+    stats: dict[str, int] = {}
 
     @property
     def total(self) -> int:
@@ -353,6 +356,7 @@ async def plan_write(
         ]
     skipped.sort(key=lambda i: i.row)
     invalid = sorted(invalid + dupes, key=lambda i: i.row)
+    warnings += stats_warnings(built.stats)
     if built.new_options:
         warnings.append(
             f"{len(built.new_options)} new option(s) will be added: "
@@ -430,6 +434,7 @@ async def plan_write(
         lookup_requests=lcache.requests - before + extra_requests,
         caller=caller,
         elastic=entity.is_elastic,
+        stats=built.stats,
     )
     blob = _pack(
         {

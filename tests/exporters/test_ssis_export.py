@@ -112,6 +112,8 @@ def test_components_and_settings(tmp_path):
     assert props["ConcurrentWritingThreadsInTotal"] == "8"
     assert props["BypassBusinessLogicExecution"] == "CustomSync"
     assert props["SuppressCallbackRegistrationExpanderJob"] == "true"
+    assert props["TentativelyDisableRelevantPlugins"] == "true"
+    assert props["RemoveInvalidCharacters"] == "true"
     inp = dest.find("inputs/input")
     assert inp.get("errorRowDisposition") == "RedirectRow"
     ext = {

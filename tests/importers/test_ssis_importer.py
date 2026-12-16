@@ -97,6 +97,8 @@ def test_dataverse_destination_settings(result):
     )
     assert [b.value for b in o.bypass] == ["custom_sync", "power_automate"]
     assert (o.disable_plugins, o.disable_workflows, o.disable_auditing) == (True, False, True)
+    assert o.strip_invalid_chars is True
+    assert not any("RemoveInvalidCharacters" in n for n in d.notes)
     assert d.errors.mode == "redirect"
     assert d.name == "contact_update"
     log = dest(job, "Error Log")

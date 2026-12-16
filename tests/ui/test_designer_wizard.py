@@ -152,6 +152,31 @@ def test_mapping_flags_required_and_type_errors():
     assert to_columns(rows) == {"new_name": "widget name", "new_size": "size", "new_code": "Code"}
 
 
+def test_mapping_editor_change_flag(client, load_job_file):
+    form = [
+        ("csrf", TOKEN),
+        ("do", "save"),
+        ("attr", "lastname"),
+        ("m.lastname.mode", "column"),
+        ("m.lastname.column", "LastName"),
+        ("m.lastname.changed_from", "Notes"),
+    ]
+    r = client.post("/jobs/mapping/save?job=load.yaml&dest=0", data=form_of(form))
+    assert r.status_code == 200 and "Saved 1 mapped field(s)" in r.text
+    row = row_of(r.text, "lastname")
+    assert '<option value="Notes" selected>Notes is true</option>' in row
+    # "first" / "second" aren't true/false.
+    assert "change flag &#39;Notes&#39; aren&#39;t true/false" in row
+    cols = load_job(load_job_file).destinations[0].columns
+    assert cols["lastname"].column == "LastName" and cols["lastname"].changed_from == "Notes"
+
+
+def test_mapping_rows_round_trip_change_flags():
+    rows = build_rows(None, {"name": {"column": "n", "changed_from": "n_chg"}, "city": "c"})
+    assert rows[0].changed_from == "n_chg" and rows[0].source_columns() == ["n", "n_chg"]
+    assert to_columns(rows) == {"name": {"column": "n", "changed_from": "n_chg"}, "city": "c"}
+
+
 def test_wizard_end_to_end(client, jobs_dir):
     assert "Upload one" in client.get("/wizard").text
     r = client.post(

@@ -38,7 +38,7 @@
       {% if n_errors %}<span class="badge bad">{{ n_errors }} problem{{ '' if n_errors == 1 else 's' }}</span>{% endif %}
     </div>
     <div class="tablewrap"><table class="maptable" id="maptable">
-      <thead><tr><th>Dataverse field</th><th>Mapped from{{ field_help('mapping.from', title='Mapped from') }}</th><th></th><th>Check</th></tr></thead>
+      <thead><tr><th>Dataverse field</th><th>Mapped from{{ field_help('mapping.from', title='Mapped from') }}</th><th></th><th>Send when{{ field_help('mapping.changed_from', title='Send when') }}</th><th>Check</th></tr></thead>
       <tbody>
       {% for r in rows %}
       {% set base = 'm.' ~ r.attr ~ '.' %}
@@ -93,6 +93,13 @@
             {% for v, l in r.options %}<tr><td>{{ l }}</td><td><code>{{ v }}</code></td></tr>{% endfor %}
             {% for u in r.unknown_labels %}<tr class="bad"><td>{{ u }}</td><td><span class="badge bad">not in the option set</span></td></tr>{% endfor %}
             </table></details>{% endif %}
+        </td>
+        <td class="flag"><span class="m-flag">
+          <select name="{{ base }}changed_from" aria-label="Change flag column for {{ r.attr }}">
+            <option value="">always</option>
+            {% for c in columns %}<option value="{{ c }}" {{ 'selected' if c == r.changed_from }}>{{ c }} is true</option>{% endfor %}
+            {% if r.changed_from and r.changed_from not in columns %}<option value="{{ r.changed_from }}" selected>{{ r.changed_from }} is true</option>{% endif %}
+          </select></span>
         </td>
         <td class="issues">{% for e in r.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
           {% for w in r.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}

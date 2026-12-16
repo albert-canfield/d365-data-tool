@@ -283,3 +283,16 @@ def test_load_refuses_non_dataverse_profiles(tmp_path):
     f.write_text("name\nx\n", newline="\n")
     res = r.invoke(app, ["load", str(f), "-e", "custtable", "-a", "create", "-p", "erp"])
     assert res.exit_code == 1 and "fo profile" in res.output
+
+
+def test_load_dry_run_with_value_options(tmp_path):
+    add_profile()
+    f = tmp_path / "in.csv"
+    write_csv(f, [{"lastname": "L" * 70, "firstname": "A\x07na"}])
+    args = ["load", str(f), "--entity", "contact", "--action", "create", "--dry-run"]
+    r = runner.invoke(app, args)
+    assert "TOO_LONG" in r.output
+    r = runner.invoke(app, [*args, "--strip-invalid-chars", "--truncate-text"])
+    assert r.exit_code == 0, r.output
+    assert "1 text value(s) had invalid characters removed" in r.output
+    assert "1 text value(s) were cut" in r.output

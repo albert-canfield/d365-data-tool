@@ -1820,8 +1820,9 @@ class FlowBuilder:
             "TentativelyDisableRelevantWorkflows": o.disable_workflows,
             "TentativelyDisableEntityAuditing": o.disable_auditing,
             "EnableSystemDuplicateDetection": o.duplicate_detection,
+            "RemoveInvalidCharacters": o.strip_invalid_chars,
         }
-        for opt in ("max_records", "empty_as_null"):
+        for opt in ("max_records", "empty_as_null", "truncate_text"):
             if getattr(o, opt):
                 approx.append(f"options.{opt} has no KingswaySoft property")
         if d.match.on_multiple:
@@ -1849,6 +1850,8 @@ class FlowBuilder:
         for attr, m in d.columns.items():
             if isinstance(m, ColumnMap) and m.target:
                 approx.append(f"{attr}: polymorphic target {m.target} not exported")
+            if isinstance(m, ColumnMap) and m.changed_from:
+                approx.append(f"{attr}: change flag {m.changed_from} not exported")
         out = c.output("Default Output", sync=inp)
         rid = out.col("SavedRecordId", "guid")
         rid.kind = GUID

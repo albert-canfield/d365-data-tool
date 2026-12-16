@@ -1679,3 +1679,21 @@ source.dataverse_files.path_template:
   text: Path of each file under the target folder.
   format: 'Text with {entity}, {id}, {column} and {file_name}.'
   examples: ['{entity}/{id}/{column}/{file_name}', '{column}/{id}_{file_name}']
+destination.dataverse.options.strip_invalid_chars:
+  text: Remove characters Dataverse can't store from text values; the run reports how many were cleaned.
+  format: 'true or false. Removes control characters other than tab, CR and LF, and unpaired surrogates.'
+  examples: [true]
+destination.dataverse.options.truncate_text:
+  text: Cut text longer than the column's maximum length instead of failing the row.
+  format: 'true or false. The run reports how many values were cut; match columns are never cut.'
+  examples: [true]
+mapping.changed_from:
+  text: Send this field only when a flag column says it changed.
+  format: 'An input column holding true or false; false leaves the field out of that row. Empty flags send the field.'
+  examples:
+    - label: Flag column
+      value: name_changed
+destination.dataverse.columns.changed_from:
+  text: Input column saying whether this field changed; false leaves it out of the row's write.
+  format: 'A column holding true/false, yes/no or 1/0. Empty flags send the field.'
+  examples: [name_changed, email_changed]
