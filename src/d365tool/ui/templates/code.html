@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block title %}{{ name }} - Code - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill designer-page code-page{% endblock %}
+{% set edit_url = design_url %}
+{% set crumbs = [('Jobs', '/jobs' ~ ('?profile=' ~ (profile | urlencode) if profile else '')), (name, edit_url, 'crumb-job'), ('Code', None)] %}
+{% block body %}
+<script>document.documentElement.classList.add("nav-collapsed");</script>
+{% set cmv = '/static/vendor/codemirror/' %}
+{% for f in ['codemirror', 'show-hint', 'foldgutter', 'dialog', 'lint'] %}<link rel="stylesheet" href="{{ cmv }}{{ f }}.min.css">
+{% endfor %}<link rel="stylesheet" href="{{ asset('editor.css') }}">
+<script src="{{ cmv }}codemirror.min.js"></script>
+{% for f in ['yaml', 'sql', 'python', 'clike', 'vb', 'show-hint', 'matchbrackets', 'closebrackets', 'comment', 'foldcode', 'foldgutter', 'indent-fold', 'searchcursor', 'search', 'dialog', 'lint', 'runmode'] %}<script src="{{ cmv }}{{ f }}.min.js"></script>
+{% endfor %}
+<script src="{{ asset('codeview.js') }}"></script>
+
+<div class="card dz-top" role="toolbar" aria-label="{{ kind | capitalize }} code actions">
+  <span class="badge kind-{{ kind }}">{{ icon('workflow' if kind == 'flow' else 'table') }} {{ kind }}</span>
+  <strong class="dz-name">{{ name }}</strong>
+  {% if disabled %}<span class="badge">disabled</span>{% endif %}
+  {% include "_viewtabs.html" %}
+  <span class="dz-env" title="Table and column suggestions come from this environment">{{ icon('server') }} {{ profile or 'no environment' }}</span>
+  <span class="spacer"></span>
+  <span id="cv-status" class="cv-status" role="status" aria-live="polite">Saved</span>
+  {% if kind == 'job' %}<button type="button" class="secondary small" id="cv-deep" title="Also check entities, attributes and keys against the environment's metadata">{{ icon('shield') }}<span class="lbl"> Validate</span></button>{% endif %}
+  <button type="button" class="ghost small" id="cv-revert" title="Discard your edits and load the file again">{{ icon('refresh') }}<span class="lbl"> Revert</span></button>
+  <button type="button" class="small" id="cv-save" title="Save (Ctrl+S)">{{ icon('check') }} Save</button>
+  <span class="sep" aria-hidden="true"></span>
+  <a class="btn ghost small" href="/jobs/download?job={{ ref | urlencode }}" title="Download the file as saved">{{ icon('download') }}<span class="lbl"> Download</span></a>
+</div>
+
+<div class="codeview grow" id="codeview" data-kind="{{ kind }}" data-ref="{{ ref }}" data-q="{{ q }}" data-profile="{{ profile or '' }}" data-base="{{ base_hash }}">
+  <section class="card cv-editor" aria-label="{{ kind | capitalize }} YAML">
+    <div class="cv-bar">
+      <span class="muted small">{{ ref }}</span>
+      <span class="spacer"></span>
+      <span class="keys small muted">Save <kbd data-mod>Ctrl</kbd> <kbd>S</kbd> &middot; Find <kbd data-mod>Ctrl</kbd> <kbd>F</kbd> &middot; Suggest <kbd>Ctrl</kbd> <kbd>Space</kbd> &middot; Fold <kbd>Ctrl</kbd> <kbd>Q</kbd></span>
+    </div>
+    <div id="cv-msg" class="cv-msg" hidden></div>
+    <textarea id="cv-text" spellcheck="false" aria-label="{{ kind | capitalize }} YAML" autocomplete="off">{{ text }}</textarea>
+  </section>
+  <div class="handle" role="separator" tabindex="0" aria-label="Resize the side panel" data-pane="#cv-side" data-side="after" data-var-x="--cv-side-w" data-var-y="--cv-side-h" data-key="codeview"></div>
+  <aside id="cv-side" class="card panel cv-side" aria-label="Problems, compiled code and history">
+    <div class="tabs" role="tablist" aria-label="Side panel" data-remember="codeview">
+      <button type="button" role="tab" id="ctab-problems" data-tab="problems" aria-controls="cp-problems" aria-selected="true">{{ icon('alert') }} Problems <span class="badge" id="cv-count" hidden></span></button>
+      <button type="button" role="tab" id="ctab-compiled" data-tab="compiled" aria-controls="cp-compiled" aria-selected="false" tabindex="-1">{{ icon('terminal') }} Compiled</button>
+      <button type="button" role="tab" id="ctab-history" data-tab="history" aria-controls="cp-history" aria-selected="false" tabindex="-1">{{ icon('history') }} History <span class="badge" id="cv-hcount"{{ ' hidden' if not nversions }}>{{ nversions }}</span></button>
+    </div>
+    <div class="cv-panels">
+      <div role="tabpanel" id="cp-problems" aria-labelledby="ctab-problems">
+        <div id="cv-problems" aria-live="polite"><p class="muted small">Checking&hellip;</p></div>
+      </div>
+      <div role="tabpanel" id="cp-compiled" aria-labelledby="ctab-compiled" hidden>
+        <p class="muted small cv-help">{{ 'What each step runs: its SQL (transforms compiled) or its script code. Read-only; follows the editor.' if kind == 'job' else 'The SQL and script code of the flow\'s tasks, and the jobs it runs. Read-only; follows the editor.' }}</p>
+        <div id="cv-compiled"></div>
+      </div>
+      <div role="tabpanel" id="cp-history" aria-labelledby="ctab-history" hidden>
+        <div id="cv-history" hx-get="/jobs/history?{{ q }}" hx-trigger="load, cv-saved from:body" hx-swap="innerHTML"></div>
+      </div>
+    </div>
+  </aside>
+</div>
+{% include "_diff_dialog.html" %}
+{% endblock %}

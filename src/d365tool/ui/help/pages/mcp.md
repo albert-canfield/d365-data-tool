@@ -17,7 +17,7 @@ The groups:
 | **Read** | Schema, SQL and FetchXML queries and their translation, jobs, flows and runs, run events, rows of a run's working data, and job dry-run reports. Never changes data. |
 | **Run control** | Pause, resume and stop runs that are in progress. |
 | **Writes** | Plan a create, update, upsert or delete (a dry run with counts and samples), then run the plan. Only on environments that allow writes. |
-| **Jobs authoring** | List the examples, read job and flow files, and create or change them in the jobs folder. Content is checked before it is saved, and the previous version is kept as `.bak`. Changes files only, never data. |
+| **Jobs authoring** | List the examples, read job and flow files, and create or change them in the jobs folder. Content is checked before it is saved, and the previous version is kept as `.bak` and in the file's [versions](/help/versions#versions), which `file_history` and `file_diff` read. Changes files only, never data. |
 
 `list_profiles`, which lists the environments open to MCP clients (without secrets), is always available while access is active.
 

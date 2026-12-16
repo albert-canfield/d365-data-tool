@@ -1,0 +1,7 @@
+{# History of the open file, for the Design view. Needs `q`. #}
+<dialog class="dlg hist-dlg" id="hist-dlg" aria-labelledby="hist-title">
+  <div class="dlg-head"><h2 id="hist-title">{{ icon('history') }} History</h2>
+    <button type="button" class="ghost small icon-only" data-dialog-close aria-label="Close">{{ icon('x') }}</button></div>
+  <div class="dlg-body" id="hist-body"><p class="muted">Loading&hellip;</p></div>
+</dialog>
+{% include "_diff_dialog.html" %}

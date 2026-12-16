@@ -6,6 +6,7 @@ pages:
   - {slug: queries, title: Queries, icon: terminal, summary: SQL for Dataverse, the FetchXML builder, converting between them, large aggregates and exports.}
   - {slug: jobs, title: Jobs, icon: workflow, summary: Sources, mapping, every transform, destinations, actions, alternate keys and bypass options.}
   - {slug: flows, title: Flows, icon: workflow, summary: Containers, task types, precedence constraints, event handlers and parameters per environment.}
+  - {slug: versions, title: Code view and versions, icon: history, summary: The YAML editor next to the designer, checks as you type, compiled SQL, file versions and bundles.}
   - {slug: running-safely, title: Running safely, icon: shield, summary: Dry runs, quality checks, reconciliation, pause and resume, checkpoints, retries and debugging.}
   - {slug: connectors, title: Connectors, icon: plug, summary: Every source and destination, data connections and the optional extras they need.}
   - {slug: scheduling, title: Scheduling, icon: clock, summary: launchd, cron and Task Scheduler, locks and unattended runs.}

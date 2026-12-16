@@ -66,7 +66,11 @@ def test_job_file_save_survives_a_brief_lock(on_windows, monkeypatch, no_sleep, 
     write_text_atomic(path, "job: people2\n")
     assert path.read_bytes() == b"job: people2\n"
     assert (tmp_path / "jobs" / "people.yaml.bak").read_bytes() == b"job: people\n"
-    assert sorted(p.name for p in path.parent.iterdir()) == ["people.yaml", "people.yaml.bak"]
+    assert sorted(p.name for p in path.parent.iterdir()) == [
+        ".d365-history",
+        "people.yaml",
+        "people.yaml.bak",
+    ]
 
 
 def test_atomic_write_uses_lf_and_cleans_up(on_windows, monkeypatch, no_sleep, tmp_path):

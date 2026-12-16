@@ -175,6 +175,22 @@ def test_unknown_child_package_and_unconverted_expression(tmp_path):
     assert lp.after == []
 
 
+def test_reimport_keeps_overwritten_files_as_versions(tmp_path):
+    from d365tool.jobs.history import FileHistory
+
+    write_project(tmp_path / "proj")
+    first = import_ssis(tmp_path / "proj", tmp_path / "out")
+    flow_file = next(p for p in first.control_flows if p.name == "main.flow.yaml")
+    job_file = first.flows[0].file
+    edited = flow_file.read_text(encoding="utf-8") + "# local edit\n"
+    flow_file.write_text(edited, encoding="utf-8")
+    job_file.write_text(job_file.read_text(encoding="utf-8") + "# mine\n", encoding="utf-8")
+    import_ssis(tmp_path / "proj", tmp_path / "out")
+    for path in (flow_file, job_file):
+        assert [v.source for v in FileHistory(path).versions()] == ["original", "import"]
+    assert FileHistory(flow_file).text("v1") == edited
+
+
 def test_split_args():
     assert split_args('-a "two words" b') == ["-a", "two words", "b"]
     assert split_args('""') == [""]

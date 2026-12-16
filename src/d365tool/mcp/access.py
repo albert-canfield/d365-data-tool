@@ -32,8 +32,8 @@ GROUP_DESCRIPTIONS = {
     "writes": "Plan a create, update, upsert or delete (a dry run with counts and samples), "
     "then run the plan. Only on environments that allow writes.",
     "authoring": "List the examples, read job and flow files, and create or change them in the "
-    "jobs folder. Content is checked before it is saved; the previous version is kept as .bak. "
-    "Changes files only, never data.",
+    "jobs folder. Content is checked before it is saved; the previous version is kept as .bak "
+    "and in the file's version history. Changes files only, never data.",
 }
 TOOL_GROUPS: dict[str, str | None] = {
     "list_profiles": None,
@@ -71,6 +71,8 @@ TOOL_GROUPS: dict[str, str | None] = {
     "update_job": "authoring",
     "create_flow": "authoring",
     "update_flow": "authoring",
+    "file_history": "authoring",
+    "file_diff": "authoring",
 }
 # Audit names of resources and prompts: they follow the Read group but are not tools.
 NOT_TOOLS = frozenset(
