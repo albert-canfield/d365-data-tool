@@ -120,6 +120,8 @@ class UI:
         except ConfigError:
             profiles = {}
         current = ctx.get("profile") or request.query_params.get("profile")
+        if current in profiles and request.query_params.get("profile") == current:
+            shell.remember_env(current)
         if current not in profiles:
             current = (self.default_name() or next(iter(profiles))) if profiles else None
         envs = {n: shell.env_view(n, p) for n, p in profiles.items()}
@@ -148,12 +150,16 @@ class UI:
 
     def resolve(self, name: str | None) -> tuple[str, Profile]:
         profiles = load_profiles()
+        if not name and not self.default_profile:
+            name = shell.pick_default_env(profiles)
         resolved = resolve_profile_name(name or self.default_profile, profiles)
         return resolved, profiles[resolved]
 
     def default_name(self) -> str | None:
         try:
-            return resolve_profile_name(self.default_profile)
+            if self.default_profile:
+                return resolve_profile_name(self.default_profile)
+            return shell.pick_default_env(load_profiles())
         except ConfigError:
             return None
 

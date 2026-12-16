@@ -127,6 +127,37 @@ def set_env_type(name: str, value: str | None) -> None:
     _state_cache.pop(str(path), None)
 
 
+def _write_state(data: dict[str, Any]) -> None:
+    path = _state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    _state_cache.pop(str(path), None)
+
+
+def remember_env(name: str) -> None:
+    """Remember the environment last chosen in the UI (the default when none is given)."""
+    data = _read_state()
+    if data.get("last_environment") != name:
+        _write_state({**data, "last_environment": name})
+
+
+def pick_default_env(profiles: dict[str, Profile]) -> str | None:
+    """The environment pages use when none is chosen: the one last used, else `default` or the
+    only one, else the first that isn't Production. Never Production unless it is all there is."""
+    if not profiles:
+        return None
+    last = _read_state().get("last_environment")
+    if isinstance(last, str) and last in profiles:
+        return last
+    if "default" in profiles:
+        return "default"
+    names = list(profiles)
+    for n in names:
+        if (stored_env_type(n) or guess_env_type(n, profiles[n])) != "Production":
+            return n
+    return names[0]
+
+
 def normalise_env_type(value: Any) -> str | None:
     v = str(value or "").strip().lower()
     for t in ENV_TYPES:

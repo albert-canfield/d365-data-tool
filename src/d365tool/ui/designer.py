@@ -244,7 +244,7 @@ class Designer:
         if not name and isinstance(jp, str) and jp in profiles and jp != PLACEHOLDER_PROFILE:
             name = jp
         try:
-            resolved = resolve_profile_name(name or self.ui.default_profile, profiles)
+            resolved = resolve_profile_name(name or self.ui.default_name(), profiles)
         except ConfigError as e:
             return None, None, str(e)
         return resolved, profiles[resolved], None
