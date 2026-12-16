@@ -16,7 +16,7 @@ An entry:
           value: {since: '2024-01-01', batch: 500}
       check: expression     # how a test checks string examples (expression, flow_expression,
                             # cron, fetchxml); values are also validated against the field type
-      docs: /help#sql       # longer documentation
+      docs: /help/queries#sql   # longer documentation
       hint: a mapping, e.g. since: 2024-01-01   # inline error hint (default: format + example)
 
 Examples are plain YAML values; `example_text(value, kind)` writes them the way the form

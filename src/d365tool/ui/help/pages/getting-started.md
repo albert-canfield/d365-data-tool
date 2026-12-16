@@ -1,0 +1,75 @@
+# Getting started
+
+## Install {#install}
+
+**Desktop app.** Download the installer for your system from the project's latest release page: a `.dmg` for macOS (Apple Silicon) or a `Setup.exe` for Windows 10/11. The builds are not code-signed yet. On macOS, right-click the app and choose **Open** the first time. On Windows, choose **More info** then **Run anyway** if SmartScreen asks.
+
+**From source**, with Python 3.12 or later and [uv](https://docs.astral.sh/uv/):
+
+```sh
+git clone https://github.com/albert-canfield/d365-data-tool.git
+cd d365-data-tool
+uv sync --all-extras
+uv run d365 ui
+```
+
+`d365 ui` serves the app on `127.0.0.1:8765` and opens your browser (`--port` changes the port, `--no-browser` skips opening it). `d365 desktop` opens the same app in its own window.
+
+`--all-extras` also installs the optional connector libraries; see [Connectors](/help/connectors#extras) for which connector needs which.
+
+## Sign in {#sign-in}
+
+The first time you open the app with no environments, the **Welcome** page walks through three steps: sign in, choose an environment, start.
+
+1. **Sign in with Microsoft** opens a Microsoft sign-in page in your browser. If the browser cannot open on this computer, choose **Sign in with a code instead** and enter the code on another device.
+2. The options let you pick the cloud, a tenant and your own app registration. Some organisations block the default sign-in app; an administrator can register one (a public client, redirect URI `http://localhost`, and the delegated `user_impersonation` permission for Dynamics CRM). The Welcome page lists the steps.
+3. Choose the environments you want from the list the sign-in finds.
+
+Calls then run as you, under your Dataverse security roles. The sign-in modes an environment can use are `azcli` (the Azure CLI, the default for command-line use), `browser`, `device-code`, `service-principal`, `service-principal-cert`, `managed-identity` and `workload-identity`. The last four are for unattended runs; see [Scheduling](/help/scheduling#unattended).
+
+Secrets (client secrets, certificate passwords) are kept in the system keychain and referenced as `keychain:<service>/<name>`. They are never written to files.
+
+## Add an environment {#add-environment}
+
+An **environment** (called a *profile* on the command line) is a saved connection: its URL, how to sign in, and whether writes are allowed. Open **Environments** in the navigation to add, test or remove them. Each one can be tagged with a type (Production, UAT, Sandbox, Developer or Trial), shown as a badge so you always know where you are.
+
+From a terminal:
+
+```sh
+d365 profile add dev --url https://contoso-dev.crm.dynamics.com
+d365 auth test --profile dev
+```
+
+`d365 auth test` calls WhoAmI and prints the user, business unit and organisation. `d365 doctor --online` also checks the local store.
+
+Three kinds of environment exist:
+
+| Kind | Used for | Notes |
+|---|---|---|
+| `dataverse` | Dynamics 365 CE and Dataverse | The default. |
+| `fo` | Finance and Operations data entities | Optional `company` and `cross_company`. |
+| `bc` | Business Central APIs | `environment`, `company` and an optional custom `api` route. |
+
+Profiles are stored in `profiles.yaml` in the settings folder (`~/.d365tool/`, or the folder named by `D365TOOL_HOME`). The About tab under [Cheat sheets and shortcuts](/help/reference#about) shows the exact folders in use.
+
+## Read-only and writes allowed {#writes}
+
+Every new environment is **read-only**. While it is, nothing in the app can create, update or delete records there: queries read, and jobs and loads can plan and dry-run but not write.
+
+To allow writes, turn on the **Writes** switch for that environment on the Environments page. The app asks you to type the environment's name to confirm. The switch is per environment, so allowing writes on `dev` does not allow them on `prod`. From a terminal:
+
+```sh
+d365 profile set dev --allow-writes
+d365 profile set dev --read-only
+```
+
+The navigation shows a lock for a read-only environment and an unlocked pill when writes are allowed. Turn writes off again when you are done.
+
+> Allowing writes is not the same as writing. Even with writes allowed, a job writes only when you run it for real; a dry run never writes. See [Running safely](/help/running-safely).
+
+## Your first steps {#first-steps}
+
+1. Open **SQL Query** and run `SELECT TOP 10 fullname, emailaddress1 FROM contact`. See [Queries](/help/queries).
+2. Open **Explorer** to browse tables, columns, option sets and relationships.
+3. Use **New Load** to build a first load from a file, or open **Jobs** to design one. See [Jobs](/help/jobs).
+4. `d365 init my-project` creates a folder with starter jobs, an `environments` folder and examples.

@@ -1,0 +1,21 @@
+{# Left-hand contents of the user guide: every page, the current page's sections, and a search box. #}
+{% from "_ui.html" import icon %}
+<nav class="guide-toc" aria-label="User guide contents">
+  <div class="guide-search">
+    {{ icon('search') }}
+    <input type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off" data-guide-search>
+  </div>
+  <ol class="guide-pages" data-guide-pages>
+    {% for p in pages %}
+    <li{% if p.slug == page.slug %} class="current"{% endif %}>
+      <a href="{{ p.url }}"{% if p.slug == page.slug %} aria-current="page"{% endif %} title="{{ p.summary }}">{{ p.title }}</a>
+      {% if p.slug == page.slug and p.toc() %}
+      <ul class="guide-sections">
+        {% for h in p.toc() %}<li><a href="{{ p.url }}#{{ h.id }}">{{ h.text }}</a></li>{% endfor %}
+      </ul>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  <div class="guide-results" data-guide-results hidden aria-live="polite"></div>
+</nav>

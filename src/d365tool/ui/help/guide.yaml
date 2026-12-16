@@ -1,0 +1,15 @@
+# The user guide: pages in order. Each page's Markdown is pages/<slug>.md; a page with
+# `special` is rendered by its own template instead.
+pages:
+  - {slug: overview, title: Overview, icon: info, summary: What the app does and where to find things.}
+  - {slug: getting-started, title: Getting started, icon: play, summary: Install, sign in, add an environment, and read-only versus writes allowed.}
+  - {slug: queries, title: Queries, icon: terminal, summary: SQL for Dataverse, the FetchXML builder, converting between them, large aggregates and exports.}
+  - {slug: jobs, title: Jobs, icon: workflow, summary: Sources, mapping, every transform, destinations, actions, alternate keys and bypass options.}
+  - {slug: flows, title: Flows, icon: workflow, summary: Containers, task types, precedence constraints, event handlers and parameters per environment.}
+  - {slug: running-safely, title: Running safely, icon: shield, summary: Dry runs, quality checks, reconciliation, pause and resume, checkpoints, retries and debugging.}
+  - {slug: connectors, title: Connectors, icon: plug, summary: Every source and destination, data connections and the optional extras they need.}
+  - {slug: scheduling, title: Scheduling, icon: clock, summary: launchd, cron and Task Scheduler, locks and unattended runs.}
+  - {slug: ssis, title: SSIS import and export, icon: upload, summary: What imports, script components, and the C# to Python converter.}
+  - {slug: mcp, title: MCP server, icon: plug, summary: Off by default; switches, write approvals and the call log.}
+  - {slug: cli, title: CLI reference, icon: terminal, summary: Every d365 command and option, generated from the command line itself.}
+  - {slug: reference, title: Cheat sheets and shortcuts, icon: keyboard, special: reference, sections: [{id: keys, title: Keyboard shortcuts}, {id: sql, title: SQL cheat sheet}, {id: fetchxml, title: FetchXML cheat sheet}, {id: about, title: About}], summary: Keyboard shortcuts, the SQL and FetchXML cheat sheets, and about this app.}

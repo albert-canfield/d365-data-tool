@@ -5,6 +5,7 @@
       <button type="button" class="ghost small" data-help-topic="sql" aria-pressed="{{ 'true' if help_topic == 'sql' else 'false' }}">SQL</button>
       <button type="button" class="ghost small" data-help-topic="fetchxml" aria-pressed="{{ 'true' if help_topic == 'fetchxml' else 'false' }}">FetchXML</button>
     </span>
+    <a class="btn ghost small" href="{{ '/help/queries#sql' if help_topic == 'sql' else '/help/queries#fetchxml-builder' }}" target="_blank" rel="noopener" title="Open the user guide">User guide</a>
     <button type="button" class="ghost small" data-help-close aria-label="Close syntax help">Close</button>
   </div>
   <input type="search" placeholder="Search help" aria-label="Search help" data-help-search>

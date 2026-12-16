@@ -38,6 +38,7 @@ common.checks:
       value:
         - {type: expression, expression: '[revenue] >= 0', sample: 20}
   check: expression
+  docs: /help/running-safely#checks
 
 # Job settings
 
@@ -89,7 +90,7 @@ step.sql:
       FROM accounts
       WHERE modifiedon >= :since
   check: sql
-  docs: /help#sql
+  docs: /help/queries#sql
 step.todo:
   text: Work left to finish by hand, usually after an import.
   format: One item per line.
@@ -256,7 +257,7 @@ source.dataverse.sql:
         FROM contact c
         JOIN account a ON c.parentcustomerid = a.accountid
   check: sql
-  docs: /help#sql
+  docs: /help/queries#sql
 source.dataverse.fetchxml:
   text: The query as FetchXML instead of SQL.
   format: A <fetch> document with logical names; use either SQL or FetchXML.
@@ -269,7 +270,7 @@ source.dataverse.fetchxml:
         </entity>
       </fetch>
   check: fetchxml
-  docs: /help#fetchxml
+  docs: /help/queries#fetchxml-builder
 source.dataverse.key_filter: Read only records whose key appears in another table.
 source.dataverse.key_filter.attribute: Attribute matched against the values.
 source.dataverse.key_filter.from:
@@ -499,6 +500,7 @@ destination.dataverse.match.alternate_key:
   text: Input columns that make up an alternate key.
   format: Column names, comma-separated, in the key's order.
   examples: [[accountnumber], [firstname, lastname, birthdate]]
+  docs: /help/jobs#alternate-keys
 destination.dataverse.match.key_name: The alternate key's name, when the table has several.
 destination.dataverse.match.fields:
   text: Attributes looked up before writing to find the record.
@@ -553,7 +555,7 @@ destination.dataverse.params.fetchxml:
         </entity>
       </fetch>
   check: fetchxml
-  docs: /help#fetchxml
+  docs: /help/queries#fetchxml-builder
 destination.xml.root: Name of the document element.
 destination.xml.record: Name of each row's element.
 destination.xml.attributes:
@@ -1146,6 +1148,7 @@ flow.params:
       value:
         since: {type: date, required: true, description: First day to load}
   hint: 'Expected a YAML mapping, e.g. inbox: in/'
+  docs: /help/flows#parameters
 flow.vars:
   text: Working values that tasks read as @name and change while running.
   format: 'A YAML mapping: name: starting value, or name: {type, default}.'
@@ -1201,6 +1204,7 @@ flow.task.after:
       value:
         - {task: load, when: '@loaded > 0'}
   check: flow_expression
+  docs: /help/flows#precedence
 flow.task.after_mode: 'all: every constraint must hold; any: one is enough.'
 flow.task.retry: Try again when the task fails.
 flow.task.retry.attempts: Tries in total; 1 means no retry.
@@ -1212,6 +1216,7 @@ flow.task.on_error:
   format: A YAML list of tasks; easier to add on the canvas.
   examples:
     - - {name: tell_ops, type: mail, connection: contoso_smtp, to: ops@contoso.com, subject: 'Load failed: {error_message}'}
+  docs: /help/flows#handlers
 flow.task.on_success:
   text: Tasks run when this one succeeds.
   format: A YAML list of tasks; easier to add on the canvas.
@@ -1456,6 +1461,7 @@ schedule.cron:
     - label: First of the month at 06:30
       value: '30 6 1 * *'
   check: cron
+  docs: /help/scheduling#create
 schedule.profile: Overrides the environment connection named in the jobs.
 schedule.env: Flow parameter values from environments/<name>.yaml.
 schedule.webhook:
@@ -1509,6 +1515,7 @@ dataconn.secret_ref:
 mcp.require_approval:
   text: execute_plan waits until someone approves the plan on this page.
   format: 'On: the client gets "waiting for approval" and polls plan_status; the plan runs when you approve it here. Off: execute_plan writes at once.'
+  docs: /help/mcp#approvals
 mcp.plan_ttl_minutes:
   text: A plan not run within this time expires and must be planned again.
   format: Whole minutes, 1 to 240.
