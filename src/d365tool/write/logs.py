@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
+from d365tool.oscompat import atomic_output
+
 OPS_COLUMNS = [
     "timestamp",
     "run_id",
@@ -59,6 +61,31 @@ def _cell(v: Any) -> Any:
     return "" if v is None else v
 
 
+def trim_partial_line(path: Path, chunk: int = 1 << 16) -> None:
+    """Cut a half-written last line (a run killed mid-write) off a log that a resumed run
+    appends to, so its rows start on a line of their own."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    if not size:
+        return
+    with path.open("rb+") as fh:
+        fh.seek(size - 1)
+        if fh.read(1) == b"\n":
+            return
+        end = size
+        while end > 0:
+            start = max(0, end - chunk)
+            fh.seek(start)
+            nl = fh.read(end - start).rfind(b"\n")
+            if nl >= 0:
+                fh.truncate(start + nl + 1)
+                return
+            end = start
+        fh.truncate(0)
+
+
 class RunLogs:
     def __init__(
         self,
@@ -80,6 +107,7 @@ class RunLogs:
 
     def _open(self, name: str, cols: list[str]) -> tuple[TextIO, csv.DictWriter[str]]:
         path = self.folder / name
+        trim_partial_line(path)
         new = not path.exists() or path.stat().st_size == 0
         fh = path.open("a", newline="", encoding="utf-8")
         w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
@@ -129,7 +157,10 @@ class RunLogs:
             fh.flush()
 
     def write_summary(self, summary: dict[str, Any]) -> None:
-        with (self.folder / "summary.csv").open("w", newline="", encoding="utf-8") as fh:
+        with (
+            atomic_output(self.folder / "summary.csv") as tmp,
+            tmp.open("w", newline="", encoding="utf-8") as fh,
+        ):
             w = csv.DictWriter(fh, fieldnames=SUMMARY_COLUMNS, extrasaction="ignore")
             w.writeheader()
             w.writerow({k: _cell(summary.get(k)) for k in SUMMARY_COLUMNS})

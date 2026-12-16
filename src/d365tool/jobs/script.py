@@ -101,6 +101,11 @@ def _plain(v: Any) -> Any:
     return v
 
 
+def _text(v: Any) -> str:
+    """A nested value from the process (a list, an object) as JSON text for a SQLite cell."""
+    return json.dumps(v, ensure_ascii=False, default=str)
+
+
 class ScriptStopped(ScriptError):
     """The run was stopped while the script was running. `position` is where a later
     attempt can continue (see `ScriptControl.resume`), or None when it must start over;
@@ -266,6 +271,32 @@ def run_script_ex(
         raise
 
 
+async def in_thread[T](
+    fn: Callable[[Callable[[], bool]], T], stop: Callable[[], bool] | None = None
+) -> T:
+    """`fn(should_stop)` (a blocking script run) in a worker thread. When the awaiting task
+    is cancelled, `should_stop()` turns true, and the cancellation goes on only once `fn`
+    has ended its process, so a cancelled run leaves no script process behind."""
+    import asyncio
+    import contextlib
+
+    from d365tool.asyncutil import finish
+
+    cancelled = threading.Event()
+
+    def should_stop() -> bool:
+        return cancelled.is_set() or bool(stop and stop())
+
+    fut = asyncio.ensure_future(asyncio.to_thread(fn, should_stop))
+    try:
+        return await asyncio.shield(fut)
+    except asyncio.CancelledError:
+        cancelled.set()
+        with contextlib.suppress(Exception):
+            await finish(fut)
+        raise
+
+
 def restart_note(spec: ScriptStep, has_input: bool, resumable: bool) -> str:
     """Why a paused or stopped script starts over (for the run log and the run view)."""
     if spec.language == "python" and spec.mode == "table":
@@ -362,9 +393,13 @@ def stream_process(
         try:
             for raw in proc.stdout:
                 try:
-                    messages.put(json.loads(raw.decode("utf-8")))
+                    msg = json.loads(raw.decode("utf-8"))
                 except ValueError:
-                    messages.put({"log": raw.decode("utf-8", errors="replace").rstrip()})
+                    msg = None
+                if not isinstance(msg, dict):
+                    # Not a protocol line (something the script or a library printed).
+                    msg = {"log": raw.decode("utf-8", errors="replace").rstrip()[:2000]}
+                messages.put(msg)
         finally:
             messages.put(None)
 
@@ -435,6 +470,10 @@ def stream_process(
             if o not in batches:
                 return
             row = msg["r"]
+            if not isinstance(row, list):
+                say(f"{label}: ignored a malformed output line: {json.dumps(msg)[:200]}")
+                return
+            row = [v if v is None or isinstance(v, str | int | float) else _text(v) for v in row]
             width = inserts[o][2]
             if len(row) != width:
                 row = (list(row) + [None] * width)[:width]
@@ -492,7 +531,12 @@ def stream_process(
             if msg is None:
                 state["ended"] = True
                 return False
-            handle(msg)
+            try:
+                handle(msg)
+            except sqlite3.Error as e:
+                raise ScriptError(f"could not store the script's output: {e}") from None
+            except (TypeError, ValueError, KeyError, AttributeError):
+                say(f"{label}: ignored a malformed output line: {json.dumps(msg)[:200]}")
         return True
 
     def offer(data: bytes | None, done: int) -> bool:
@@ -595,7 +639,14 @@ def stream_process(
         raise ScriptError(f"stopped after {timeout:g} s (timeout)")
     err = state["error"]
     if err is not None:
-        raise ScriptError(err.get("message") or "error", err.get("row"), err.get("traceback") or "")
+        if not isinstance(err, dict):
+            err = {"message": str(err)}
+        row = err.get("row")
+        raise ScriptError(
+            str(err.get("message") or "error"),
+            row if isinstance(row, int) else None,
+            str(err.get("traceback") or ""),
+        )
     if not state["done"] or proc.returncode != 0:
         tail = "\n".join(stderr_lines[-10:])
         raise ScriptError(

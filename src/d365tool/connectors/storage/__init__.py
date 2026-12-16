@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from d365tool.config import STORAGE_KINDS, ConfigError, DataConnection, get_data_connection
-from d365tool.oscompat import retry_locked, safe_name, user_path
+from d365tool.oscompat import atomic_output, retry_locked, safe_name, user_path
 
 SCHEMES = ("sftp", "ftp", "ftps", "azure", "abfss", "s3", "sharepoint")
 SCHEME_KIND = {
@@ -241,9 +241,8 @@ class LocalFileSystem(FileSystem):
         shutil.copyfile(src, local)
 
     def upload(self, local: Path, path: str) -> None:
-        dst = self._p(path)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(local, dst)
+        with atomic_output(self._p(path)) as part:
+            shutil.copyfile(local, part)
 
     def delete(self, path: str) -> None:
         p = self._p(path)

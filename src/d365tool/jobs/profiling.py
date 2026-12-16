@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from d365tool.jobs import datafuncs as df
+from d365tool.oscompat import atomic_output, atomic_write_text
 
 SHAPES = (
     "integer",
@@ -401,15 +402,13 @@ def write_profile(profile: dict[str, Any], path: Path) -> None:
     """A .csv file gets a row per column (lists as JSON text); any other gets the JSON."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.suffix.lower() == ".csv":
-        with path.open("w", encoding="utf-8", newline="") as fh:
+        with atomic_output(path) as tmp, tmp.open("w", encoding="utf-8", newline="") as fh:
             w = csv.writer(fh)
             w.writerow(COLUMN_FIELDS)
             for c in profile["columns"]:
                 w.writerow(column_row(c))
         return
-    path.write_text(
-        json.dumps(profile, indent=2, default=str, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    atomic_write_text(path, json.dumps(profile, indent=2, default=str, ensure_ascii=False) + "\n")
 
 
 def summary_lines(profile: dict[str, Any], limit: int = 50) -> list[str]:

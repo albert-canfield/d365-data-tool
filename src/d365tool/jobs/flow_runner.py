@@ -86,6 +86,7 @@ from d365tool.jobs.flow_models import (
     coerce,
 )
 from d365tool.jobs.flow_validate import dependencies, order
+from d365tool.oscompat import atomic_write_text
 
 MAX_CAPTURE = 1_000_000
 INDEX_RE = re.compile(r"\[\d+\]")
@@ -609,10 +610,12 @@ class FlowRunner:
         finally:
             rep.finished_at = time.time()
             rep.vars = self.snapshot()
-            (run_dir / "report.json").write_text(rep.model_dump_json(indent=2), encoding="utf-8")
-            self._log_fh.close()
-            self._log_fh = None
-            await asyncio.to_thread(self.services.storage.close)
+            try:
+                atomic_write_text(run_dir / "report.json", rep.model_dump_json(indent=2))
+            finally:
+                self._log_fh.close()
+                self._log_fh = None
+                await asyncio.to_thread(self.services.storage.close)
 
     async def _run(self) -> FlowReport:
         flow, rep = self.flow, self.report
@@ -1322,7 +1325,7 @@ class FlowRunner:
         rec.message = f"{len(hits)} file(s) after {time.monotonic() - started:.0f}s"
 
     async def script(self, t: ScriptTask, path: str) -> None:
-        from d365tool.jobs.script import ScriptError, run_script
+        from d365tool.jobs.script import ScriptError, ScriptStopped, in_thread, run_script
         from d365tool.jobs.transforms import ScriptStep
 
         rec = self.report.tasks[path]
@@ -1343,7 +1346,7 @@ class FlowRunner:
             timeout=float(t.timeout or 300),
         )
 
-        def go() -> list[dict[str, Any]]:
+        def go(should_stop: Callable[[], bool]) -> list[dict[str, Any]]:
             con = sqlite3.connect(":memory:")
             try:
                 con.execute(f"CREATE TABLE vars ({', '.join(_q(c) for c in cols)})")
@@ -1358,6 +1361,7 @@ class FlowRunner:
                     vars={k: _plain(v) for k, v in self.values.items()},
                     base_dir=self.base_dir,
                     log=lambda m: self.log(f"  {path}: {m}"),
+                    stop=should_stop,
                 )
                 cur = con.execute("SELECT * FROM out")
                 out_cols = [d[0] for d in cur.description]
@@ -1366,7 +1370,10 @@ class FlowRunner:
                 con.close()
 
         try:
-            rows = await asyncio.to_thread(go)
+            rows = await in_thread(go, lambda: self.stop_requested)
+        except ScriptStopped:
+            await self.control.gate(f"task:{generic(path)}")
+            raise TaskFailed("stopped") from None
         except ScriptError as e:
             raise TaskFailed(str(e)) from None
         changed = []
@@ -1379,7 +1386,13 @@ class FlowRunner:
 
     async def dotnet_script(self, t: ScriptTask, path: str) -> None:
         """An SSIS Script Task (C# / VB.NET) run by the .NET script host."""
-        from d365tool.jobs.script import ScriptError, ScriptStopped, script_source, stream_process
+        from d365tool.jobs.script import (
+            ScriptError,
+            ScriptStopped,
+            in_thread,
+            script_source,
+            stream_process,
+        )
         from d365tool.scripts import csharp
 
         rec = self.report.tasks[path]
@@ -1401,7 +1414,7 @@ class FlowRunner:
         )
         csharp.make_mapped_dirs(header["path_map"])
 
-        def go() -> Any:
+        def go(should_stop: Callable[[], bool]) -> Any:
             return stream_process(
                 cmd,
                 header,
@@ -1412,12 +1425,12 @@ class FlowRunner:
                 cwd=self.base_dir,
                 label=path,
                 log=lambda m: self.log(f"  {m}"),
-                stop=lambda: self.stop_requested,
+                stop=should_stop,
                 env=env,
             )
 
         try:
-            out = await asyncio.to_thread(go)
+            out = await in_thread(go, lambda: self.stop_requested)
         except ScriptStopped:
             await self.control.gate(f"task:{generic(path)}")
             raise TaskFailed("stopped") from None

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from d365tool.config import ConfigError
+from d365tool.oscompat import atomic_write_text
 from d365tool.schedule import generate
 from d365tool.schedule.cron import CronExpr
 from d365tool.schedule.spec import ScheduleSpec, build_command, log_path
@@ -182,8 +183,7 @@ def install(
     log_path(spec.name).parent.mkdir(parents=True, exist_ok=True)
     if plan.os == "macos":
         path = Path(plan.target)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(plan.content, encoding="utf-8")
+        atomic_write_text(path, plan.content)
         domain = f"gui/{_uid()}"
         run(
             ["launchctl", "bootout", f"{domain}/{generate.launchd_label(spec.name)}"],

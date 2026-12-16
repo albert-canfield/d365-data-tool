@@ -23,7 +23,8 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -150,6 +151,183 @@ def atomic_write_text(
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+@contextmanager
+def atomic_output(path: Path, *, copy_existing: bool = False) -> Iterator[Path]:
+    """A temporary path next to `path` to write a whole file to; it replaces `path` when
+    the block succeeds and is removed when it fails, so a crash or an error never leaves a
+    truncated `path`. `copy_existing` starts the temporary file as a copy of `path` (for an
+    append)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # The real extension last: some writers (openpyxl) go by it.
+    fd, name = tempfile.mkstemp(
+        prefix=f".{path.stem[:60]}.", suffix=f".part{path.suffix}", dir=path.parent
+    )
+    os.close(fd)
+    tmp = Path(name)
+    try:
+        if copy_existing and path.exists():
+            shutil.copyfile(path, tmp)
+        else:
+            tmp.unlink()
+        yield tmp
+        if tmp.exists():
+            _fsync_file(tmp)
+            replace_file(tmp, path)
+    finally:
+        try:
+            unlink_file(tmp)
+        except OSError:
+            pass
+
+
+def _fsync_file(path: Path) -> None:
+    try:
+        with path.open("rb+") as fh:
+            os.fsync(fh.fileno())
+    except OSError:
+        pass
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """`atomic_write_text` for bytes."""
+    with atomic_output(path) as tmp:
+        tmp.write_bytes(data)
+
+
+class FileLock:
+    """An exclusive, non-blocking lock on a file, held until `release()`. The operating
+    system drops it when the process ends however it ends (a crash, a kill), so a lock is
+    never left stale. A short note about the holder is kept in the file for messages."""
+
+    _OFFSET = 1 << 30  # Windows locks a byte range; past the note, so it stays readable.
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._fd: int | None = None
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def acquire(self, note: str = "") -> bool:
+        """Take the lock; False when another holder has it."""
+        if self._fd is not None:
+            return True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(20):
+            fd = os.open(long_path(self.path), os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                got = _try_lock(fd, self._OFFSET)
+            except BaseException:
+                os.close(fd)
+                raise
+            if not got:
+                os.close(fd)
+                return False
+            if not _same_file(fd, self.path):
+                # The holder before us removed the file as we opened it; lock the new one.
+                _unlock(fd, self._OFFSET)
+                os.close(fd)
+                continue
+            self._fd = fd
+            self.write_note(note)
+            return True
+        return False
+
+    def write_note(self, note: str) -> None:
+        if self._fd is None:
+            return
+        try:
+            os.ftruncate(self._fd, 0)
+            os.lseek(self._fd, 0, os.SEEK_SET)
+            os.write(self._fd, note.encode("utf-8"))
+        except OSError:
+            pass
+
+    def note(self) -> str:
+        """What the holder wrote when it took the lock ('' when unreadable)."""
+        try:
+            return self.path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def release(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        if os.name != "nt":
+            # Removed while still locked, so nobody can lock this file in between.
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            _unlock(fd, self._OFFSET)
+        finally:
+            os.close(fd)
+        if os.name == "nt":
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError:
+                pass  # another process opened it meanwhile
+
+    def __enter__(self) -> FileLock:
+        if not self.acquire():
+            raise BlockingIOError(f"{self.path} is locked")
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+def _try_lock(fd: int, offset: int) -> bool:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, offset, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    except OSError as e:
+        if e.errno in (11, 35):  # EAGAIN / EWOULDBLOCK
+            return False
+        raise
+    return True
+
+
+def _unlock(fd: int, offset: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, offset, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def _same_file(fd: int, path: Path) -> bool:
+    if os.name == "nt":
+        return True
+    try:
+        a, b = os.fstat(fd), os.stat(path)
+    except OSError:
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
 def _clear_readonly(func: Callable[..., Any], p: str, exc: BaseException) -> None:

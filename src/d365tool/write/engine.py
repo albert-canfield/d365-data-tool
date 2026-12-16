@@ -98,6 +98,30 @@ class WriteGuardError(Exception):
     """A write was refused (read-only profile, expired / unknown plan, invalid rows, ...)."""
 
 
+class ServiceUnavailable(WriteGuardError):
+    """The run stopped because the service can't be reached or used (no replies, 502 / 503
+    / 504, throttling that outlasted the retries, no access token). The run is "stopped"
+    and resumable; the batches that failed this way are sent again on resume."""
+
+
+# This many batches in a row failing only for want of the service stop the run.
+OUTAGE_BATCHES = 3
+OUTAGE_STATUS = {0, 429, 502, 503, 504}
+
+
+def _outage(outs: list[Outcome]) -> str | None:
+    """Why every record of a batch failed for want of the service, if they all did."""
+    if not outs or any(o.result != "failed" for o in outs):
+        return None
+    if any(o.code == "TokenError" for o in outs):
+        return "no access token"
+    if all((o.status or 0) in OUTAGE_STATUS for o in outs):
+        first = outs[0]
+        what = f"HTTP {first.status}" if first.status else "no reply"
+        return f"{what}: {first.message[:200]}" if first.message else what
+    return None
+
+
 class WritePlan(BaseModel):
     id: str
     profile: str
@@ -783,8 +807,34 @@ async def _run(
                 logs.log(f"stopping: {already} failed rows exceeds max_errors")
                 stop.set()
 
-        async def worker() -> None:
+        # Batches that failed only for want of the service, not yet recorded: recorded as
+        # failed once a batch gets through, left for a resume when the run stops.
+        held: list[tuple[int, list[Record], list[Outcome]]] = []
+
+        def settle(i: int, batch: list[Record], outs: list[Outcome]) -> None:
             nonlocal progress
+            store.commit_batch(run_id, i, [outcome_row(o) for o in outs])
+            _log_outcomes(logs, rows, outs, redirect)
+            failed = sum(1 for o in outs if o.result == "failed")
+            logs.log(
+                f"batch {i}: {len(outs) - failed} ok, {failed} failed; "
+                f"concurrency limit {aimd.limit}"
+            )
+            logs.flush()
+            progress += len(batch)
+            if on_progress:
+                on_progress(progress, total)
+            if failed and spec.errors.mode == "fail":
+                logs.log("stopping: errors mode is 'fail'")
+                stop.set()
+            elif max_errors is not None and failed:
+                total_failed = store.write_result_counts(run_id).get("failed", 0)
+                total_failed += failed_before
+                if total_failed > max_errors:
+                    logs.log(f"stopping: {total_failed} failed rows exceeds max_errors")
+                    stop.set()
+
+        async def worker() -> None:
             while not stop.is_set():
                 try:
                     i, batch = queue.get_nowait()
@@ -800,29 +850,31 @@ async def _run(
                     if stop.is_set():
                         return
                 outs = await ex.run_batch(batch)
-                store.commit_batch(run_id, i, [outcome_row(o) for o in outs])
-                _log_outcomes(logs, rows, outs, redirect)
-                failed = sum(1 for o in outs if o.result == "failed")
-                logs.log(
-                    f"batch {i}: {len(outs) - failed} ok, {failed} failed; "
-                    f"concurrency limit {aimd.limit}"
-                )
-                logs.flush()
-                progress += len(batch)
-                if on_progress:
-                    on_progress(progress, total)
-                if failed and spec.errors.mode == "fail":
-                    logs.log("stopping: errors mode is 'fail'")
-                    stop.set()
-                elif max_errors is not None and failed:
-                    total_failed = store.write_result_counts(run_id).get("failed", 0)
-                    total_failed += failed_before
-                    if total_failed > max_errors:
-                        logs.log(f"stopping: {total_failed} failed rows exceeds max_errors")
+                why = _outage(outs)
+                if why is not None:
+                    held.append((i, batch, outs))
+                    logs.log(f"batch {i}: every record failed ({why})")
+                    logs.flush()
+                    if len(held) >= OUTAGE_BATCHES or why == "no access token":
+                        if not halted:
+                            halted.append(
+                                ServiceUnavailable(
+                                    f"stopped: {len(held)} batch(es) in a row failed because "
+                                    f"Dataverse could not be used ({why}); resume the run "
+                                    "when it is reachable again"
+                                )
+                            )
                         stop.set()
+                    continue
+                while held:
+                    settle(*held.pop(0))
+                settle(i, batch, outs)
 
         n_workers = max(1, min(aimd.maximum, queue.qsize()))
         await asyncio.gather(*(worker() for _ in range(n_workers)))
+        if not halted:
+            while held:
+                settle(*held.pop(0))
         counts = store.write_result_counts(run_id)
         if halted:
             status = "stopped"

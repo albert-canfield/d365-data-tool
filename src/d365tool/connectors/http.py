@@ -29,10 +29,9 @@ class HttpError(Exception):
 
 
 def _retry_after(resp: httpx.Response) -> float | None:
-    try:
-        return max(0.0, float(resp.headers.get("Retry-After", "")))
-    except ValueError:
-        return None
+    from d365tool.connectors.odata import retry_after
+
+    return retry_after(resp)
 
 
 async def send(

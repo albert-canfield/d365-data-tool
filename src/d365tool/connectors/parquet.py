@@ -6,6 +6,8 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from d365tool.oscompat import replace_file
+
 
 class ParquetError(ValueError):
     pass
@@ -159,10 +161,14 @@ def write_parquet_batches(
     old = None
     target = schema
     if mode == "append" and path.exists():
-        old = pa.parquet.ParquetFile(path)
+        try:
+            old = pa.parquet.ParquetFile(path)
+        except (pa.ArrowInvalid, OSError) as e:
+            raise ParquetError(f"{path}: can't append, not a readable Parquet file: {e}") from None
         try:
             target = pa.unify_schemas([old.schema_arrow, schema], promote_options="permissive")
         except (pa.ArrowInvalid, pa.ArrowTypeError) as e:
+            old.close()
             raise ParquetError(f"{path}: can't append, the columns don't fit: {e}") from None
     tmp = path.with_name(path.name + ".part")
     try:
@@ -183,9 +189,10 @@ def write_parquet_batches(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    if old is not None:
-        old.close()
-    tmp.replace(path)
+    finally:
+        if old is not None:
+            old.close()
+    replace_file(tmp, path)
     return warnings
 
 

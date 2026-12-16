@@ -202,3 +202,66 @@ async def test_300k_file_rows_use_no_more_memory_than_30k(store, client, profile
     big = await file_volume_run(store, client, profile, tmp_path / "big", 300_000)
     assert big < PEAK_LIMIT_MB
     assert big < small * 1.15 + 2, f"peak grew with the row count: {small:.1f} -> {big:.1f} MB"
+
+
+TRANSFORM_JOB = """
+job: transform-volume
+sources:
+  people: {type: csv, path: people.csv}
+steps:
+- name: shaped
+  transform:
+    type: derived_column
+    input: people
+    columns:
+      email: LOWER(email)
+      label: "[name] + ' / ' + city"
+- name: by_city
+  transform:
+    type: conditional_split
+    input: shaped
+    outputs:
+    - {name: north, condition: "city == 'North'"}
+    default_output: other
+destinations:
+- {type: csv, from: shaped, path: out/shaped.csv}
+- {type: parquet, from: by_city.north, path: out/north.parquet}
+"""
+
+
+@pytest.mark.parametrize("rows", [30_000, pytest.param(300_000, marks=pytest.mark.slow)])
+async def test_rows_through_a_transform_to_files_with_bounded_memory(
+    store, client, profile, tmp_path, rows
+):
+    """CSV rows through transforms into CSV and Parquet files: the peak stays far below
+    what holding the rows would take (a row dict is ~0.5 KB here: ~150 MB for 300,000),
+    and at 300,000 rows (`-m slow`) at the level of 30,000."""
+    with (tmp_path / "people.csv").open("w", encoding="utf-8") as fh:
+        fh.write("id,name,email,city\n")
+        for i in range(rows):
+            fh.write(f"{i},Contoso {i:06d},Person{i}@Contoso.com,{('North', 'South')[i % 2]}\n")
+    opts = RunOptions(base_dir=tmp_path, log_root=tmp_path / "logs", chunk_rows=10_000)
+    tracemalloc.start()
+    try:
+        rep = await run_job(
+            load_job(TRANSFORM_JOB),
+            profile_name="dev",
+            profile=profile,
+            store=store,
+            client=client,
+            options=opts,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert rep.status == "ok", rep.errors
+    assert rep.sources["people"]["rows"] == rows
+    shaped, north = rep.destinations
+    assert shaped.written == rows and north.written == rows // 2
+    with (tmp_path / "out" / "shaped.csv").open(encoding="utf-8-sig") as fh:
+        assert next(fh).strip() == "id,name,email,city,label"
+        assert sum(1 for _ in fh) == rows
+    peak_mb = peak / 2**20
+    print(f"\n{rows} rows through transforms, peak traced memory {peak_mb:.1f} MB")
+    limit = 40 if rows > 100_000 else 25
+    assert peak_mb < limit, f"peak {peak_mb:.1f} MB: rows are being held in memory"

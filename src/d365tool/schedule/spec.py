@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from d365tool.config import ConfigError, data_dir, home_dir
 from d365tool.notify import NotifyConfig
+from d365tool.oscompat import atomic_write_text
 
 
 class ScheduleSpec(BaseModel):
@@ -58,7 +59,7 @@ def runs_root() -> Path:
 
 def save_spec(spec: ScheduleSpec) -> None:
     spec.created_at = spec.created_at or time.time()
-    spec.file().write_text(spec.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+    atomic_write_text(spec.file(), spec.model_dump_json(indent=2, exclude_none=True))
 
 
 def load_spec(name: str) -> ScheduleSpec:

@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from d365tool.jobs.expressions import Untranslatable, compile_expression
 from d365tool.jobs.models import Check, parse_age, sql_tables
+from d365tool.oscompat import atomic_output
 
 
 class CheckResult(BaseModel):
@@ -249,7 +250,7 @@ def _save_sample(
     path = folder / f"{safe}.csv"
     cur = con.execute(f"SELECT * FROM ({select}) LIMIT {int(check.sample)}", params)
     names = [c[0] for c in cur.description]
-    with path.open("w", newline="", encoding="utf-8") as fh:
+    with atomic_output(path) as tmp, tmp.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(names)
         while True:
