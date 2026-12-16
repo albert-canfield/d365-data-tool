@@ -2,6 +2,7 @@
 
 Each case holds `sql`, the expected `scans` (table, aggregate flag, columns, FetchXML), the
 `local` step as T-SQL and the output `columns`. Optional: `server_aggregates`, `warnings`.
+Drift fails with a diff; D365TOOL_UPDATE_GOLDEN=1 rewrites it (see snapshots.py).
 """
 
 from __future__ import annotations
@@ -9,8 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
-from fetchxml_compare import canonical, pretty
+from snapshots import LOCAL_KEYS, check, load, local_snapshot
 
 from d365tool.sql import (
     BindError,
@@ -31,32 +31,16 @@ def test_local_golden_suite_is_large_enough():
 
 @pytest.mark.parametrize("path", CASES, ids=[p.stem for p in CASES])
 def test_local_golden(path: Path, metadata):
-    case = yaml.safe_load(path.read_text(encoding="utf-8"))
+    case = load(path)
     q = translate(
         case["sql"],
         metadata,
         allow_local=True,
         server_aggregates=case.get("server_aggregates", True),
     )
-    lr = q.local_remainder
-    assert lr is not None
-    assert q.backend == ("fetchxml+sqlite" if case["scans"] else "sqlite")
-    assert len(lr.scans) == len(case["scans"])
-    for scan, want in zip(lr.scans, case["scans"], strict=True):
-        assert scan.table == want["table"]
-        assert scan.aggregate == want["aggregate"]
-        assert scan.columns == want["columns"]
-        if canonical(scan.query.fetchxml) != canonical(want["fetchxml"]):
-            pytest.fail(
-                f"FetchXML mismatch for {scan.table}\n--- expected\n{pretty(want['fetchxml'])}"
-                f"\n--- actual\n{pretty(scan.query.fetchxml)}"
-            )
-    assert lr.tsql == case["local"]
-    assert [c.name for c in q.columns] == case["columns"]
-    for fragment in case.get("warnings") or []:
-        assert any(fragment in w for w in q.warnings), q.warnings
-    if "warnings" not in case:
-        assert not q.warnings, q.warnings
+    assert q.local_remainder is not None, "the server runs this query whole"
+    assert q.backend == ("fetchxml+sqlite" if q.local_remainder.scans else "sqlite")
+    check(path, case, local_snapshot(q), LOCAL_KEYS)
 
 
 def test_strict_translate_still_refuses_local_work(metadata):

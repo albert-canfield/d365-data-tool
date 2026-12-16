@@ -1,0 +1,13 @@
+sql: SELECT title FROM incident ORDER BY prioritycode, title
+fetchxml: |
+  <fetch useraworderby="true">
+    <entity name="incident">
+      <attribute name="title" />
+      <order attribute="prioritycode" />
+      <order attribute="title" />
+    </entity>
+  </fetch>
+odata: incidents?$select=title&$orderby=prioritycode,title
+columns:
+- title: title
+warnings: []

@@ -1,0 +1,11 @@
+sql: SELECT COUNT(DISTINCT customerid) AS customers FROM incident
+fetchxml: |
+  <fetch aggregate="true">
+    <entity name="incident">
+      <attribute name="customerid" alias="customers" aggregate="countcolumn" distinct="true" />
+    </entity>
+  </fetch>
+odata: incidents?$apply=aggregate(_customerid_value with countdistinct as customers)
+columns:
+- customers: customers
+warnings: []

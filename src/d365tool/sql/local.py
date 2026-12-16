@@ -28,7 +28,7 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from d365tool.metadata.models import EntityMeta, MetadataProvider
-from d365tool.sql.binder import resolve_table
+from d365tool.sql.binder import LABELLED_TYPES, resolve_table
 from d365tool.sql.errors import BindError, SqlParseError, SqlTranslationError, UnsupportedSqlError
 from d365tool.sql.localdb import connect, create_table, to_sqlite
 from d365tool.sql.plan import LocalRemainder, OutputColumn, ServerScan, TranslatedQuery
@@ -109,6 +109,12 @@ class _Planner:
     # --- setup -------------------------------------------------------------------------
 
     def run(self, tree: exp.Query, reason: str) -> TranslatedQuery:
+        for limit in tree.find_all(exp.Limit):
+            options = limit.args.get("limit_options")
+            if options is not None and (
+                options.args.get("percent") or options.args.get("with_ties")
+            ):
+                raise UnsupportedSqlError("TOP ... PERCENT / WITH TIES is not supported")
         metas = self._resolve_tables(tree)
         names = _output_names(tree)
         try:
@@ -193,14 +199,17 @@ class _Planner:
 
     @staticmethod
     def _schema(metas: dict[str, EntityMeta]) -> dict[str, dict[str, str]]:
-        return {
-            name: {
-                a.logical_name: _NUMERIC.get(a.attribute_type, "VARCHAR")
-                for a in meta.attributes.values()
-                if a.is_valid_for_read and a.attribute_type != "Virtual"
-            }
-            for name, meta in metas.items()
-        }
+        out: dict[str, dict[str, str]] = {}
+        for name, meta in metas.items():
+            cols = out[name] = {}
+            for a in meta.attributes.values():
+                if not a.is_valid_for_read:
+                    continue
+                if a.attribute_type in LABELLED_TYPES:
+                    cols[f"{a.logical_name}name"] = "VARCHAR"
+                if a.attribute_type != "Virtual" and a.logical_name not in cols:
+                    cols[a.logical_name] = _NUMERIC.get(a.attribute_type, "VARCHAR")
+        return out
 
     @staticmethod
     def _friendly(message: str, metas: dict[str, EntityMeta]) -> str:

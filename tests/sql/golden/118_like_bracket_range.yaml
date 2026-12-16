@@ -1,0 +1,14 @@
+sql: SELECT name FROM account WHERE name LIKE '[A-C]%'
+fetchxml: |
+  <fetch>
+    <entity name="account">
+      <attribute name="name" />
+      <filter>
+        <condition attribute="name" operator="like" value="[A-C]%" />
+      </filter>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: name
+warnings: []

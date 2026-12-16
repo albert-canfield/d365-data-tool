@@ -1,0 +1,16 @@
+sql: INSERT INTO lead (subject, lastname, companyname) VALUES ('Fair', 'Smith', 'Fabrikam')
+dml:
+  action: create
+  entity: lead
+  columns:
+  - subject
+  - lastname
+  - companyname
+  read_sql: SELECT 'Fair' AS subject, 'Smith' AS lastname, 'Fabrikam' AS companyname
+scans: []
+local: SELECT 'Fair' AS subject, 'Smith' AS lastname, 'Fabrikam' AS companyname
+columns:
+- subject
+- lastname
+- companyname
+warnings: []

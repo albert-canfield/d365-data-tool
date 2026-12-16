@@ -1,0 +1,14 @@
+sql: SELECT name FROM account WHERE createdon > '2024-06-01T10:00:00Z'
+fetchxml: |
+  <fetch>
+    <entity name="account">
+      <attribute name="name" />
+      <filter>
+        <condition attribute="createdon" operator="gt" value="2024-06-01T10:00:00Z" />
+      </filter>
+    </entity>
+  </fetch>
+odata: accounts?$select=name&$filter=createdon gt 2024-06-01T10:00:00Z
+columns:
+- name: name
+warnings: []

@@ -6,7 +6,7 @@ from d365tool.sql.errors import UnsupportedSqlError
 from d365tool.sql.fetchxml import render_fetchxml
 from d365tool.sql.local import plan_local
 from d365tool.sql.odata import NotExpressible, node_path, odata_name, render_odata
-from d365tool.sql.plan import OutputColumn, QueryPlan, TranslatedQuery, pretty_xml
+from d365tool.sql.plan import FORMATTED, OutputColumn, QueryPlan, TranslatedQuery, pretty_xml
 
 _URL_UNSAFE = {"%": "%25", "&": "%26", "#": "%23", "+": "%2B"}
 
@@ -107,13 +107,20 @@ def _columns(plan: QueryPlan, with_odata: bool) -> list[OutputColumn]:
         else:
             fetch_key = f"{node.alias}.{attr.logical_name}"
             odata_path = node_path(node) + [odata_name(attr)] if with_odata else None
+        attribute = attr.logical_name if attr else None
+        attribute_type = attr.attribute_type if attr else None
+        if out.label and attr is not None:
+            fetch_key += FORMATTED
+            if odata_path:
+                odata_path[-1] += FORMATTED
+            attribute, attribute_type = f"{attr.logical_name}name", "String"
         columns.append(
             OutputColumn(
                 name=name,
                 entity=node.meta.logical_name,
                 entity_alias=node.alias,
-                attribute=attr.logical_name if attr else None,
-                attribute_type=attr.attribute_type if attr else None,
+                attribute=attribute,
+                attribute_type=attribute_type,
                 fetch_key=fetch_key,
                 odata_path=odata_path,
                 aggregate=out.aggregate,

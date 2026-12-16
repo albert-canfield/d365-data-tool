@@ -1,0 +1,15 @@
+sql: SELECT title, statecodename, prioritycodename FROM incident
+fetchxml: |
+  <fetch>
+    <entity name="incident">
+      <attribute name="title" />
+      <attribute name="statecode" />
+      <attribute name="prioritycode" />
+    </entity>
+  </fetch>
+odata: incidents?$select=title,statecode,prioritycode
+columns:
+- title: title
+- statecodename: statecode@OData.Community.Display.V1.FormattedValue
+- prioritycodename: prioritycode@OData.Community.Display.V1.FormattedValue
+warnings: []

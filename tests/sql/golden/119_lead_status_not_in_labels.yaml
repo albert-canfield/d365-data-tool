@@ -1,0 +1,17 @@
+sql: SELECT fullname FROM lead WHERE statuscode NOT IN ('New', 'Contacted')
+fetchxml: |
+  <fetch>
+    <entity name="lead">
+      <attribute name="fullname" />
+      <filter>
+        <condition attribute="statuscode" operator="not-in">
+          <value>1</value>
+          <value>2</value>
+        </condition>
+      </filter>
+    </entity>
+  </fetch>
+odata: leads?$select=fullname&$filter=statuscode ne 1 and statuscode ne 2
+columns:
+- fullname: fullname
+warnings: []

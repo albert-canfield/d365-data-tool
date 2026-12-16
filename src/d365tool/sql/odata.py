@@ -62,6 +62,8 @@ def render_odata(plan: QueryPlan) -> tuple[dict[str, str], list[str]]:
     if filter_text:
         params["$filter"] = filter_text
     if plan.sql_orders:
+        if plan.label_order:
+            raise NotExpressible("OData sorts choice and lookup columns on their values")
         orders = []
         for node, name, desc in plan.sql_orders:
             if node is None or not node.is_root:

@@ -1,0 +1,17 @@
+sql: SELECT a.name, COUNT(i.incidentid) AS cases FROM account a JOIN incident i ON i.customerid = a.accountid
+  GROUP BY a.name ORDER BY cases DESC
+fetchxml: |
+  <fetch aggregate="true">
+    <entity name="account">
+      <attribute name="name" alias="name" groupby="true" />
+      <order alias="cases" descending="true" />
+      <link-entity name="incident" from="customerid" to="accountid" link-type="inner" alias="i">
+        <attribute name="incidentid" alias="cases" aggregate="countcolumn" />
+      </link-entity>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: name
+- cases: cases
+warnings: []

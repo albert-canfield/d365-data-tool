@@ -661,6 +661,34 @@ def _dml_rows(stmt: DmlStatement, read: QueryResult) -> list[dict[str, Any]]:
     return [dict(zip(stmt.columns, r, strict=True)) for r in read.rows]
 
 
+def single_target_refs(
+    stmt: DmlStatement,
+    read_columns: list[OutputColumn],
+    provider: MetadataProvider,
+    rows: list[dict[str, Any]],
+) -> None:
+    """Values written to a lookup with several targets from a lookup with one target (e.g.
+    INSERT INTO contact (parentcustomerid) SELECT parentaccountid ...) get that target, as
+    '<entity>:<guid>', in place."""
+    for col, read in zip(stmt.columns, read_columns, strict=False):
+        allowed = stmt.typed_refs.get(col)
+        if not allowed or not read.attribute or not read.entity:
+            continue
+        try:
+            attr = provider.get_entity(read.entity).attribute(read.attribute)
+        except (UnknownEntityError, KeyError):
+            continue
+        if attr is None or not attr.is_lookup or len(attr.targets) != 1:
+            continue
+        target = attr.targets[0].lower()
+        if target not in allowed:
+            continue
+        for r in rows:
+            v = r.get(col)
+            if isinstance(v, str) and v.strip() and ":" not in v:
+                r[col] = f"{target}:{v}"
+
+
 async def plan_dml(
     name: str,
     profile: Profile,
@@ -687,6 +715,7 @@ async def plan_dml(
                 client, provider, stmt.read_sql, q, max_local_rows=max_local_rows
             )
             rows = _dml_rows(stmt, read)
+            single_target_refs(stmt, read.columns, provider, rows)
             columns, fields = split_typed_refs(stmt, rows)
             action = Action(stmt.action)
             options: dict[str, Any] = {"empty_as_null": action == Action.UPDATE}

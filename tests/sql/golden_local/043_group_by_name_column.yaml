@@ -1,0 +1,18 @@
+sql: SELECT industrycodename, COUNT(*) AS n FROM account GROUP BY industrycodename
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - industrycodename
+  fetchxml: |
+    <fetch>
+      <entity name="account">
+        <attribute name="industrycode" />
+      </entity>
+    </fetch>
+local: SELECT account.industrycodename AS industrycodename, COUNT(*) AS n FROM __t1 AS account GROUP BY
+  account.industrycodename
+columns:
+- industrycodename
+- n
+warnings: []

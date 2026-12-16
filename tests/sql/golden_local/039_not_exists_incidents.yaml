@@ -1,0 +1,29 @@
+sql: SELECT name FROM account a WHERE NOT EXISTS (SELECT 1 FROM incident i WHERE i.customerid = a.accountid)
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - customerid
+  fetchxml: |
+    <fetch>
+      <entity name="incident">
+        <attribute name="customerid" />
+      </entity>
+    </fetch>
+- table: __t2
+  aggregate: false
+  columns:
+  - accountid
+  - name
+  fetchxml: |
+    <fetch>
+      <entity name="account">
+        <attribute name="accountid" />
+        <attribute name="name" />
+      </entity>
+    </fetch>
+local: SELECT a.name AS name FROM __t2 AS a WHERE NOT EXISTS(SELECT 1 AS [1] FROM __t1 AS i WHERE i.customerid
+  = a.accountid)
+columns:
+- name
+warnings: []

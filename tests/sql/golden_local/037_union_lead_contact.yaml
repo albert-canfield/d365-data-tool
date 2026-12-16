@@ -1,0 +1,27 @@
+sql: SELECT fullname FROM lead UNION SELECT fullname FROM contact
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - fullname
+  fetchxml: |
+    <fetch>
+      <entity name="lead">
+        <attribute name="fullname" />
+      </entity>
+    </fetch>
+- table: __t2
+  aggregate: false
+  columns:
+  - fullname
+  fetchxml: |
+    <fetch>
+      <entity name="contact">
+        <attribute name="fullname" />
+      </entity>
+    </fetch>
+local: SELECT lead.fullname AS fullname FROM __t1 AS lead UNION SELECT contact.fullname AS fullname FROM
+  __t2 AS contact
+columns:
+- fullname
+warnings: []

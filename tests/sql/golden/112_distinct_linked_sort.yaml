@@ -1,0 +1,14 @@
+sql: SELECT DISTINCT a.name FROM incident i JOIN account a ON i.customerid = a.accountid ORDER BY a.name
+fetchxml: |
+  <fetch distinct="true">
+    <entity name="incident">
+      <link-entity name="account" from="accountid" to="customerid" link-type="inner" alias="a">
+        <attribute name="name" />
+        <order attribute="name" />
+      </link-entity>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: a.name
+warnings: []

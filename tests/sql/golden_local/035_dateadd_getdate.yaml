@@ -1,0 +1,19 @@
+sql: SELECT title FROM incident WHERE createdon >= DATEADD(day, -30, GETDATE())
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - title
+  - createdon
+  fetchxml: |
+    <fetch>
+      <entity name="incident">
+        <attribute name="title" />
+        <attribute name="createdon" />
+      </entity>
+    </fetch>
+local: SELECT incident.title AS title FROM __t1 AS incident WHERE incident.createdon >= DATEADD(DAY, -30,
+  GETDATE())
+columns:
+- title
+warnings: []

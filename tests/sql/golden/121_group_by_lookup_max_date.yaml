@@ -1,0 +1,17 @@
+sql: SELECT customerid, COUNT(*) AS cases, MAX(createdon) AS latest FROM incident GROUP BY customerid
+  ORDER BY cases DESC
+fetchxml: |
+  <fetch aggregate="true">
+    <entity name="incident">
+      <attribute name="customerid" alias="customerid" groupby="true" />
+      <attribute name="incidentid" alias="cases" aggregate="count" />
+      <attribute name="createdon" alias="latest" aggregate="max" />
+      <order alias="cases" descending="true" />
+    </entity>
+  </fetch>
+odata: null
+columns:
+- customerid: customerid
+- cases: cases
+- latest: latest
+warnings: []

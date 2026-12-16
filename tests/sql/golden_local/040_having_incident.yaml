@@ -1,0 +1,19 @@
+sql: SELECT prioritycode, COUNT(*) AS n FROM incident GROUP BY prioritycode HAVING COUNT(*) > 5
+scans:
+- table: __t1
+  aggregate: true
+  columns:
+  - g0
+  - a0
+  fetchxml: |
+    <fetch aggregate="true">
+      <entity name="incident">
+        <attribute name="prioritycode" alias="g0" groupby="true" />
+        <attribute name="incidentid" alias="a0" aggregate="count" />
+      </entity>
+    </fetch>
+local: SELECT __s1.g0 AS prioritycode, __s1.a0 AS n FROM __t1 AS __s1 WHERE __s1.a0 > 5
+columns:
+- prioritycode
+- n
+warnings: []

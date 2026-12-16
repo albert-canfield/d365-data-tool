@@ -1,0 +1,18 @@
+sql: SELECT title FROM incident WHERE YEAR(createdon) = 2024
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - title
+  - createdon
+  fetchxml: |
+    <fetch>
+      <entity name="incident">
+        <attribute name="title" />
+        <attribute name="createdon" />
+      </entity>
+    </fetch>
+local: SELECT incident.title AS title FROM __t1 AS incident WHERE YEAR(incident.createdon) = 2024
+columns:
+- title
+warnings: []

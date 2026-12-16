@@ -15,6 +15,7 @@ values computed by the read query are split per row by `split_typed_refs`.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -114,16 +115,27 @@ def is_dml(sql: str) -> bool:
         return False
 
 
+# sqlglot reads `DELETE TOP (n) FROM t` as a delete from a table named TOP.
+_DML_TOP = re.compile(r"^(\s*(?:UPDATE|DELETE))\s+TOP\s*\(\s*(\d+)\s*\)", re.I)
+
+
 def parse_dml(sql: str, metadata: MetadataProvider) -> DmlStatement:
+    top = _DML_TOP.match(sql)
+    if top:
+        sql = top.group(1) + sql[top.end() :]
     stmt = parse_statement(sql)
     warnings: list[str] = []
     if isinstance(stmt, exp.Insert):
         return _insert(stmt, metadata, warnings)
     if isinstance(stmt, exp.Update):
-        return _update(stmt, metadata, warnings)
-    if isinstance(stmt, exp.Delete):
-        return _delete(stmt, metadata, warnings)
-    raise UnsupportedSqlError(f"Not an INSERT, UPDATE or DELETE statement: {stmt.key.upper()}")
+        out = _update(stmt, metadata, warnings)
+    elif isinstance(stmt, exp.Delete):
+        out = _delete(stmt, metadata, warnings)
+    else:
+        raise UnsupportedSqlError(f"Not an INSERT, UPDATE or DELETE statement: {stmt.key.upper()}")
+    if top:
+        out.read_sql = f"SELECT TOP {int(top.group(2))} " + out.read_sql.removeprefix("SELECT ")
+    return out
 
 
 def _check_column(meta: EntityMeta, name: str, *, for_update: bool) -> str:

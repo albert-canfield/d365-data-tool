@@ -1,0 +1,14 @@
+sql: SELECT title FROM incident WHERE customerid IS NULL
+fetchxml: |
+  <fetch>
+    <entity name="incident">
+      <attribute name="title" />
+      <filter>
+        <condition attribute="customerid" operator="null" />
+      </filter>
+    </entity>
+  </fetch>
+odata: incidents?$select=title&$filter=_customerid_value eq null
+columns:
+- title: title
+warnings: []

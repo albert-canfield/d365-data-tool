@@ -1,0 +1,22 @@
+sql: DELETE FROM lead WHERE statecode = 2 AND createdon < '2020-01-01'
+dml:
+  action: delete
+  entity: lead
+  columns:
+  - leadid
+  read_sql: SELECT lead.leadid AS leadid FROM lead WHERE statecode = 2 AND createdon < '2020-01-01'
+fetchxml: |
+  <fetch>
+    <entity name="lead">
+      <attribute name="leadid" />
+      <filter>
+        <condition attribute="statecode" operator="eq" value="2" />
+        <condition attribute="createdon" operator="lt" value="2020-01-01" />
+      </filter>
+    </entity>
+  </fetch>
+odata: leads?$select=leadid&$filter=statecode eq 2 and createdon lt 2020-01-01T00:00:00Z
+columns:
+- leadid: leadid
+warnings:
+- OData compares date/time values without an offset as UTC; FetchXML uses the caller's time zone

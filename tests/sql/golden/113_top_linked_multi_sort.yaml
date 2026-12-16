@@ -1,0 +1,18 @@
+sql: SELECT TOP 5 a.name, i.title FROM incident i JOIN account a ON i.customerid = a.accountid ORDER BY
+  a.name, i.title
+fetchxml: |
+  <fetch top="5">
+    <entity name="incident">
+      <attribute name="title" />
+      <order entityname="a" attribute="name" />
+      <order attribute="title" />
+      <link-entity name="account" from="accountid" to="customerid" link-type="inner" alias="a">
+        <attribute name="name" />
+      </link-entity>
+    </entity>
+  </fetch>
+odata: null
+columns:
+- name: a.name
+- title: title
+warnings: []

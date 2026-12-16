@@ -31,7 +31,9 @@ from d365tool.sql.plan import (
 from d365tool.sql.values import (
     INT_TYPES,
     NUMBER_TYPES,
+    OPTION_TYPES,
     TEXT_TYPES,
+    Value,
     coerce,
     literal,
 )
@@ -81,6 +83,20 @@ _UNSUPPORTED_CLAUSES = {
     "pivots": "PIVOT",
 }
 _LOCAL = "needs local evaluation (the server cannot run it)"
+CHOICE_TYPES = OPTION_TYPES | {"Boolean"}
+# Columns with display text: `<column>name` reads it (the TDS endpoint's name columns).
+LABELLED_TYPES = CHOICE_TYPES | {"Lookup", "Customer", "Owner", "MultiSelectPicklist"}
+
+
+def name_base(meta: EntityMeta, name: str) -> AttributeMeta | None:
+    """The choice / yes-no / lookup column whose display text `name` (`<column>name`) is."""
+    low = name.lower()
+    if len(low) <= 4 or not low.endswith("name"):
+        return None
+    base = meta.attribute(low[:-4])
+    if base is None or base.attribute_type not in LABELLED_TYPES or not base.is_valid_for_read:
+        return None
+    return base
 
 
 def _is_aggregate(node: exp.Expression) -> bool:
@@ -269,7 +285,25 @@ class Binder:
             node.filter_items.append(pred)
             node.on_filter = True
 
+    def _name_column(self, col: exp.Column) -> tuple[EntityNode, AttributeMeta] | None:
+        """(node, base column) when `col` is a `<column>name` display-text column."""
+        if isinstance(col.this, exp.Star):
+            return None
+        if col.table:
+            node = next((n for n in self.nodes if n.sql_name == col.table.lower()), None)
+            if node is None:
+                return None
+            base = name_base(node.meta, col.name)
+            return (node, base) if base is not None else None
+        found = [(n, b) for n in self.nodes if (b := name_base(n.meta, col.name)) is not None]
+        if len(found) > 1:
+            options = ", ".join(f"{n.sql_name}.{col.name.lower()}" for n, _ in found)
+            raise BindError(f"Ambiguous column '{col.name}'; qualify it as one of: {options}")
+        return found[0] if found else None
+
     def _column(self, col: exp.Column) -> tuple[EntityNode, AttributeMeta]:
+        if self._name_column(col) is not None:
+            raise UnsupportedSqlError(f"The name column '{col.sql('tsql')}' here {_LOCAL}")
         name = col.name
         qualifier = col.table
         if qualifier:
@@ -319,6 +353,12 @@ class Binder:
                         f"Unknown table or alias '{expr.table}' in '{expr.sql('tsql')}'"
                     )
                 self._select_all(plan, node)
+            elif isinstance(expr, exp.Column) and (named := self._name_column(expr)):
+                node, base = named
+                node.add_attribute(base.logical_name)
+                plan.outputs.append(
+                    OutputItem(alias or f"{base.logical_name}name", node, base, label=True)
+                )
             elif isinstance(expr, exp.Column):
                 node, attr = self._column(expr)
                 node.add_attribute(attr.logical_name)
@@ -330,7 +370,12 @@ class Binder:
         node.all_attributes = True
         node.attributes = [a for a in node.attributes if a.aggregate is not None]
         for attr in node.meta.attributes.values():
-            if attr.is_valid_for_read and attr.attribute_type != "Virtual":
+            if not attr.is_valid_for_read or attr.attribute_type == "Virtual":
+                continue
+            base = name_base(node.meta, attr.logical_name)
+            if base is not None:
+                plan.outputs.append(OutputItem(attr.logical_name, node, base, label=True))
+            else:
                 plan.outputs.append(OutputItem(attr.logical_name, node, attr))
 
     def _aggregate_select(
@@ -479,6 +524,10 @@ class Binder:
         if e.find(exp.Subquery, exp.Exists, exp.Select):
             raise UnsupportedSqlError(f"Subqueries {_LOCAL}")
 
+        if isinstance(e, exp.EQ | exp.NEQ | exp.In | exp.Is):
+            labelled = self._label_condition(e, negate)
+            if labelled is not None:
+                return labelled
         if isinstance(e, exp.Like | exp.ILike):
             node, attr = self._operand_column(e.this, e)
             if attr.attribute_type not in TEXT_TYPES:
@@ -520,6 +569,43 @@ class Binder:
             raise BindError(f"'{e.sql('tsql')}' is never true in SQL; use IS NULL or IS NOT NULL")
         return Condition(node, attr, _NEGATE[op] if negate else op, [self._value(attr, right, e)])
 
+    def _label_condition(self, e: exp.Expression, negate: bool) -> Condition | None:
+        """`<choice>name = 'label'` (also <>, IN, IS NULL) as a condition on the choice value."""
+        col = e.this
+        others = list(e.expressions) if isinstance(e, exp.In) else [e.expression]
+        if isinstance(e, exp.EQ | exp.NEQ) and not isinstance(col, exp.Column):
+            col, others = e.expression, [e.this]
+        if not isinstance(col, exp.Column):
+            return None
+        named = self._name_column(col)
+        if named is None:
+            return None
+        node, base = named
+        if isinstance(e, exp.Is):
+            if not isinstance(e.expression, exp.Null):
+                return None
+            return Condition(node, base, "not-null" if negate else "null")
+        if base.attribute_type not in CHOICE_TYPES or (
+            isinstance(e, exp.In) and e.args.get("query")
+        ):
+            raise UnsupportedSqlError(f"Condition '{e.sql('tsql')}' {_LOCAL}")
+        values = []
+        for other in others:
+            text = literal(other) if isinstance(other, exp.Literal | exp.National) else None
+            if not isinstance(text, str):
+                raise UnsupportedSqlError(f"Condition '{e.sql('tsql')}' {_LOCAL}")
+            matches = {o.value for o in base.options if o.label.casefold() == text.casefold()}
+            if len(matches) != 1:
+                raise UnsupportedSqlError(f"Condition '{e.sql('tsql')}' {_LOCAL}")
+            value = matches.pop()
+            boolean = base.attribute_type == "Boolean"
+            values.append(Value("bool", bool(value)) if boolean else Value("int", value))
+        if isinstance(e, exp.In):
+            op = "not-in" if negate != bool(e.args.get("is_not") or e.args.get("negate")) else "in"
+        else:
+            op = "ne" if negate != isinstance(e, exp.NEQ) else "eq"
+        return Condition(node, base, op, values)
+
     def _column_comparison(
         self, e: exp.Expression, left: exp.Column, right: exp.Column, op: str
     ) -> Condition:
@@ -555,6 +641,7 @@ class Binder:
 
     def _order(self, plan: QueryPlan, order: exp.Order) -> None:
         resolved: list[tuple[OutputItem | None, EntityNode | None, AttributeMeta | None, bool]] = []
+        labels: list[bool] = []  # sorts on a `<column>name` (the display text)
         for ordered in order.expressions:
             desc = bool(ordered.args.get("desc"))
             e = ordered.this
@@ -567,7 +654,7 @@ class Binder:
             elif isinstance(e, exp.Column) and not e.table:
                 matches = [o for o in plan.outputs if o.name.lower() == e.name.lower()]
                 sources = {
-                    (id(o.node), o.attribute and o.attribute.logical_name, o.aggregate)
+                    (id(o.node), o.attribute and o.attribute.logical_name, o.aggregate, o.label)
                     for o in matches
                 }
                 if len(sources) == 1:
@@ -576,11 +663,14 @@ class Binder:
                 out = self._match_aggregate(plan, e)
             if out is not None:
                 resolved.append((out, out.node, out.attribute, desc))
+                labels.append(out.label)
                 continue
             if not isinstance(e, exp.Column):
                 raise UnsupportedSqlError(f"ORDER BY '{e.sql('tsql')}' {_LOCAL}")
-            node, attr = self._column(e)
+            named = None if plan.aggregate else self._name_column(e)
+            node, attr = named or self._column(e)
             resolved.append((None, node, attr, desc))
+            labels.append(named is not None)
 
         if plan.aggregate:
             for out, node, attr, desc in resolved:
@@ -603,6 +693,19 @@ class Binder:
             return
 
         items = [(node, attr, desc) for _, node, attr, desc in resolved]
+        # Dataverse sorts choice columns on their labels unless useraworderby is set (for
+        # the whole query); lookups always sort on the related record's name.
+        sorts = [(attr, label) for (_, attr, _), label in zip(items, labels, strict=True)]
+        plan.label_order = any(label or attr.is_lookup for attr, label in sorts)
+        plan.raw_order = any(
+            not label and attr.attribute_type in CHOICE_TYPES for attr, label in sorts
+        )
+        if plan.raw_order and any(
+            label and attr.attribute_type in CHOICE_TYPES for attr, label in sorts
+        ):
+            raise UnsupportedSqlError(
+                f"Sorting on one choice column's value and another's label {_LOCAL}"
+            )
         link_nodes = {id(n) for n, _, _ in items if not n.is_root}
         first_link = next((i for i, (n, _, _) in enumerate(items) if not n.is_root), len(items))
         in_place = (

@@ -18,7 +18,9 @@ from d365tool.sql import (
 )
 
 GOLDEN = Path(__file__).parent / "golden"
-CASES = sorted(GOLDEN.glob("*.yaml"))
+CASES = [
+    p for p in sorted(GOLDEN.glob("*.yaml")) if "dml" not in yaml.safe_load(p.read_text("utf-8"))
+]
 
 
 @pytest.mark.parametrize("path", CASES, ids=[p.stem for p in CASES])

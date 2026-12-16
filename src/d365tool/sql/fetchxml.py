@@ -18,6 +18,8 @@ def render_fetchxml(plan: QueryPlan) -> str:
         fetch.set("distinct", "true")
     if plan.aggregate:
         fetch.set("aggregate", "true")
+    if plan.raw_order:
+        fetch.set("useraworderby", "true")
     _entity(fetch, plan.root, plan.filter_items)
     return ET.tostring(fetch, encoding="unicode")
 

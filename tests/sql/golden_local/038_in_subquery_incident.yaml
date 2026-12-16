@@ -1,0 +1,33 @@
+sql: SELECT fullname FROM contact WHERE contactid IN (SELECT primarycontactid FROM incident WHERE prioritycode
+  = 1)
+scans:
+- table: __t1
+  aggregate: false
+  columns:
+  - primarycontactid
+  fetchxml: |
+    <fetch>
+      <entity name="incident">
+        <attribute name="primarycontactid" />
+        <filter>
+          <condition attribute="prioritycode" operator="eq" value="1" />
+        </filter>
+      </entity>
+    </fetch>
+- table: __t2
+  aggregate: false
+  columns:
+  - fullname
+  - contactid
+  fetchxml: |
+    <fetch>
+      <entity name="contact">
+        <attribute name="fullname" />
+        <attribute name="contactid" />
+      </entity>
+    </fetch>
+local: SELECT contact.fullname AS fullname FROM __t2 AS contact WHERE contact.contactid IN (SELECT incident.primarycontactid
+  AS primarycontactid FROM __t1 AS incident)
+columns:
+- fullname
+warnings: []

@@ -1,0 +1,28 @@
+sql: INSERT INTO contact (lastname, parentcustomerid) SELECT companyname, parentaccountid FROM lead WHERE
+  statecode = 1
+dml:
+  action: create
+  entity: contact
+  columns:
+  - lastname
+  - parentcustomerid
+  read_sql: SELECT companyname, parentaccountid FROM lead WHERE statecode = 1
+  typed_refs:
+    parentcustomerid:
+    - account
+    - contact
+fetchxml: |
+  <fetch>
+    <entity name="lead">
+      <attribute name="companyname" />
+      <attribute name="parentaccountid" />
+      <filter>
+        <condition attribute="statecode" operator="eq" value="1" />
+      </filter>
+    </entity>
+  </fetch>
+odata: leads?$select=companyname,_parentaccountid_value&$filter=statecode eq 1
+columns:
+- companyname: companyname
+- parentaccountid: _parentaccountid_value
+warnings: []

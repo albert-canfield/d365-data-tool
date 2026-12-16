@@ -28,8 +28,10 @@ if TYPE_CHECKING:
 LEGACY_LIMIT = 50_000
 DEFAULT_PAGE = 5_000
 FORMATTED = "@OData.Community.Display.V1.FormattedValue"
-# Dataverse sorts these on their label (lookups on the related record's name).
-_LABEL_SORTED = {"Lookup", "Customer", "Owner", "Picklist", "State", "Status", "Boolean"}
+# Dataverse sorts these on their label (lookups on the related record's name); with
+# useraworderby, choices sort on their values.
+_LOOKUPS = {"Lookup", "Customer", "Owner"}
+_CHOICES = {"Picklist", "State", "Status", "Boolean"}
 
 
 class PagingLimitError(RuntimeError):
@@ -162,6 +164,7 @@ def plan_paging(
     root = ET.fromstring(fetchxml)
     if not needs_rewrite(root):
         return None
+    label_sorted = _LOOKUPS if root.get("useraworderby") == "true" else _LOOKUPS | _CHOICES
     top_text = root.get("top", "")
     if top is None and top_text.isdigit():
         top = int(top_text)
@@ -183,7 +186,7 @@ def plan_paging(
         name = entities.get(key.alias)
         meta = lookup(name) if name else None
         attr = meta.attribute(key.attribute) if meta is not None else None
-        if attr is not None and attr.attribute_type in _LABEL_SORTED:
+        if attr is not None and attr.attribute_type in label_sorted:
             labels.add(key.column)
     return PagingPlan(ET.tostring(root, encoding="unicode"), keys, top, labels, distinct)
 
