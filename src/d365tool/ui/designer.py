@@ -475,6 +475,12 @@ class Designer:
         node = request.query_params.get("node") or None
         if request.query_params.get("panel") and request.headers.get("hx-request"):
             return await self.panel(request, op, node or "job")
+        if node and node != "job":
+            try:
+                self.node_parts(op, node)
+            except HTTPException:
+                # A stale link (the node was renamed or removed): open the job without it.
+                node = None
         g, loose = self.graph(op)
         pname, prof, perr = self.profile_for(request, op.data)
         ctx = await self.panel_ctx(request, op, node or "job") if node else None
@@ -832,7 +838,13 @@ class Designer:
             return await self.panel(
                 request, op2, node, typ=t, raw=plain, errors=validation_messages(e), oob=False
             )
-        return await self.panel(request, self.open(ref), new_node, message="Saved.")
+        resp = await self.panel(request, self.open(ref), new_node, message="Saved.")
+        if new_node != node:
+            params = {"job": ref, "node": new_node}
+            if request.query_params.get("profile"):
+                params["profile"] = request.query_params["profile"]
+            resp.headers["HX-Replace-Url"] = self.url("/jobs/edit", **params)
+        return resp
 
     def parse_script(self, form: FormData, op: Opened, old: dict[str, Any]) -> dict[str, Any]:
         """A script step's settings from the panel; the path map comes from the Files &
