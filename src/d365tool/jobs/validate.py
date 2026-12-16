@@ -316,7 +316,11 @@ def check_structure(
             for t in d.todo:
                 err(destination_label(job, i), f"TODO: {t}")
     if not job.profile or job.profile.strip() == PLACEHOLDER_PROFILE:
-        warn("job", "profile is not set; pass --profile")
+        warn(
+            "job",
+            "no environment is set in the job; it runs on the one you choose "
+            "(the environment selected in the app, or --profile on the command line)",
+        )
     if not job.enabled:
         warn("job", "enabled: false; `d365 run` needs --force")
     if job.after:
