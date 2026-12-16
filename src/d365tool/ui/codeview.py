@@ -8,6 +8,7 @@ from `d365tool.jobs.history`; every save path records them there.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 from dataclasses import asdict, dataclass
@@ -30,6 +31,7 @@ from d365tool.jobs.bundle import BundleError, bundle_name, export_bundle, import
 from d365tool.jobs.io import _yaml, write_text_atomic, yaml_load
 from d365tool.oscompat import user_path
 from d365tool.ui import yamlcomplete as yc
+from d365tool.ui.cloud import ensure_editable, off_loop
 from d365tool.ui.workspace import PathError
 
 if TYPE_CHECKING:
@@ -209,34 +211,28 @@ async def check_text(
     kind: str, text: str, base_dir: Path, *, entity_of: Any = None
 ) -> tuple[list[Problem], Any]:
     """Syntax, model and validator problems of job or flow text, with lines."""
-    doc, problems = parse(text)
-    if doc is None:
-        return problems, None
-    other = "flow" if kind == "job" else "job"
-    if kind not in doc:
-        if other in doc:
-            return [
-                Problem("error", f"This is a {other} file (it has `{other}:`).", kind, 0, 0)
-            ], None
-        return [Problem("error", f"A {kind} file starts with `{kind}: <name>`.", kind, 0, 0)], None
-    model: Any = None
-    try:
-        if kind == "job":
-            from d365tool.jobs.models import Job
-
-            model = Job.model_validate(yaml_load(text))
-        else:
-            from d365tool.jobs.flow_runner import load_flow
-
-            model = load_flow(text)
-    except ValidationError as e:
-        return _pydantic_problems(e, doc, kind), None
-    except (ValueError, TypeError) as e:
-        return [Problem("error", str(e), kind, 0, 0)], None
+    early, doc, model, problems = await asyncio.to_thread(_parse_model, kind, text)
+    if early is not None:
+        return early, None
     if kind == "job":
         from d365tool.jobs.validate import validate_job
+        from d365tool.ui.cloud import PROVIDER, cloud_inputs
 
-        findings = await validate_job(model, base_dir=base_dir, entity_of=entity_of)
+        pending = cloud_inputs(model, base_dir)
+        if pending:
+            return [
+                Problem(
+                    "warning",
+                    f"{p.name} is still downloading from {PROVIDER}; checks that read it run "
+                    "once it has arrived.",
+                    kind,
+                )
+                for p in pending
+            ], model
+        if entity_of is None:
+            findings = await off_loop(lambda: asyncio.run(validate_job(model, base_dir=base_dir)))
+        else:
+            findings = await validate_job(model, base_dir=base_dir, entity_of=entity_of)
         for f in findings:
             where, message = f.where, f.message
             head, sep, rest = message.partition(": ")
@@ -248,13 +244,45 @@ async def check_text(
         from d365tool.jobs.flow_validate import connection_kinds, validate_flow
         from d365tool.ui.flowdesigner import _load_job
 
-        findings = validate_flow(
-            model, base_dir=base_dir, connections=connection_kinds(), load_job=_load_job
+        findings = await asyncio.to_thread(
+            validate_flow,
+            model,
+            base_dir=base_dir,
+            connections=connection_kinds(),
+            load_job=_load_job,
         )
         for f in findings:
             pos = flow_where_line(doc, f.where)
             problems.append(Problem(f.level, f.message, f.where, *(pos or (None, None))))
     return problems, model
+
+
+def _parse_model(kind: str, text: str) -> tuple[list[Problem] | None, Any, Any, list[Problem]]:
+    """(problems that stop the checks or None, the parsed document, the model, problems)."""
+    doc, problems = parse(text)
+    if doc is None:
+        return problems, None, None, problems
+    other = "flow" if kind == "job" else "job"
+    if kind not in doc:
+        if other in doc:
+            msg = f"This is a {other} file (it has `{other}:`)."
+        else:
+            msg = f"A {kind} file starts with `{kind}: <name>`."
+        return [Problem("error", msg, kind, 0, 0)], doc, None, problems
+    try:
+        if kind == "job":
+            from d365tool.jobs.models import Job
+
+            model = Job.model_validate(yaml_load(text))
+        else:
+            from d365tool.jobs.flow_runner import load_flow
+
+            model = load_flow(text)
+    except ValidationError as e:
+        return _pydantic_problems(e, doc, kind), doc, None, problems
+    except (ValueError, TypeError) as e:
+        return [Problem("error", str(e), kind, 0, 0)], doc, None, problems
+    return None, doc, model, problems
 
 
 # compiled view
@@ -379,6 +407,7 @@ class CodeView:
             raise HTTPException(400, str(e)) from e
         if not path.is_file():
             raise HTTPException(404, f"No {kind} {ref}")
+        ensure_editable(path)
         return kind, ref, path
 
     def query(self, kind: str, ref: str, **extra: Any) -> str:
@@ -624,7 +653,7 @@ class CodeView:
         if what == "jobfile":
             base = path.parent
             res = []
-            for e in self.ws.jobs(self.ws.project_of(ref)):
+            for e in await off_loop(self.ws.jobs, self.ws.project_of(ref)):
                 if self.ws.is_draft(e.ref):
                     continue
                 rel = Path(_relpath(self.ws.resolve(e.ref), base)).as_posix()
@@ -674,7 +703,9 @@ class CodeView:
         _, text = await self.form_text(request)
         kind, ref, path = self.target(request)
         base = self.base(kind, ref, path)
-        problems, model = await check_text(kind, text or path.read_text(encoding="utf-8"), base)
+        if not text:
+            text = path.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
+        problems, model = await check_text(kind, text, base)
         items: list[CompiledItem] = []
         error = None
         if model is None:
@@ -712,23 +743,26 @@ class CodeView:
 
     async def history_view(self, request: Request) -> Response:
         kind, ref, path = self.target(request)
-        return self.ui.render(
-            request, "_history.html", **self.history_ctx(request, kind, ref, path)
-        )
+        ctx = await off_loop(lambda: self.history_ctx(request, kind, ref, path))
+        return self.ui.render(request, "_history.html", **ctx)
 
     async def diff_view(self, request: Request) -> Response:
         kind, ref, path = self.target(request)
         fh = history.FileHistory(path)
         a = request.query_params.get("a") or ""
         b = request.query_params.get("b") or "current"
-        try:
+
+        def load() -> tuple[Any, Any, list[Any]]:
             va = fh.get(a) if a else fh.previous()
             old = fh.text(va)
             vb = None if b == "current" else fh.get(b)
             new = fh.text(vb) if vb else fh.text("current")
+            return va, vb, history.side_by_side(old, new)
+
+        try:
+            va, vb, rows = await off_loop(load)
         except history.HistoryError as e:
             return self.ui.render(request, "_error.html", message=str(e))
-        rows = history.side_by_side(old, new)
         return self.ui.render(
             request,
             "_diff.html",
@@ -747,7 +781,7 @@ class CodeView:
         fh = history.FileHistory(path)
         try:
             v = fh.get(request.query_params.get("v") or "")
-            data = fh.read(v)
+            data = await off_loop(fh.read, v)
         except history.HistoryError as e:
             raise HTTPException(404, str(e)) from e
         name = f"{path.stem}.{v.label}{path.suffix}"
@@ -824,7 +858,7 @@ class CodeView:
         name = str(form.get("name") or "").strip() or None
         try:
             root = self.ws.project_root(self.designer.project_param(request))
-            res = export_bundle(root, version, name=name)
+            res = await off_loop(lambda: export_bundle(root, version, name=name), timeout=600)
         except BundleError as e:
             return await self.designer.workspace(request, error=f"Bundle: {e}")
         headers = {"Content-Disposition": f'attachment; filename="{bundle_name(res.manifest)}"'}
@@ -848,7 +882,7 @@ class CodeView:
         dry = str(form.get("dry") or "") == "1"
         try:
             root = self.ws.project_root(self.designer.project_param(request))
-            res = import_bundle(data, root, dry_run=dry)
+            res = await off_loop(lambda: import_bundle(data, root, dry_run=dry), timeout=600)
         except BundleError as e:
             return self.ui.render(request, "_error.html", message=str(e))
         return self.ui.render(request, "_bundle_result.html", res=res)

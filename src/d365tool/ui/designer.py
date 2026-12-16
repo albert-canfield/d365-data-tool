@@ -87,7 +87,9 @@ from d365tool.query_runner import explain_query
 from d365tool.store import open_store
 from d365tool.ui import checkforms, dag, stepforms
 from d365tool.ui.app import UI, describe_error, split_explain
+from d365tool.ui.cloud import PROVIDER, cloud_inputs, ensure_editable, ensure_local, off_loop
 from d365tool.ui.forms import FormErrors, describe, parse
+from d365tool.ui.limits import remote
 from d365tool.ui.mapping import (
     MODE_LABELS,
     MODES,
@@ -142,6 +144,7 @@ MAPPING_SAMPLE = 50
 SSIS_SUFFIXES = (".slnx", ".sln", ".dtproj", ".dtsx")
 MAX_ZIP_BYTES = 200 * 1024 * 1024
 MAX_ZIP_FILES = 5000
+SSIS_PICKER_SECONDS = 15
 WIZARD_STEPS = ("File", "Target", "Mapping", "Match", "Dry run", "Save")
 
 
@@ -160,6 +163,28 @@ async def started(t: Task, wait: float = 2.0) -> None:
     end = asyncio.get_running_loop().time() + wait
     while t.run_id is None and not t.done and asyncio.get_running_loop().time() < end:
         await asyncio.sleep(0.02)
+
+
+SECTION_SHAPES: dict[str, type] = {
+    "sources": dict,
+    "steps": list,
+    "destinations": list,
+    "post": list,
+    "todo": list,
+    "checks": list,
+    "vars": dict,
+}
+
+
+def shape_problem(data: Any) -> str | None:
+    """Why the designer can't show a job file (a section of the wrong kind), or None."""
+    if not isinstance(data, dict):
+        return "a job file must be a YAML mapping"
+    for key, kind in SECTION_SHAPES.items():
+        v = data.get(key)
+        if v is not None and not isinstance(v, kind):
+            return f"'{key}' must be a {'mapping' if kind is dict else 'list'}"
+    return None
 
 
 def breakpoints_of(form: Any) -> list[str]:
@@ -196,6 +221,11 @@ def sniff_csv(path: Path) -> dict[str, Any]:
     return opts
 
 
+async def offline_validate(job: Job, base: Path) -> list[Finding]:
+    """`validate_job` without metadata, in a worker thread (it reads the job's files)."""
+    return await off_loop(lambda: asyncio.run(validate_job(job, base_dir=base)))
+
+
 class Designer:
     def __init__(self, ui: UI, jobs_dir: Path, logs_dir: Path | None = None):
         self.ui = ui
@@ -224,11 +254,15 @@ class Designer:
         path = self.ws.resolve(ref)
         if not path.is_file():
             raise HTTPException(404, f"No job {ref}")
+        ensure_editable(path)
         try:
             doc = JobDocument.open(path)
         except Exception as e:
             raise HTTPException(400, f"{ref}: not valid YAML: {e}") from e
         op = Opened(ref, path, doc, doc.plain(), None)
+        problem = shape_problem(op.data)
+        if problem:
+            raise HTTPException(400, f"{ref}: {problem}; fix it in the Code view.")
         try:
             op.job = doc.job()
         except (ValidationError, ValueError) as e:
@@ -250,19 +284,25 @@ class Designer:
         return resolved, profiles[resolved], None
 
     async def entity_meta(self, pname: str, prof: Profile, entity: str) -> EntityMeta:
-        with open_store(pname) as store:
-            async with self.ui.client_factory(prof) as client:
-                return await MetadataCache(client, store).get(entity)
+        async def get() -> EntityMeta:
+            with open_store(pname) as store:
+                async with self.ui.client_factory(prof) as client:
+                    return await MetadataCache(client, store).get(entity)
+
+        return await remote(get())
 
     def fetcher(self, job: Job, pname: str | None, prof: Profile | None) -> Any:
         if pname is None or prof is None:
             return None
 
         async def fetch(name: str, src: DataverseSource, n: int) -> Any:
-            with open_store(pname) as store:
-                async with self.ui.client_factory(prof) as client:
-                    cache = MetadataCache(client, store)
-                    return await fetch_dataverse_rows(job, src, client, cache, n)
+            async def go() -> Any:
+                with open_store(pname) as store:
+                    async with self.ui.client_factory(prof) as client:
+                        cache = MetadataCache(client, store)
+                        return await fetch_dataverse_rows(job, src, client, cache, n)
+
+            return await remote(go())
 
         return fetch
 
@@ -316,29 +356,44 @@ class Designer:
             project = self.project_param(request)
         except HTTPException as e:
             project, error = None, error or str(e.detail)
-        entries = self.ws.jobs(project) + self.ws.flows(project)
-        entries.sort(key=lambda e: (e.name.lower(), e.kind))
         pname0, _, _ = self.profile_for(request, None)
-        names = {e.profile for e in entries if e.profile} | ({pname0} if pname0 else set())
-        runs = self.last_runs(names)
-        rows = [(e, runs.get((e.profile or pname0 or "", e.name))) for e in entries]
-        pname, _, _ = self.profile_for(request, None)
         root = self.ws.project_root(project)
-        settings = None
-        if project:
-            self.ws.registry.touch(project)
+
+        def gather() -> tuple[Any, ...]:
+            entries = self.ws.jobs(project) + self.ws.flows(project)
+            entries.sort(key=lambda e: (e.name.lower(), e.kind))
+            names = {e.profile for e in entries if e.profile} | ({pname0} if pname0 else set())
+            runs = self.last_runs(names)
+            rows = [(e, runs.get((e.profile or pname0 or "", e.name))) for e in entries]
+            settings, serr = None, None
+            if project:
+                self.ws.registry.touch(project)
+                try:
+                    settings = projects.load_settings(root)
+                except projects.ProjectError as e:
+                    serr = str(e)
+            return rows, settings, serr, self.project_list(), root.is_dir()
+
+        rows, settings, serr, plist, exists = await off_loop(gather)
+        picker = self.ui.templates.env.globals.get("ssis_picker")
+        ssis_sp = None
+        if callable(picker):
             try:
-                settings = projects.load_settings(root)
-            except projects.ProjectError as e:
-                error = error or str(e)
-        plist = self.project_list()
+                ssis_sp = await off_loop(picker, timeout=SSIS_PICKER_SECONDS)
+            except HTTPException:
+                # A slow first scan keeps going in the background; searching finds it.
+                ssis_sp = {"results": [], "total": 0, "truncated": True, "roots": []}
+        error = error or serr
+        pname = pname0
         return self.render(
             request,
             "jobs.html",
             rows=rows,
             root=str(root),
             jobs_root=str(self.ws.root),
-            exists=root.is_dir(),
+            exists=exists,
+            cloud=sum(1 for e, _ in rows if e.cloud),
+            ssis_sp=ssis_sp,
             error=error or request.query_params.get("error"),
             profile=pname,
             project=project,
@@ -627,7 +682,7 @@ class Designer:
             "message": message,
             "ref": op.ref,
             "tables": self.tables(op),
-            "files": self.ws.data_files(self.ws.base_dir(op.ref), ref=op.ref),
+            "files": await off_loop(self.ws.data_files, self.ws.base_dir(op.ref), op.ref),
             "profiles": list(load_profiles()),
             "meta": None,
             "meta_error": None,
@@ -676,8 +731,11 @@ class Designer:
         key = (op.ref, op.doc.original)
         hit = self._structures.get(key)
         if hit is None:
+            base = self.ws.base_dir(op.ref)
+            if cloud_inputs(op.job, base):
+                return Structure()  # column names come once the files have downloaded
             try:
-                _, hit = check_structure(op.job, base_dir=self.ws.base_dir(op.ref))
+                _, hit = check_structure(op.job, base_dir=base)
             except Exception:
                 hit = Structure()
             self._structures = {key: hit}
@@ -687,7 +745,7 @@ class Designer:
         self, request: Request, op: Opened, tables: list[str]
     ) -> dict[str, list[str]]:
         """Columns of `tables` for column pickers: the offline check, else a preview."""
-        st = self.structure(op)
+        st = await off_loop(self.structure, op)
         out: dict[str, list[str]] = {}
         for t in tables:
             cols = st.columns.get(t.lower()) if st else None
@@ -919,7 +977,7 @@ class Designer:
                 return self.render(
                     request, "_error.html", message="Add a source first: a step reads a table."
                 )
-            st = self.structure(op)
+            st = await off_loop(self.structure, op)
             cols = st.columns.get(last.lower()) if st else None
             if what == "script":
                 name = unique("script", tables)
@@ -1055,7 +1113,9 @@ class Designer:
         if prof is None or pname is None:
             return self.render(request, "_error.html", message=perr or "No profile")
         try:
-            text = await explain_query(pname, prof, sql, client_factory=self.ui.client_factory)
+            text = await remote(
+                explain_query(pname, prof, sql, client_factory=self.ui.client_factory)
+            )
         except Exception as e:
             return self.render(request, "_error.html", message=describe_error(e))
         return self.render(request, "_explain.html", text=text, parts=split_explain(text))
@@ -1152,13 +1212,26 @@ class Designer:
             pname, prof, perr = self.profile_for(request, op.data)
             offline = bool(form.get("offline")) or prof is None
             base = self.ws.base_dir(ref)
-            if offline:
+            pending = cloud_inputs(op.job, base)
+            if pending:
+                findings = [
+                    Finding(
+                        level="warning",
+                        where="job",
+                        message=f"{p.name} is still downloading from {PROVIDER}; validate "
+                        "again once it has arrived.",
+                    )
+                    for p in pending
+                ]
+            elif offline:
                 if perr and not form.get("offline"):
                     notes.append(f"Metadata checks skipped: {perr}")
-                findings = await validate_job(op.job, base_dir=base)
+                findings = await offline_validate(op.job, base)
             else:
                 assert pname is not None and prof is not None
-                try:
+                job = op.job
+
+                async def deep() -> list[Finding]:
                     with open_store(pname) as store:
                         async with self.ui.client_factory(prof) as client:
                             cache = MetadataCache(client, store)
@@ -1169,13 +1242,14 @@ class Designer:
                                 except UnknownEntityError:
                                     return None
 
-                            findings = await validate_job(
-                                op.job, base_dir=base, entity_of=entity_of
-                            )
+                            return await validate_job(job, base_dir=base, entity_of=entity_of)
+
+                try:
+                    findings = await remote(deep())
                     notes.append(f"Checked against profile '{pname}' metadata.")
                 except Exception as e:
                     notes.append(f"Metadata checks skipped: {describe_error(e)}")
-                    findings = await validate_job(op.job, base_dir=base)
+                    findings = await offline_validate(op.job, base)
         g, loose = self.graph(op, findings)
         by_node: list[tuple[dag.Node, list[str], list[str]]] = [
             (n, n.errors, n.warnings) for n in g.real_nodes() if n.errors or n.warnings
@@ -1306,8 +1380,9 @@ class Designer:
         path = self.ws.resolve(ref)
         if not path.is_file():
             raise HTTPException(404, f"No job {ref}")
+        ensure_local(path)
         return Response(
-            path.read_bytes(),
+            await off_loop(path.read_bytes),
             media_type="application/x-yaml; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
         )
@@ -1319,9 +1394,13 @@ class Designer:
         rows: list[tuple[str, str, str | None]] = []
         if prof is not None and pname is not None:
             try:
-                with open_store(pname) as store:
-                    async with self.ui.client_factory(prof) as client:
-                        rows = await MetadataCache(client, store).list_entities()
+
+                async def listing() -> list[tuple[str, str, str | None]]:
+                    with open_store(pname) as store:
+                        async with self.ui.client_factory(prof) as client:
+                            return await MetadataCache(client, store).list_entities()
+
+                rows = await remote(listing())
             except Exception:
                 rows = []
         return self.render(request, "_options.html", options=[(r[0], r[2] or "") for r in rows])
@@ -1349,7 +1428,7 @@ class Designer:
         job = request.query_params.get("job")
         ref = self.ref(request) if job else None
         try:
-            rel = self.ws.save_upload(f.filename, await f.read(), ref=ref)
+            rel = await off_loop(self.ws.save_upload, f.filename, await f.read(), ref)
         except PathError as e:
             return self.render(request, "_error.html", message=str(e))
         shown = rel
@@ -1486,7 +1565,7 @@ class Designer:
             request,
             "wizard.html",
             step=0,
-            files=self.ws.data_files(),
+            files=await off_loop(self.ws.data_files),
             error=error,
             profile=pname,
             status=400 if error else 200,
@@ -1497,7 +1576,7 @@ class Designer:
         f = form.get("file")
         try:
             if isinstance(f, UploadFile) and f.filename:
-                rel = self.ws.save_upload(f.filename, await f.read())
+                rel = await off_loop(self.ws.save_upload, f.filename, await f.read())
             else:
                 rel = str(form.get("path") or "")
                 if not rel:
@@ -1509,7 +1588,8 @@ class Designer:
             return await self.wizard(request, error=str(e))
         src: dict[str, Any]
         if path.suffix.lower() == ".csv":
-            src = {"type": "csv", "path": rel, **sniff_csv(path)}
+            ensure_local(path)
+            src = {"type": "csv", "path": rel, **(await off_loop(sniff_csv, path))}
         else:
             src = {"type": "xlsx", "path": rel}
         pname, _, _ = self.profile_for(request, None)

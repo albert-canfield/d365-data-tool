@@ -328,6 +328,12 @@ def counts(folder: Path, max_files: int = 500, max_depth: int = 4) -> dict[str, 
 
 
 def _kind(p: Path) -> str | None:
+    from d365tool.oscompat import is_dataless, request_download
+
+    if is_dataless(p):
+        # Cloud-only (iCloud, OneDrive): reading it would wait for the download.
+        request_download(p.parent)
+        return None
     try:
         with p.open(encoding="utf-8") as f:
             head = f.read(4096)

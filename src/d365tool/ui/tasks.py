@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import secrets
 import threading
 import time
@@ -19,6 +20,7 @@ from d365tool.jobs.runner import JobRefused, JobReport, RunOptions, run_job
 from d365tool.store import open_store
 
 MAX_EVENTS = 400
+log = logging.getLogger("d365tool.ui")
 KEEP_TASKS = 50
 
 
@@ -130,7 +132,8 @@ class Tasks:
             except JobRefused as e:
                 task.error = str(e)
                 task.status = "refused"
-            except Exception as e:  # surfaced on the page
+            except BaseException as e:  # noqa: BLE001 - surfaced on the page
+                log.warning("%s of %s failed", kind, ref, exc_info=e)
                 task.error = f"{type(e).__name__}: {e}"
                 task.status = "error"
             finally:

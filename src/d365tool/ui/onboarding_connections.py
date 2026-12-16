@@ -26,6 +26,7 @@ from d365tool.config import (
 )
 from d365tool.ui import dataconn as dcf
 from d365tool.ui import onboarding_profiles as op
+from d365tool.ui.limits import remote
 from d365tool.ui.shell import set_env_type, stored_env_type
 
 if TYPE_CHECKING:
@@ -231,7 +232,7 @@ class Connections:
                 msg = f"Connected as {info.get('fullname') or info.get('user_id') or '?'}"
             else:
                 info = None
-                msg = await self._odata_probe(prof)
+                msg = await remote(self._odata_probe(prof))
         except Exception as e:
             err = describe_error(e)
             if not prof.from_env:
@@ -417,7 +418,11 @@ class Connections:
         try:
             if name not in load_data_connections():
                 raise ConfigError(f"No data connection named '{name}'")
-            msg = await test_data_connection(name, transport=self.http_transport)
+            msg = await remote(
+                test_data_connection(name, transport=self.http_transport),
+                "The connection",
+                seconds=90,
+            )
         except Exception as e:
             message = _msg(e)
             dcf.record_test(name, False, message)

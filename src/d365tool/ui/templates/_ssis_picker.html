@@ -1,6 +1,6 @@
 {% from "_ui.html" import icon %}
 {# Import SSIS panel body (ui/ssisimport.py): searchable picker, browse / upload / drop, preview. #}
-{% set sp = ssis_picker() if ssis_picker is defined else {'results': [], 'total': 0, 'truncated': False, 'roots': []} %}
+{% set sp = ssis_sp if ssis_sp is defined and ssis_sp else ssis_picker() if ssis_picker is defined else {'results': [], 'total': 0, 'truncated': False, 'roots': []} %}
 <div class="ssis-picker" data-ssis-picker data-drop>
   <form id="ssis-pick" class="stack" hx-post="/jobs/ssis/preview" hx-target="#ssis-out" hx-trigger="ssis-pick">
     <input type="hidden" name="csrf" value="{{ csrf }}">

@@ -30,6 +30,7 @@ from d365tool.config import (
 from d365tool.mcp import access, catalog, http, snippets
 from d365tool.mcp import writes as mcp_writes
 from d365tool.store import open_mcp_store
+from d365tool.ui.cloud import off_loop
 
 if TYPE_CHECKING:
     from d365tool.ui.app import UI
@@ -470,17 +471,20 @@ class McpPage:
 
     async def log(self, request: Request) -> Response:
         s, error = self._settings()
-        pruned = self._prune(s)
-        return self.ui.render(
-            request, "mcp_log.html", s=s, error=error, pruned=pruned, **self._log_ctx(request)
-        )
+        pruned = await off_loop(self._prune, s)
+        ctx = await off_loop(self._log_ctx, request)
+        return self.ui.render(request, "mcp_log.html", s=s, error=error, pruned=pruned, **ctx)
 
     async def log_rows(self, request: Request) -> Response:
-        return self.ui.render(request, "_mcp_log_rows.html", **self._log_ctx(request))
+        ctx = await off_loop(self._log_ctx, request)
+        return self.ui.render(request, "_mcp_log_rows.html", **ctx)
 
     async def log_detail(self, request: Request) -> Response:
-        with open_mcp_store() as store:
-            r = store.get_mcp_call(request.path_params["call_id"])
+        def get() -> dict[str, Any] | None:
+            with open_mcp_store() as store:
+                return store.get_mcp_call(request.path_params["call_id"])
+
+        r = await off_loop(get)
         if r is None:
             raise HTTPException(404, "No such call")
         row = self._row(r)
@@ -493,8 +497,12 @@ class McpPage:
 
     async def log_csv(self, request: Request) -> Response:
         f = self._filters(request.query_params)
-        with open_mcp_store() as store:
-            rows = store.query_mcp_audit(f, CSV_MAX, 0)
+
+        def query() -> list[dict[str, Any]]:
+            with open_mcp_store() as store:
+                return store.query_mcp_audit(f, CSV_MAX, 0)
+
+        rows = await off_loop(query)
         buf = io.StringIO(newline="")
         w = csv.writer(buf)
         w.writerow(CSV_COLUMNS)
@@ -535,5 +543,5 @@ class McpPage:
         except ValueError:
             return self.ui.error(request, "Retention must be a number of days from 1 to 3650.")
         self._save(new)
-        self._prune(new)
+        await off_loop(self._prune, new)
         return _redirect(request, "/integrations/mcp/log")

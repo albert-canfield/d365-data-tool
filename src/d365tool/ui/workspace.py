@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -18,7 +20,7 @@ from typing import Any
 import yaml
 
 from d365tool.jobs.io import JobDocument, yaml_load
-from d365tool.oscompat import safe_name
+from d365tool.oscompat import is_dataless, request_download, safe_name
 from d365tool.projects import PROJECT_FILE, ProjectEntry, Registry
 
 JOB_SUFFIXES = (".yaml", ".yml")
@@ -30,6 +32,10 @@ MAX_FILES = 500
 MAX_UPLOAD = 100 * 1024 * 1024
 JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$")
 PROJECT_PREFIX = "@"
+CLOUD_NOTE = "in iCloud — downloading" if sys.platform == "darwin" else "cloud only — downloading"
+
+
+CLOUD = object()
 
 
 class PathError(ValueError):
@@ -45,12 +51,15 @@ class JobEntry:
     profile: str | None
     error: str | None = None
     kind: str = "job"  # job / flow
+    cloud: bool = False  # a cloud-only file still downloading (not read yet)
 
 
 class Workspace:
     def __init__(self, root: Path, registry: Registry | None = None):
         self.root = root.expanduser().resolve()
         self.registry = registry or Registry()
+        self._parsed: dict[str, tuple[tuple[int, int], Any]] = {}
+        self._parsed_lock = threading.Lock()
 
     # projects
 
@@ -174,7 +183,10 @@ class Workspace:
                     continue
                 if p.is_dir():
                     if depth < MAX_DEPTH and p.name != "logs":
-                        walk(p, depth + 1)
+                        if is_dataless(p):
+                            request_download(p)
+                        else:
+                            walk(p, depth + 1)
                 elif p.suffix.lower() in suffixes and p.name != PROJECT_FILE:
                     out.append(p)
 
@@ -198,11 +210,15 @@ class Workspace:
             if kind == "flow" and p.parent.name == "environments" and p.parent.parent == root:
                 continue
             ref = pre + p.relative_to(root).as_posix()
-            try:
-                data = yaml_load(p.read_text(encoding="utf-8"))
-            except (OSError, yaml.YAMLError, UnicodeDecodeError) as e:
+            data = self._parse(p)
+            if data is CLOUD:
+                request_download(p.parent)
                 if kind == "job":
-                    out.append(JobEntry(ref, p.stem, None, False, None, f"unreadable: {e}"))
+                    out.append(JobEntry(ref, p.stem, None, True, None, CLOUD_NOTE, cloud=True))
+                continue
+            if isinstance(data, Exception):
+                if kind == "job":
+                    out.append(JobEntry(ref, p.stem, None, False, None, f"unreadable: {data}"))
                 continue
             if not isinstance(data, dict):
                 continue
@@ -221,6 +237,32 @@ class Workspace:
                 )
             )
         return out
+
+    def _parse(self, path: Path) -> Any:
+        """A YAML file's data (cached until it changes), the exception reading it raised, or
+        CLOUD for a cloud-only file, which is never read here (that would block until it
+        downloads)."""
+        try:
+            st = path.stat()
+        except OSError as e:
+            return e
+        if is_dataless(path):
+            return CLOUD
+        key, stamp = str(path), (st.st_mtime_ns, st.st_size)
+        with self._parsed_lock:
+            hit = self._parsed.get(key)
+        if hit is not None and hit[0] == stamp:
+            return hit[1]
+        data: Any
+        try:
+            data = yaml_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError, UnicodeDecodeError, ValueError, RecursionError) as e:
+            data = e
+        with self._parsed_lock:
+            if len(self._parsed) > 4 * MAX_FILES:
+                self._parsed.clear()
+            self._parsed[key] = (stamp, data)
+        return data
 
     def jobs(self, project: str | None = None) -> list[JobEntry]:
         return self._entries(project, "job")

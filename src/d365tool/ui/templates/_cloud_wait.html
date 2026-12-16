@@ -1,0 +1,14 @@
+{% if replay and not gave_up %}
+<div class="msg info cloud-wait" role="status" hx-get="{{ replay }}" hx-trigger="load delay:{{ retry }}s" hx-swap="outerHTML" hx-headers='{"X-Cloud-Wait": "{{ next_try }}"}'>
+  <span class="spinner" aria-hidden="true"></span> <strong>{{ name }}</strong> is still downloading from {{ provider }}… It opens here by itself when it arrives.
+</div>
+{% elif gave_up %}
+<div class="msg warn cloud-wait" role="alert">
+  <strong>{{ name }}</strong> has not downloaded from {{ provider }} yet. Check that {{ provider }} is syncing, then try again.
+</div>
+{% else %}
+<div class="msg info cloud-wait" role="status">
+  <strong>{{ name }}</strong> is still downloading from {{ provider }}. Send it again in a moment:
+  <span hx-get="/cloud/status/{{ token }}" hx-trigger="every {{ retry }}s" hx-swap="innerHTML">waiting…</span>
+</div>
+{% endif %}

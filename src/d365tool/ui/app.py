@@ -35,6 +35,7 @@ from d365tool.jobs.control import mark_interrupted
 from d365tool.mcp.server import compact_entity
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import UnknownEntityError
+from d365tool.oscompat import is_dataless
 from d365tool.query_runner import (
     QueryProgress,
     explain_query,
@@ -44,9 +45,11 @@ from d365tool.query_runner import (
 )
 from d365tool.sql import SqlTranslationError
 from d365tool.store import open_store
-from d365tool.ui import errors, fieldhelp, shell
+from d365tool.ui import cloud, errors, fieldhelp, shell
+from d365tool.ui.limits import QUERY_SECONDS, page_deadline, remote
 from d365tool.ui.querytasks import QueryTask, QueryTasks
 from d365tool.ui.runview import Resumes, detail_context, list_context
+from d365tool.ui.timing import RequestTiming
 
 HERE = Path(__file__).parent
 PREVIEW_ROWS = 500
@@ -110,6 +113,7 @@ class UI:
         self.templates.env.globals["status_class"] = shell.STATUS_CLASS
         self.templates.env.globals["asset"] = asset_url
         self.templates.env.globals["help_entry"] = fieldhelp.help_for
+        self.templates.env.globals["cloud_provider"] = cloud.PROVIDER
         self.running_tasks: Callable[[], int] = lambda: 0
         self.query_tasks = QueryTasks()
         self.resumes = Resumes()
@@ -200,7 +204,9 @@ class UI:
             await self.check_csrf(request)
         try:
             name, prof = self.resolve(request.query_params.get("profile"))
-            rows = await self._cache_op(name, prof, lambda c: c.list_entities(refresh=refresh))
+            rows = await remote(
+                self._cache_op(name, prof, lambda c: c.list_entities(refresh=refresh))
+            )
         except Exception as e:
             return self.error(request, describe_error(e))
         hits = [r for r in rows if not q or any(q in (x or "").lower() for x in r)]
@@ -240,7 +246,7 @@ class UI:
                 ]
                 return data
 
-            data = await self._cache_op(name, prof, go)
+            data = await remote(self._cache_op(name, prof, go))
         except Exception as e:
             return self.error(request, describe_error(e))
         return self.render(request, "_entity.html", profile=name, e=data)
@@ -267,7 +273,7 @@ class UI:
     async def explain(self, request: Request) -> Response:
         try:
             name, prof, sql = await self._query_args(request)
-            text = await explain_query(name, prof, sql, client_factory=self.client_factory)
+            text = await remote(explain_query(name, prof, sql, client_factory=self.client_factory))
         except HTTPException:
             raise
         except Exception as e:
@@ -279,8 +285,11 @@ class UI:
             return await self.run_background(request)
         try:
             name, prof, sql = await self._query_args(request)
-            res = await run_query(
-                name, prof, sql, max_rows=PREVIEW_ROWS, client_factory=self.client_factory
+            res = await remote(
+                run_query(
+                    name, prof, sql, max_rows=PREVIEW_ROWS, client_factory=self.client_factory
+                ),
+                seconds=QUERY_SECONDS,
             )
         except HTTPException:
             raise
@@ -360,7 +369,9 @@ class UI:
 
     async def query_cancel(self, request: Request) -> Response:
         await self.check_csrf(request)
-        t = self.query_tasks.cancel(request.path_params["task_id"], "stopped")
+        t = await asyncio.to_thread(
+            self.query_tasks.cancel, request.path_params["task_id"], "stopped"
+        )
         if t is None:
             raise HTTPException(404, "No such query")
         return self.query_task_view(request, t)
@@ -398,9 +409,13 @@ class UI:
             name, _ = self._runs_profile(request)
         except ConfigError as e:
             return self.render(request, "runs.html", profile=None, error=str(e), runs=[])
-        with open_store(name) as store:
-            mark_interrupted(store)
-            ctx = list_context(store, name, self.resumes)
+
+        def gather() -> dict[str, Any]:
+            with open_store(name) as store:
+                mark_interrupted(store)
+                return list_context(store, name, self.resumes)
+
+        ctx = await cloud.off_loop(gather)
         return self.render(request, "runs.html", profile=name, error=None, **ctx)
 
     async def run_detail(self, request: Request) -> Response:
@@ -409,17 +424,22 @@ class UI:
             name, _ = self._runs_profile(request)
         except ConfigError as e:
             raise HTTPException(404, str(e)) from e
+        ev_page = _int(request.query_params.get("ev_page"), 1)
+        ops_page = max(1, _int(request.query_params.get("ops_page"), 1))
+        rej_page = max(1, _int(request.query_params.get("rej_page"), 1))
+        ctx = await cloud.off_loop(self._run_detail_ctx, name, run_id, ev_page, ops_page, rej_page)
+        return self.render(request, "run_detail.html", profile=name, **ctx)
+
+    def _run_detail_ctx(
+        self, name: str, run_id: int, ev_page: int, ops_page: int, rej_page: int
+    ) -> dict[str, Any]:
         with open_store(name) as store:
             mark_interrupted(store)
             run = store.get_run(run_id)
             if run is None:
                 raise HTTPException(404, f"No run {run_id}")
-            live = detail_context(
-                store, run, name, self.resumes, _int(request.query_params.get("ev_page"), 1)
-            )
+            live = detail_context(store, run, name, self.resumes, ev_page)
             wr = store.get_write_run(run_id)
-            ops_page = max(1, _int(request.query_params.get("ops_page"), 1))
-            rej_page = max(1, _int(request.query_params.get("rej_page"), 1))
             ops: list[dict[str, Any]] = []
             ops_total = 0
             if wr:
@@ -441,14 +461,11 @@ class UI:
         log_dir = Path(wr["log_dir"]) if wr else None
         if log_dir and log_dir.is_dir():
             files = [f for f in RUN_FILES if (log_dir / f).is_file()]
-            if "rejected.csv" in files:
+            if "rejected.csv" in files and not is_dataless(log_dir / "rejected.csv"):
                 rej_cols, rej_rows, rej_total = read_csv_page(
                     log_dir / "rejected.csv", rej_page, PAGE_SIZE
                 )
-        return self.render(
-            request,
-            "run_detail.html",
-            profile=name,
+        return dict(
             run=run,
             wr=wr,
             summary=summary,
@@ -469,9 +486,16 @@ class UI:
         fname = request.path_params["fname"]
         if fname not in RUN_FILES:
             raise HTTPException(404, "No such file")
-        name, _ = self._runs_profile(request)
-        with open_store(name) as store:
-            wr = store.get_write_run(run_id)
+        try:
+            name, _ = self._runs_profile(request)
+        except ConfigError as e:
+            raise HTTPException(404, str(e)) from e
+
+        def write_run() -> Any:
+            with open_store(name) as store:
+                return store.get_write_run(run_id)
+
+        wr = await cloud.off_loop(write_run)
         if not wr:
             raise HTTPException(404, "Run has no log folder")
         base = Path(wr["log_dir"]).resolve()
@@ -516,6 +540,10 @@ def read_csv_page(path: Path, page: int, size: int) -> tuple[list[str], list[lis
 
 
 async def whoami_info(factory: ClientFactory, prof: Profile) -> dict[str, str | None]:
+    return await remote(_whoami_info(factory, prof))
+
+
+async def _whoami_info(factory: ClientFactory, prof: Profile) -> dict[str, str | None]:
     async with factory(prof) as client:
         who = await client.whoami()
         info: dict[str, str | None] = {
@@ -612,6 +640,8 @@ def create_app(
 
     async def http_error(request: Request, exc: Exception) -> Response:
         assert isinstance(exc, HTTPException)
+        if isinstance(exc, cloud.StillDownloading):
+            return cloud.waiting_response(ui, request, exc)
         return HTMLResponse(
             f"<!doctype html><title>Error</title><p>{exc.status_code}: "
             f"{_escape(str(exc.detail))}</p>",
@@ -647,11 +677,13 @@ def create_app(
         *QueryTools(ui, designer.ws).routes(),
         *Schedules(ui, designer).routes(),
         *McpPage(ui, designer).routes(),
+        *cloud.routes(ui),
         Mount("/static", StaticFiles(directory=str(HERE / "static")), name="static"),
     ]
     app = Starlette(
-        routes=routes,
+        routes=page_deadline(routes),
         middleware=[
+            Middleware(RequestTiming),
             Middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS + (allowed_hosts or [])),
             Middleware(WelcomeRedirect),
         ],
