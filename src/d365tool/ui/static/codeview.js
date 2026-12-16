@@ -141,6 +141,8 @@
           });
         });
         if (deep) setStatus(null);
+        var cp = document.getElementById("cp-compiled");
+        if (cp && !cp.hidden && !r.syntax) compiledSoon();
         done(anns);
       }).catch(function () { done([]); });
     };
@@ -215,7 +217,7 @@
       });
       window.addEventListener("focus", function () { reload(false); });
       var ctab = document.getElementById("ctab-compiled");
-      if (ctab) ctab.addEventListener("click", compiled);
+      if (ctab) ctab.addEventListener("click", function () { compiled(false); });
       listEl.addEventListener("click", function (ev) {
         var a = ev.target.closest("[data-line]");
         if (!a || !cmi) return;
@@ -374,9 +376,10 @@
       }).catch(function () { reloading = false; });
     }
 
-    function compiled() {
+    var compiledSoon = debounce(function () { compiled(true); }, 300);
+    function compiled(quiet) {
       var box = document.getElementById("cv-compiled");
-      box.innerHTML = '<p class="muted small"><span class="spinner"></span>Compiling…</p>';
+      if (!quiet) box.innerHTML = '<p class="muted small"><span class="spinner"></span>Compiling…</p>';
       post("/jobs/code/compiled?" + q, { text: value() }, true).then(function (html) {
         box.innerHTML = html;
         if (!window.CodeMirror || !CodeMirror.runMode) return;
