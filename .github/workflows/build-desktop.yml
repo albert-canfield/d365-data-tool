@@ -8,9 +8,16 @@ permissions:
 
 jobs:
   macos:
-    name: macOS
-    # Apple silicon; the app is built for the runner's architecture.
-    runs-on: macos-latest
+    name: macOS ${{ matrix.arch }}
+    # The app is built for the runner's architecture.
+    strategy:
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -26,10 +33,17 @@ jobs:
           MACOS_NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
         run: packaging/build_macos.sh
 
+      - name: Zip the app
+        run: |
+          VERSION="$(uv run --no-sync python -c 'import d365tool; print(d365tool.__version__)')"
+          ditto -c -k --keepParent "dist/D365 Data Tools.app" "dist/D365DataTools-$VERSION-macos-${{ matrix.arch }}.app.zip"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: D365DataTools-macos-${{ runner.arch }}
-          path: dist/*.dmg
+          name: D365DataTools-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.app.zip
           if-no-files-found: error
 
   windows:
