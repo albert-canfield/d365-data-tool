@@ -54,8 +54,9 @@ def test_switch_keeps_the_page(client, jobs_dir):
 
 
 def test_help_page_and_nav_jobs(client, jobs_dir):
-    r = client.get("/help")
+    r = client.get("/help/reference")
     assert r.status_code == 200 and "Keyboard shortcuts" in r.text and "cheat sheet" in r.text
+    assert client.get("/help").status_code == 200
     assert "${" not in r.text.split('id="hp-sql"', 1)[1].split('id="hp-about"', 1)[0]
     write(jobs_dir, "load.yaml", SIMPLE)
     j = client.get("/api/nav/jobs").json()

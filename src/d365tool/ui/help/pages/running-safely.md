@@ -1,0 +1,127 @@
+# Running safely
+
+Loads can touch a lot of records. These are the tools for knowing what a run will do before it does it, stopping bad data from getting through, proving the result afterwards, and recovering when a run is interrupted.
+
+## Dry runs {#dry-run}
+
+A **dry run** reads every source, runs every step and plans every destination, but writes nothing. For each destination it reports how many rows would be created, updated, skipped or rejected, with samples and any validation problems.
+
+```sh
+d365 run job.yaml --dry-run
+d365 flow run flow.yaml --env uat --dry-run
+d365 load contacts.csv --entity contact --action upsert --match-fields emailaddress1 --dry-run
+```
+
+In the app, the job designer's **Dry run** does the same, and the result is saved as a run you can open. **Run...** does a dry run first and then asks before writing; on a read-only environment only **Dry run** is offered. The run folder holds `dryrun.md`, a readable report. A dry run works on a read-only environment, and quality checks run in it (they report and carry on, rather than stopping).
+
+Other guards on a real run:
+
+- `--max-records N` refuses to write more than N records per destination.
+- `--strict` turns safety warnings (for example an upsert whose key column has empty values) into errors.
+- A job marked `enabled: false` will not run unless you pass `--force`.
+- Without `--yes`, a real run asks for confirmation. In the app a confirmation dialog appears first.
+- `d365 validate job.yaml` checks a job against live metadata (read-only); `--offline` checks structure only.
+
+## Quality checks {#checks}
+
+`checks:` are data-quality assertions on a table. They run as soon as the table is made, and an `error` check that fails stops the run before any later node, so the checks on the tables a destination reads always run before it writes. A `warn` check only reports. They can be put on a source, on a step or on the job (where `table:` names the table).
+
+| Type | Passes when |
+|---|---|
+| `row_count` | The row count is within `min` and/or `max`. |
+| `not_null` | The listed `columns` have no empty values. |
+| `unique` | The listed `columns`, together, have no duplicates. |
+| `accepted_values` | Every value of `column` is in `values`. |
+| `references` | Every value of `column` exists in `to` (`table.column`). |
+| `expression` | A job-language boolean holds on every row. |
+| `sql` | A query returns no rows. |
+| `freshness` | The newest value of date `column` is no older than `max_age` (`30m`, `12h`, `2d`, `1w`). |
+
+```yaml
+sources:
+  raw:
+    type: csv
+    path: ./input/contacts.csv
+    checks:
+      - {type: not_null, columns: [email]}
+      - {type: unique, columns: [email], severity: warn}
+steps:
+  - name: clean
+    sql: SELECT * FROM raw
+    checks:
+      - {type: row_count, min: 1}
+      - {type: expression, expression: "[revenue] >= 0", sample: 20}
+```
+
+Each check can have a `name`, a `severity` (`error` or `warn`) and a `sample`: up to that many failing rows are saved to `checks/<table>.<check>.csv` in the run folder. Checks are computed as SQL over the working database, so a check costs no memory however big the table is. The run detail page lists every check with its outcome.
+
+## Reconciliation {#reconciliation}
+
+Every destination accounts for every input row. When a run ends, each row is counted as **written, unchanged, skipped, rejected or filtered**, and the run shows **Reconciled** when those counts add up to the input. If they do not, the destination is named so you can see where rows went missing.
+
+A Dataverse destination can also read back what it wrote with `verify:`:
+
+```yaml
+destinations:
+  - entity: contact
+    from: clean
+    action: upsert
+    match: {fields: [emailaddress1]}
+    verify: {count: true, sample: 50}
+```
+
+`count` checks that every written record id exists (using FetchXML aggregate requests); `sample` reads that many written records by id and compares the written values. `severity` (`error` by default, or `warn`) says whether a mismatch fails the run.
+
+Every write run keeps a folder of files: `operations.csv` (one row per record: what was done and the outcome), `rejected.csv` (rows that failed, in a shape you can fix and run again), `summary.csv` and a readable `run.log`.
+
+## Rejected rows {#rejected}
+
+With `errors: {mode: redirect}` a failing row does not stop the load: it goes to `rejected.csv` with the reason, and the rest carries on. A failing batch is split to isolate the bad rows while the rest are still written. `mode: ignore` counts failures and carries on, `mode: fail` (the default) stops the destination, and `max_errors` stops it once more than that many rows failed. See [Jobs](/help/jobs#errors).
+
+## Pause, stop and resume {#pause-resume}
+
+A running job can be acted on from the Runs page or the command line:
+
+| Action | What happens |
+|---|---|
+| **Pause** | The run holds at its next unit of work (a page, step or batch) until you resume it. |
+| **Resume** | Continues a paused run. |
+| **Stop** | Finishes the work in flight, then stops. The run keeps its checkpoints and can be resumed later. |
+
+```sh
+d365 runs pause 42
+d365 runs resume 42
+d365 runs stop 42
+d365 runs status 42 --follow
+```
+
+Desktop runs keep going in the background when you leave the page.
+
+## Checkpoints and resuming {#checkpoints}
+
+Progress is checkpointed as a run goes: each finished source, step and destination batch is recorded in the run's local store. A stopped, failed or interrupted run (power cut, closed laptop, crash) continues where it left off:
+
+```sh
+d365 run job.yaml --resume 42
+d365 flow run flow.yaml --resume 42
+d365 run-all jobs/ --resume <orchestration id>
+```
+
+Finished work is skipped and committed batches are not sent again. If the job file changed since the work was done, resume refuses; `--force` accepts the change and redoes the work that depended on it. In the app, a stopped run offers **Resume from checkpoint**.
+
+## No duplicates on retry {#no-duplicates}
+
+Resuming and retrying are safe because each batch's outcome and its checkpoint are stored together, and because new records get ids derived from the run and the row (`deterministic_ids`, on by default when the primary key is not mapped). If a create is sent again after a lost response, Dataverse sees an id that already exists, and the tool recognises the row as already done instead of making a second record. Updates, upserts and deletes are naturally repeatable. Where throttling or a transient error occurs, the tool backs off and retries, and `concurrency: auto` adapts to the limits the service reports.
+
+## Debugging {#debugging}
+
+The job and flow designers can run with a debugger.
+
+1. Turn on the **Debug** toggle in the designer. Breakpoint dots appear on the nodes (sources, steps and destinations; for flows, tasks).
+2. Click a dot to set a breakpoint, then run. The run holds **before** the node.
+3. The run controls bar shows where it is held and offers **Continue** (to the next breakpoint, F8), **Step** (go past this node once, F10), **Pause** (hold at the next node) and **Stop** (the run can be resumed later).
+4. While it is held, open any table in the **data viewer** to see the rows a step produced so far, with filter and paging. Live row counts show on each node as the run progresses.
+
+On the command line, a flow takes `--breakpoint` (repeatable) such as `--breakpoint task:load/import` to hold before a task. `d365 run --explain-steps` prints the SQL each step will run and stops, without reading anything from Dataverse.
+
+After a run, the run detail page shows the timeline, the events, the checks and the reconciliation, and the working tables can be opened in the data viewer. `d365 runs show` lists history; `d365 runs prune` deletes old runs and their folders (`--older-than` days, `--dry-run` to preview).

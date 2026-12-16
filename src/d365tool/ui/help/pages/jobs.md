@@ -1,0 +1,570 @@
+# Jobs
+
+A **job** is a YAML file that reads data from **sources**, reshapes it in **steps**, and writes the result to **destinations**. Open **Jobs** to design one as a diagram, edit its YAML, validate it and run it. Everything in the designer is stored as plain YAML you can review and keep in version control.
+
+```yaml
+job: contoso-load
+profile: dev
+
+sources:
+  raw:
+    type: csv
+    path: ./input/contacts.csv
+
+steps:
+  - name: clean
+    sql: |
+      SELECT trim(first) AS firstname, trim(last) AS lastname, lower(email) AS emailaddress1
+      FROM raw
+
+destinations:
+  - entity: contact
+    from: clean
+    action: upsert
+    match: {fields: [emailaddress1]}
+    errors: {mode: redirect}
+```
+
+The top-level keys are `job` (the name), `description`, `profile` (the default environment), `enabled`, `after` (jobs that must finish first), `vars`, `sources`, `steps`, `destinations`, `post` (file actions after the run), `checks` and `todo`.
+
+Every source, step and named destination makes a **table** in the run's local SQLite database. Later steps and destinations read a table by name. `vars` are values steps read as `:name` in SQL and `@name` in expressions; override one for a run with `--var name=value`.
+
+## Sources {#sources}
+
+A source reads data into a table. The `type` says which kind; the full list with what each needs is on [Connectors](/help/connectors#sources). In outline:
+
+- **Dataverse**: `dataverse` (a `sql:` or `fetchxml:` query, optionally with a `key_filter`), `dataverse_changes` (only what changed since the last run), `dataverse_audit`, `dataverse_metadata` and `dataverse_files`.
+- **Files**: `csv`, `xlsx`, `parquet`, `json` and `xml`. A `files:` glob reads many files into one table and adds a `_file` column naming each row's file.
+- **Databases and APIs**: `sqlserver`, `postgres`, `mysql`, `oracle`, `http`, and the Finance and Operations and Business Central sources `fo` and `bc`.
+
+```yaml
+sources:
+  accounts:
+    type: dataverse
+    sql: SELECT accountid, name, accountnumber FROM account WHERE statecode = 'Active'
+  changes:
+    type: dataverse_changes
+    entity: contact
+    columns: [firstname, lastname]
+```
+
+A `dataverse_changes` source stores a delta token after each successful run, so the next run reads only what changed. `d365 run --full` ignores the token for one run, and `d365 job reset-tracking` forgets it.
+
+## Steps {#steps}
+
+A step makes one table from others. Exactly one of three forms:
+
+| Form | Key | Use |
+|---|---|---|
+| SQL | `sql:` | A SQLite `SELECT` over earlier tables. |
+| Transform | `transform:` | A form-shaped operation (derived column, lookup, split, ...) that compiles to SQL. The designer shows it as a form. |
+| Script | `script:` | Python, C# or VB.NET code run in a separate process. |
+
+Steps can also carry `checks:` (see [Running safely](/help/running-safely#checks)), a `description` and `todo` notes. `d365 run --explain-steps` prints the SQL every step runs, with transforms compiled.
+
+Expressions in transforms use the job expression language: `[column]` for a column value, `@name` for a variable.
+
+### Transforms {#transforms}
+
+Each transform has `type` and an `input` (a table name; `step.output` reads one output of a multi-output step). These are all the transform types. Examples show only the keys that matter.
+
+| Type | What it does |
+|---|---|
+| `derived_column` | Add columns, or replace existing ones, with expressions. |
+| `conditional_split` | Route rows to named outputs by ordered conditions. |
+| `lookup` | Join each row to a reference table on key columns. |
+| `sort` | Order rows; optionally drop exact duplicates. |
+| `aggregate` | Group rows and compute counts, sums, averages, minimums and maximums. |
+| `merge_join` | Join two tables on key columns. |
+| `union_all` | Stack the rows of several tables. |
+| `data_conversion` | Convert column types (`cast` is the same). |
+| `pivot` | Turn the values of one column into columns. |
+| `unpivot` | Turn columns into rows. |
+| `row_count` | Pass rows through and store their number in a job variable. |
+| `select_columns` | Keep, drop, rename and reorder columns. |
+| `distinct` | Remove duplicate rows. |
+| `sample` | Keep the first N rows, or a repeatable random sample. |
+| `compare` | Diff two tables by key: new, changed, unchanged and missing rows. |
+| `fingerprint` | Add a hash of chosen columns, for change detection. |
+| `mask` | Mask or anonymise columns. |
+| `validate` | Check columns against rules, splitting valid from invalid rows. |
+| `dedupe` | Keep one row per key, the first or last by an order. |
+| `row_number` | Row numbers, ranks, running totals, previous and next values. |
+| `split_rows` | Split a delimited value into one row per part. |
+| `join_rows` | Join the values of a column per group into one text. |
+| `json_extract` | Read fields of a JSON column into columns. |
+| `json_build` | Build a JSON object or array column from columns. |
+| `xml_extract` | Read values from an XML column with simple XPath. |
+| `audit_columns` | Add run id, start time, job, step, profile, user, host or source file to every row. |
+| `fuzzy_lookup` | Match each row to the most similar reference rows on text columns. |
+| `fuzzy_group` | Cluster near-duplicate rows of one table. |
+
+#### derived_column {#t-derived-column}
+
+Add or replace columns with expressions. A name the input already has is replaced in place; a new name is added at the end.
+
+```yaml
+- name: shaped
+  transform:
+    type: derived_column
+    input: raw
+    columns: {fullname: "[first] + ' ' + [last]", country: "'NL'"}
+```
+
+#### conditional_split {#t-conditional-split}
+
+A row goes to the first output whose condition is true, else to `default_output`. The step's own table holds every row with an `_output` column; each output is the table `<step>__<name>`.
+
+```yaml
+- name: by_size
+  transform:
+    type: conditional_split
+    input: orders
+    outputs:
+      - {name: big, condition: "[total] > 1000"}
+    default_output: small
+```
+
+#### lookup {#t-lookup}
+
+Join to a reference table. `keys` maps input column to reference column; `columns` maps output column to reference column (empty: all). `match` is `first`, `all` or `error`; `no_match` is `null`, `redirect` (rows go to `<step>__unmatched`) or `error`. Matched rows are also in `<step>__matched`.
+
+```yaml
+- name: with_owner
+  transform:
+    type: lookup
+    input: raw
+    reference: users
+    keys: {owner_email: internalemailaddress}
+    columns: {ownerid: systemuserid}
+    no_match: redirect
+```
+
+#### sort {#t-sort}
+
+Order rows by `by`, with `desc` after a column for descending.
+
+```yaml
+- name: ordered
+  transform: {type: sort, input: raw, by: [country, amount desc]}
+```
+
+#### aggregate {#t-aggregate}
+
+Functions: `count` (non-empty values), `count_all` (rows), `count_distinct`, `sum`, `avg`, `min` and `max`.
+
+```yaml
+- name: totals
+  transform:
+    type: aggregate
+    input: orders
+    group_by: [customer]
+    aggregations:
+      - {name: orders, function: count_all}
+      - {name: spend, function: sum, column: total}
+```
+
+#### merge_join {#t-merge-join}
+
+`join` is `inner`, `left` or `full`. `keys` maps left column to right column. No sorting is needed.
+
+```yaml
+- name: joined
+  transform:
+    type: merge_join
+    left: accounts
+    right: contacts
+    join: left
+    keys: {accountid: parentcustomerid}
+```
+
+#### union_all {#t-union-all}
+
+Stack two or more tables. `mapping` renames per input where column names differ.
+
+```yaml
+- name: everyone
+  transform:
+    type: union_all
+    inputs: [customers_nl, customers_be]
+    columns: [name, email]
+```
+
+#### data_conversion {#t-data-conversion}
+
+Target types: `text`, `integer`, `real`, `decimal`, `boolean`, `date`, `datetime` and `time`. Give `name` to keep the original column; `scale` sets decimal places.
+
+```yaml
+- name: typed
+  transform:
+    type: data_conversion
+    input: raw
+    conversions: [{column: amount, to: decimal, scale: 2}]
+```
+
+#### pivot {#t-pivot}
+
+```yaml
+- name: wide
+  transform:
+    type: pivot
+    input: sales
+    keys: [customer]
+    pivot_column: quarter
+    value_column: amount
+    values: [Q1, Q2, Q3, Q4]
+    aggregate: sum
+```
+
+#### unpivot {#t-unpivot}
+
+```yaml
+- name: long
+  transform:
+    type: unpivot
+    input: wide
+    columns: [Q1, Q2, Q3, Q4]
+    name_column: quarter
+    value_column: amount
+```
+
+#### row_count {#t-row-count}
+
+Passes rows through unchanged and stores their number in a job variable that later steps can read.
+
+```yaml
+- name: counted
+  transform: {type: row_count, input: raw, variable: loaded}
+```
+
+#### select_columns {#t-select-columns}
+
+```yaml
+- name: slim
+  transform: {type: select_columns, input: raw, columns: [id, name], rename: {name: fullname}}
+```
+
+#### distinct {#t-distinct}
+
+Remove duplicate rows, comparing all columns or just the listed ones.
+
+```yaml
+- name: unique_rows
+  transform: {type: distinct, input: raw, columns: [email]}
+```
+
+#### sample {#t-sample}
+
+Keep `rows` or a `percent`. With `random: true` the same `seed` always picks the same rows.
+
+```yaml
+- name: test_set
+  transform: {type: sample, input: raw, rows: 100, random: true, seed: 7}
+```
+
+#### compare {#t-compare}
+
+Compares `input` with `compare_to` by `keys`. Outputs: the new, changed, unchanged and missing rows as `<step>__<name>` tables, plus the step's own table.
+
+```yaml
+- name: diff
+  transform: {type: compare, input: incoming, compare_to: existing, keys: [accountnumber]}
+```
+
+#### fingerprint {#t-fingerprint}
+
+Adds a hash column (`sha256` or `md5`) of the chosen columns, for detecting change.
+
+```yaml
+- name: hashed
+  transform: {type: fingerprint, input: raw, columns: [name, email], name: row_hash}
+```
+
+#### mask {#t-mask}
+
+Replaces values with repeatable fake ones, for copying production data to a test environment. Strategies: `fake_name`, `fake_email`, `fake_phone`, `hash`, `redact`, `partial`, `shift_date`, `random_number_in_range` and `null`. The `seed` is a reference to a secret (`keychain:<service>/<name>`, `env:NAME` or `@var`), never the secret itself.
+
+```yaml
+- name: masked
+  transform:
+    type: mask
+    input: contacts
+    columns: [{column: emailaddress1, strategy: fake_email}]
+    seed: env:D365TOOL_MASK_SEED
+```
+
+#### validate {#t-validate}
+
+Rules: `required`, `email`, `phone`, `uk_postcode`, `vat`, `regex`, `range`, `length` and `in_list`. Outputs `<step>__valid` and `<step>__invalid`, the latter with an errors column.
+
+```yaml
+- name: checked
+  transform:
+    type: validate
+    input: raw
+    rules:
+      - {column: email, rule: email}
+      - {column: country, rule: in_list, values: [NL, BE]}
+```
+
+#### dedupe {#t-dedupe}
+
+Keeps one row per key, the first or last in the order given; the others go to `<step>__duplicates`.
+
+```yaml
+- name: latest
+  transform: {type: dedupe, input: raw, keys: [email], order_by: [modifiedon desc], keep: first}
+```
+
+#### row_number {#t-row-number}
+
+Window columns: `row_number`, `rank`, `dense_rank`, `running_sum`, `running_count`, `running_avg`, `lag` and `lead`.
+
+```yaml
+- name: ranked
+  transform:
+    type: row_number
+    input: orders
+    partition_by: [customer]
+    order_by: [total desc]
+    columns: [{name: position, function: rank}]
+```
+
+#### split_rows {#t-split-rows}
+
+`'a;b;c'` becomes three rows, with the part's position in `_position`.
+
+```yaml
+- name: tags
+  transform: {type: split_rows, input: raw, column: tags, separator: ";", name: tag}
+```
+
+#### join_rows {#t-join-rows}
+
+The opposite: join the values of a column per group into one text.
+
+```yaml
+- name: tag_list
+  transform: {type: join_rows, input: tags, group_by: [id], column: tag, name: tags, separator: ", "}
+```
+
+#### json_extract {#t-json-extract}
+
+Paths look like `$.address.city` or `$.items[0].sku`.
+
+```yaml
+- name: parsed
+  transform:
+    type: json_extract
+    input: raw
+    column: payload
+    fields: {city: "$.address.city"}
+```
+
+#### json_build {#t-json-build}
+
+`shape` is `object` or `array`.
+
+```yaml
+- name: packed
+  transform:
+    type: json_build
+    input: raw
+    name: payload
+    fields: {id: accountid, name: name}
+```
+
+#### xml_extract {#t-xml-extract}
+
+Simple XPath such as `a/b`, `.//b` or `a/@id`.
+
+```yaml
+- name: parsed
+  transform: {type: xml_extract, input: raw, column: body, fields: {sku: "item/@sku"}}
+```
+
+#### audit_columns {#t-audit-columns}
+
+Items: `run_id`, `run_started`, `job`, `step`, `profile`, `user`, `host`, `source_file` and `now`.
+
+```yaml
+- name: stamped
+  transform:
+    type: audit_columns
+    input: raw
+    columns: {_run: run_id, _loaded_by: user}
+```
+
+#### fuzzy_lookup {#t-fuzzy-lookup}
+
+Matches text columns by similarity (`method`: `combined`, `token_set`, `token_sort` or `jaro_winkler`) above a `threshold`. `block` columns must be equal, which keeps large matches fast. Outputs `<step>__matched` and `<step>__unmatched`.
+
+```yaml
+- name: matched_accounts
+  transform:
+    type: fuzzy_lookup
+    input: incoming
+    reference: accounts
+    match: {company: name}
+    block: {postcode: address1_postalcode}
+    threshold: 0.85
+```
+
+#### fuzzy_group {#t-fuzzy-group}
+
+Clusters near-duplicates in one table, for example duplicate contacts.
+
+```yaml
+- name: clusters
+  transform: {type: fuzzy_group, input: contacts, columns: [fullname], threshold: 0.9}
+```
+
+### Script steps {#scripts}
+
+A `script:` step runs code over table rows in a separate process, with the same permissions as the tool, so run only code you trust. `language` is `python`, `csharp` or `vb`. In Python, `mode: rows` calls `def process(row, ctx)` per row and returns a row, a list of rows or `None`; `mode: table` calls `def process(rows, ctx)` once with every row. C# and VB.NET are SSIS script component code run by a .NET host (.NET 8 or later); see [SSIS import and export](/help/ssis#scripts).
+
+```yaml
+- name: scored
+  script:
+    language: python
+    inputs: [raw]
+    columns: [id, score]
+    code: |
+      def process(row, ctx):
+          return {"id": row["id"], "score": len(row["name"])}
+```
+
+## Mapping columns to a destination {#mapping}
+
+A Dataverse destination's `columns:` maps **attribute to source column**. Each entry is either a column name, or one of these (exactly one per attribute):
+
+| Key | Meaning |
+|---|---|
+| `column` | A column of the `from` table. |
+| `value` | A constant. |
+| `expression` | A job expression such as `[first] + ' ' + [last]`. |
+| `lookup` | Find a record by text: `entity`, `by` attributes, `value` column(s), plus `on_missing` and `on_multiple`. Writes its id. |
+| `optionset` | Turn a choice label into its value: `from_label`, and `on_unknown` (`error`, `null`, `skip_row` or `create`). |
+
+Other mapping settings are `target` / `target_from` for polymorphic lookups (customer, owner, regarding), `content` and `file_name_from` for file, image and note-attachment columns, and `party_mode` for activity parties.
+
+```yaml
+destinations:
+  - entity: contact
+    from: clean
+    action: create
+    columns:
+      firstname: firstname
+      lastname: lastname
+      parentcustomerid:
+        lookup: {entity: account, by: name, value: company}
+        target: account
+      preferredcontactmethodcode:
+        optionset: {from_label: contact_method}
+      description: {value: Imported from the legacy system}
+```
+
+If `columns:` is empty, columns map by name.
+
+## Destinations {#destinations}
+
+A destination writes a table out. `from:` names the table, `when:` is an optional condition that filters rows (for example a conditional-split output feeding it), and `name:` gives the destination's result its own table. Destination types:
+
+- `dataverse` (the default): create, update, upsert, delete and the other actions below.
+- `csv`, `xlsx`, `parquet` and `xml` files, with `mode: overwrite` or `append`.
+- `sqlserver`, `postgres`, `mysql` and `oracle` tables, with `mode: insert`, `upsert` (needs `keys`) or `truncate_insert`.
+- `http` (POST, PUT or PATCH rows as JSON), `email` and the Finance and Operations and Business Central entities `fo` and `bc` (`create`, `update`, `upsert`, `delete` or `invoke`).
+
+After the run, `post:` can `rename`, `move`, `copy` or `delete` files, for example archiving the input.
+
+```yaml
+destinations:
+  - {type: csv, from: report, path: out/report.csv}
+  - type: sqlserver
+    from: report
+    connection: "Driver={ODBC Driver 18 for SQL Server};Server=tcp:contoso.example.invalid;Database=sales"
+    auth: entra
+    table: dbo.Report
+    mode: upsert
+    keys: [id]
+post:
+  - {action: move, from: ./input/contacts.csv, to: ./input/done/}
+```
+
+### Dataverse actions {#actions}
+
+`action:` says what to do with each row:
+
+| Action | Does |
+|---|---|
+| `create` | Create a record per row. |
+| `update` | Update the record the row matches. |
+| `upsert` | Update the match, or create it when none exists. |
+| `delete` | Delete the matched record. |
+
+The tool also supports `merge`, `assign`, `setstate`, `qualify_lead`, `convert`, `execute` (actions and workflows), `bulk_delete`, `calculate_rollup`, `associate` and `disassociate` (N:N), `grant_access`, `revoke_access`, `modify_access`, `send_email` and `revise_quote`. Their settings go under `params:`.
+
+### Matching records {#match}
+
+`update`, `upsert` and `delete` need to find existing records. `match:` takes **one** of:
+
+| Key | Finds the record by |
+|---|---|
+| `primary_key` | The input column holding the record's GUID. |
+| `alternate_key` | An alternate key defined on the table (see below). |
+| `fields` | A lookup on ordinary columns, for example email address. |
+| `duplicate_rule` | The conditions of a named duplicate detection rule. |
+
+Three settings control the awkward cases: `on_multiple` (several records match: `error`, `update_all`, `update_one` or `ignore`), `on_duplicate_input` (several input rows address one record: `error`, `first` or `last`) and `on_none` (nothing matches: `error`, `skip` or `create`).
+
+### Alternate keys {#alternate-keys}
+
+An alternate key is a column or combination of columns, defined on the table in Dataverse, that uniquely identifies a record, for example an account number. It lets a job update or upsert without knowing GUIDs. List the key's columns (as the input's column names) under `alternate_key`; when the table has more than one key, `key_name` picks which. Explorer and `d365 meta <table>` show a table's keys.
+
+```yaml
+destinations:
+  - entity: account
+    from: clean
+    action: upsert
+    match:
+      alternate_key: [accountnumber]
+      key_name: contoso_accountnumber
+    columns: {accountnumber: accountnumber, name: company}
+```
+
+### Destination options {#options}
+
+Under `options:` for a Dataverse destination:
+
+| Option | Does |
+|---|---|
+| `batch_size` | Records per request (up to 1000; default 100). |
+| `concurrency` | `auto` (adapts to throttling) or a fixed number up to 52. |
+| `ignore_unchanged` | Skip updates that change nothing. |
+| `ignore_nulls` | Leave attributes unchanged where the input is empty. |
+| `empty_as_null` | Write empty text as an empty value. |
+| `duplicate_detection` | Let duplicate detection rules reject rows. |
+| `impersonate` | Write as another user (`systemuser` id, or `email:`, `domainname:` or `fullname:` and a value). |
+| `input_time_zone` | Zone of date/times that have no offset (an IANA name, `+01:00`, `utc` or `user`). |
+| `max_records` | Stop after this many records. |
+| `deterministic_ids` | On by default: new records get ids derived from the run and row, so a retried create cannot duplicate. |
+
+### Bypass options {#bypass}
+
+To load quickly without triggering business logic, a destination can skip some of it while it writes:
+
+- `bypass: [custom_sync]`: skip synchronous custom plug-in logic. `custom_async` skips asynchronous custom logic, and `power_automate` suppresses Power Automate flow triggers.
+- `disable_plugins`, `disable_workflows` and `disable_auditing`: turn the feature off for the run and restore it afterwards.
+
+```yaml
+options:
+  batch_size: 200
+  bypass: [custom_sync, power_automate]
+  ignore_unchanged: true
+```
+
+> Bypassing changes what a load triggers in the environment, and Dataverse may require a privilege for it. Try it on a non-production environment first.
+
+### Rejected rows {#errors}
+
+`errors:` decides what a failed row does: `mode: fail` stops the destination, `redirect` keeps the failed rows (in the run's `rejected.csv`, and in a `<name>_errors` table when the destination has a `name`) and carries on, and `ignore` counts them and carries on. `max_errors` stops the destination once more than that many rows failed. See [Running safely](/help/running-safely).

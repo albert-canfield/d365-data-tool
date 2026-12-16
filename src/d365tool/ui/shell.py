@@ -307,6 +307,8 @@ class Shell:
         return [
             Route("/", self.home),
             Route("/help", self.help),
+            Route("/help/search.json", self.help_search),
+            Route("/help/{page}", self.help),
             Route("/api/nav/jobs", self.nav_jobs),
         ]
 
@@ -369,27 +371,50 @@ class Shell:
         )
 
     async def help(self, request: Request) -> Response:
+        from starlette.exceptions import HTTPException
+
+        from d365tool.ui import guide
         from d365tool.ui.querytools import load_help
 
+        slug = request.path_params.get("page", "overview")
+        page = guide.get_page(slug)
+        if page is None:
+            raise HTTPException(404, f"No help page '{slug}'")
         try:
             name, _ = self.ui.resolve(request.query_params.get("profile"))
         except ConfigError:
             name = None
-        from d365tool.config import data_dir
+        ctx: dict[str, Any] = {}
+        if page.special == "reference":
+            from d365tool.config import data_dir
 
+            ctx = {
+                "sheets": [
+                    ("sql", "SQL", load_help("sql")),
+                    ("fetchxml", "FetchXML", load_help("fetchxml")),
+                ],
+                "version": __version__,
+                "home": str(home_dir()),
+                "data": str(data_dir()),
+                "jobs_root": str(self.designer.ws.root),
+            }
+        pages = guide.load_guide()
+        i = pages.index(page)
         return self.ui.render(
             request,
             "help.html",
             profile=name,
-            sheets=[
-                ("sql", "SQL", load_help("sql")),
-                ("fetchxml", "FetchXML", load_help("fetchxml")),
-            ],
-            version=__version__,
-            home=str(home_dir()),
-            data=str(data_dir()),
-            jobs_root=str(self.designer.ws.root),
+            page=page,
+            pages=pages,
+            prev_page=pages[i - 1] if i > 0 else None,
+            next_page=pages[i + 1] if i + 1 < len(pages) else None,
+            **ctx,
         )
+
+    async def help_search(self, request: Request) -> Response:
+        from d365tool.ui import guide
+
+        return JSONResponse({"entries": guide.search_index()})
 
     async def nav_jobs(self, request: Request) -> Response:
         jobs = [
