@@ -724,6 +724,7 @@ html.pal-collapsed .dpalette { display: none; }
   background: var(--surface); background-image: radial-gradient(var(--line-strong) 1px, transparent 1px);
   background-size: 20px 20px; touch-action: none; cursor: grab; }
 .dagwrap.panning { cursor: grabbing; }
+.dagwrap, .dagwrap * { -webkit-user-select: none; user-select: none; }
 .dagwrap > svg.dag { position: absolute; inset: 0; width: 100%; height: 100%; }
 .dag-empty { position: absolute; inset: auto 0 18%; text-align: center; color: var(--muted); font-size: 13px; pointer-events: none; }
 .dag-empty a { pointer-events: auto; }

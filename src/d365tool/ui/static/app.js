@@ -261,6 +261,8 @@
         drag.moved = true;
         wrap.setPointerCapture(e.pointerId);
         wrap.classList.add("panning");
+        var sel = window.getSelection && window.getSelection();
+        if (sel && !sel.isCollapsed) sel.removeAllRanges();
       }
       pz.x = drag.ox - dx / pz.s;
       pz.y = drag.oy - dy / pz.s;
@@ -275,6 +277,7 @@
       drag = null;
       wrap.classList.remove("panning");
     }
+    wrap.addEventListener("selectstart", function (e) { e.preventDefault(); });
     wrap.addEventListener("pointerup", end);
     wrap.addEventListener("pointercancel", end);
     wrap.addEventListener("click", function (e) {
