@@ -2,7 +2,7 @@
 
 ## Install {#install}
 
-**Desktop app.** Download the installer for your system from the project's latest release page: a `.dmg` for macOS (Apple Silicon) or a `Setup.exe` for Windows 10/11. The builds are not code-signed yet. On macOS, right-click the app and choose **Open** the first time. On Windows, choose **More info** then **Run anyway** if SmartScreen asks.
+**Desktop app.** Download the installer for your system from the project's latest release page: a `.dmg` for macOS (Apple Silicon or Intel) or a `Setup.exe` for Windows 10/11. The builds are not code-signed yet, so the first launch needs one extra step. On macOS, quit any running copy, drag the new app to Applications (replacing the old one) and open it; when macOS says it can't check the app, open **System Settings → Privacy & Security** and click **Open Anyway** next to "D365 Data Tools" (or run `xattr -dr com.apple.quarantine "/Applications/D365 Data Tools.app"` once in Terminal). On Windows, choose **More info** then **Run anyway** if SmartScreen asks.
 
 **From source**, with Python 3.12 or later and [uv](https://docs.astral.sh/uv/):
 

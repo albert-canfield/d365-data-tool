@@ -169,8 +169,14 @@ managed identity or workload identity for unattended runs.
 | macOS (Intel) | `D365DataTools-<version>-macos-x86_64.dmg` |
 | Windows 10/11 (x64) | `D365DataTools-<version>-windows-x64-Setup.exe` — per-user install, no admin rights |
 
-The builds aren't code-signed yet: on macOS right-click the app and choose **Open** the first time; on
-Windows choose **More info → Run anyway** if SmartScreen asks.
+The builds aren't code-signed yet, so the first launch needs one extra step:
+
+- **macOS:** quit any running copy, drag the new app to Applications (replace the old one),
+  and open it. When macOS says it can't check the app, open **System Settings → Privacy &
+  Security**, scroll down and click **Open Anyway** next to "D365 Data Tools", then confirm.
+  Or run once in Terminal: `xattr -dr com.apple.quarantine "/Applications/D365 Data Tools.app"`.
+- **Windows:** if SmartScreen says "Windows protected your PC", choose **More info → Run
+  anyway**.
 
 **From source** (Python 3.12+ and [uv](https://docs.astral.sh/uv/)):
 
