@@ -35,6 +35,7 @@ from d365tool.query_runner import (
 from d365tool.sql import SqlTranslationError, is_dml
 
 PREVIEW_ROWS = 100
+DEFAULT_COMPARE_ROWS = 10_000
 DML_CONFIRM_ABOVE = 50
 
 
@@ -144,6 +145,38 @@ def _dml(
     raise typer.Exit(_exit_code(result))
 
 
+def _compare(name: str, prof: Profile, sql: str | None, max_rows: int | None) -> None:
+    from d365tool.sqlcompare import GOLDEN_QUERIES, Comparison, compare_tds
+
+    if sql and is_dml(sql):
+        raise fail("--compare-tds only runs SELECT statements; nothing is written")
+    queries = [("query", sql)] if sql else GOLDEN_QUERIES
+    colour = {"same": "green", "different": "red", "failed": "red", "skipped": "yellow"}
+
+    def show(c: Comparison) -> None:
+        counts = "" if c.fetch_rows is None else f" FetchXML {c.fetch_rows:,}"
+        counts += "" if c.tds_rows is None else f" / TDS {c.tds_rows:,} rows"
+        console.print(
+            f"[{colour[c.status]}]{c.status:<9}[/{colour[c.status]}] {c.name}{counts}",
+            highlight=False,
+        )
+        lines = c.differences if c.status != "skipped" else []
+        if c.status in ("skipped", "failed") and c.detail:
+            lines = [c.detail]
+        for line in lines:
+            console.print(f"          {line}", markup=False, highlight=False)
+
+    results = _call(
+        compare_tds(
+            name, prof, queries, max_rows=max_rows, client_factory=make_client, on_result=show
+        )
+    )
+    tally = {s: sum(r.status == s for r in results) for s in colour}
+    console.print(", ".join(f"{n} {s}" for s, n in tally.items() if n) or "nothing compared")
+    if tally["different"] or tally["failed"]:
+        raise typer.Exit(1)
+
+
 def query(
     sql: Annotated[
         str | None, typer.Argument(help="T-SQL: SELECT, or INSERT / UPDATE / DELETE")
@@ -175,10 +208,26 @@ def query(
     logs: Annotated[
         Path | None, typer.Option(help="Write log folder root (default ./logs)")
     ] = None,
+    compare_tds: Annotated[
+        bool,
+        typer.Option(
+            "--compare-tds",
+            help="Run the SELECT (or, without SQL, the built-in golden set) through FetchXML "
+            "and through the TDS endpoint and report differences; read-only",
+        ),
+    ] = False,
+    max_rows: Annotated[
+        int, typer.Option(help="With --compare-tds: most rows read per side (0: no limit)")
+    ] = DEFAULT_COMPARE_ROWS,
 ) -> None:
     """Run SQL against Dataverse (or --explain it). Data changes are dry runs unless --execute."""
     name, prof = load_profile(profile)
     cap = max_local_rows or None
+    if compare_tds:
+        if prof.kind != ProfileKind.DATAVERSE:
+            raise fail(f"--compare-tds needs a Dataverse profile ('{name}' is {prof.kind_label})")
+        if explain_ or execute or tds or out:
+            raise fail("--compare-tds can't be combined with --explain, --execute, --tds or --out")
     if prof.kind != ProfileKind.DATAVERSE:
         if from_fetchxml is not None or tds:
             raise fail(
@@ -200,6 +249,9 @@ def query(
         sql, fetch_page = _call(fetchxml_sql(name, prof, xml, client_factory=make_client))
         page_size = page_size or fetch_page
         err_console.print(f"SQL: {sql}", markup=False, highlight=False)
+    if compare_tds:
+        _compare(name, prof, sql, max_rows or None)
+        return
     if not sql:
         raise fail("Give a SQL statement or --from-fetchxml FILE")
 
