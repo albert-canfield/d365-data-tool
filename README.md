@@ -19,8 +19,8 @@ you can watch, pause, debug and prove correct — in a desktop app, a local web 
 single command line. It talks to Dynamics 365 through its public APIs, so it runs the same
 on macOS, Windows and Linux with nothing to install on the server.
 
-> **Status:** early development. Desktop downloads are coming soon; today you install from
-> source in a minute with [uv](https://docs.astral.sh/uv/).
+> **Status:** v0.1.0, early release. [Download the desktop app](https://github.com/albert-canfield/d365-data-tool/releases/latest)
+> for macOS or Windows, or install from source in a minute with [uv](https://docs.astral.sh/uv/).
 
 ## Highlights
 
@@ -141,8 +141,15 @@ managed identity or workload identity for unattended runs.
 
 ## Quick start
 
-**Desktop app:** downloads for macOS and Windows will be on the
-[Releases](https://github.com/albert-canfield/d365-data-tool/releases) page (coming soon).
+**Desktop app:** download from the [latest release](https://github.com/albert-canfield/d365-data-tool/releases/latest):
+
+| Platform | File |
+|---|---|
+| macOS (Apple Silicon) | `D365DataTools-<version>-macos-arm64.dmg` — open it and drag **D365 Data Tools** to Applications |
+| Windows 10/11 (x64) | `D365DataTools-<version>-windows-x64-Setup.exe` — per-user install, no admin rights |
+
+The builds aren't code-signed yet: on macOS right-click the app and choose **Open** the first time; on
+Windows choose **More info → Run anyway** if SmartScreen asks.
 
 **From source** (Python 3.12+ and [uv](https://docs.astral.sh/uv/)):
 
