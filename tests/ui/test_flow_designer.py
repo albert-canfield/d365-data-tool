@@ -309,3 +309,21 @@ def test_flow_yaml_view_and_missing(client, flow):
     p = client.get("/flows/edit?flow=nightly.flow.yaml&node=gone&panel=1", headers=HX)
     assert "No task at gone" in p.text
     assert json.dumps  # keep import
+
+
+def test_starting_a_flow_that_is_already_running_says_which_run(client, jobs_dir, flow):
+    from d365tool.jobs.flow_runner import FlowOptions, _lock_note, flow_lock
+
+    lock = flow_lock(flow, "dev", FlowOptions())
+    assert lock.acquire(_lock_note(77))
+    try:
+        client.post(
+            "/flows/run?flow=nightly.flow.yaml", data={"dry": "0", "confirm": "1"}, headers=HX
+        )
+        t = client.app.state.flows.tasks.latest_for("nightly.flow.yaml")
+        t.wait(20)
+        html = client.get(f"/flows/task/{t.id}").text
+        assert t.status == "error" and "already running on profile &#39;dev&#39; as run 77" in html
+        assert "pid " in html and "wait for it to finish" in html
+    finally:
+        lock.release()

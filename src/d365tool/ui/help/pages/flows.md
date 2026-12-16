@@ -151,3 +151,5 @@ d365 flow run flows/nightly.yaml --env prod --resume 42
 ```
 
 `flow validate` checks task names, precedence (unknown tasks and cycles), expressions, variables, data connections and job files; `--offline` skips connections and job files. `--dry-run` makes every job task a dry run. A failed or stopped flow continues from its first unfinished task with `--resume RUN_ID`. `--breakpoint task:load/import` holds before a node, as the designer's breakpoints do; see [Running safely](/help/running-safely#debugging).
+
+One real run of a flow runs at a time: a second run of the same flow file on the same profile, with the same environment and `--var` values, is refused while the first is running, whether it starts from the command line, the app or a schedule. The message names the run that is going (its run id, process id and computer); wait for it to finish or stop it first. Dry runs are not held back, and the hold ends with the run however it ends, including when the process is stopped or crashes. Each job in the flow is also held to one real run at a time, as it is when it runs on its own.

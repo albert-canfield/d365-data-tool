@@ -28,11 +28,13 @@ continues that job run (`resume_from`) when the job runner supports it, else rer
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import tempfile
 import time
@@ -86,7 +88,7 @@ from d365tool.jobs.flow_models import (
     coerce,
 )
 from d365tool.jobs.flow_validate import dependencies, order
-from d365tool.oscompat import atomic_write_text
+from d365tool.oscompat import FileLock, atomic_write_text, safe_name
 
 MAX_CAPTURE = 1_000_000
 INDEX_RE = re.compile(r"\[\d+\]")
@@ -94,6 +96,11 @@ INDEX_RE = re.compile(r"\[\d+\]")
 
 class FlowError(Exception):
     """The flow can't start (bad params, environment file, ...)."""
+
+
+class FlowLocked(FlowError):
+    """Another real run of the same flow (file, profile, environment and vars) holds the
+    flow lock."""
 
 
 class TaskFailed(Exception):
@@ -1562,10 +1569,78 @@ class FlowRun:
     on_control: Callable[[RunControl], None] | None = None
 
 
+def flow_lock(path: Path, profile_name: str | None, options: FlowOptions) -> FileLock:
+    """The lock of a real run of the flow file `path` on a profile, with the options'
+    environment and vars: one such run at a time across the command line, the app and
+    schedules. The operating system drops it if the process dies."""
+    from d365tool.config import data_dir
+
+    key = json.dumps(
+        {
+            "file": os.path.normcase(str(Path(path).resolve())),
+            "profile": (profile_name or options.profile or "").lower(),
+            "env": (options.env or "").lower(),
+            "vars": options.vars,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    name = safe_name(Path(path).stem, default="flow", strict=True, max_len=40)
+    return FileLock(data_dir() / "locks" / f"flow-{name}-{digest}.lock")
+
+
+def _lock_note(run_id: Any = None) -> str:
+    note: dict[str, Any] = {
+        "pid": os.getpid(),
+        "host": socket.gethostname(),
+        "started": time.time(),
+    }
+    if run_id is not None:
+        note["run_id"] = run_id
+    return json.dumps(note, default=str)
+
+
+def take_flow_lock(flow: Flow, run: FlowRun) -> FileLock | None:
+    """The flow lock for `run`, taken; None for a dry run. Raises `FlowLocked` naming the
+    run that holds it."""
+    if run.options.dry_run:
+        return None
+    lock = flow_lock(run.path, run.profile_name, run.options)
+    if lock.acquire(_lock_note()):
+        return lock
+    try:
+        held = json.loads(lock.note() or "{}")
+    except ValueError:
+        held = {}
+    if not isinstance(held, dict):
+        held = {}
+    on = run.profile_name or run.options.profile
+    where = f" on profile '{on}'" if on else ""
+    if run.options.env:
+        where += f" (environment {run.options.env})"
+    who = f" (pid {held['pid']} on {held.get('host', '?')})" if held.get("pid") else ""
+    as_run = f" as run {held['run_id']}" if held.get("run_id") is not None else ""
+    raise FlowLocked(
+        f"flow '{flow.flow}' is already running{where}{as_run}{who}; "
+        "wait for it to finish or stop it first"
+    )
+
+
 async def execute_flow(flow: Flow, run: FlowRun) -> FlowReport:
     """Run a flow recorded in the profile's run history (kind "flow"), under a
     `StoreRunControl` so other processes can pause / stop it and it can be resumed;
-    without a profile store it runs under a `LocalRunControl`."""
+    without a profile store it runs under a `LocalRunControl`. A real run holds the flow
+    lock (`flow_lock`) until it ends, however it ends."""
+    lock = take_flow_lock(flow, run)
+    try:
+        return await _execute_flow(flow, run, lock)
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> FlowReport:
     from d365tool.store import open_store
 
     store = open_store(run.profile_name) if run.profile_name else None
@@ -1607,6 +1682,8 @@ async def execute_flow(flow: Flow, run: FlowRun) -> FlowReport:
             if run.resume is not None:
                 raise FlowError("resuming needs a profile (its store keeps the checkpoints)")
             control = LocalRunControl(f"local-{int(time.time())}", run.breakpoints)
+        if lock is not None:
+            lock.write_note(_lock_note(control.run_id))
         if run.on_control:
             run.on_control(control)
         runner = FlowRunner(

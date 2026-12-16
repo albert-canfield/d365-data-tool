@@ -60,10 +60,11 @@ A version is named by its number (`3` or `v3`), its tag, `latest` or `previous`.
 
 ## Bundles {#bundles}
 
-A **bundle** is a versioned zip of a jobs folder: its jobs, flows, environment files and script and SQL files, with a manifest of the version, the creation time and every file's hash. Use one to hand a set of jobs to another machine or environment, or to keep a release.
+A **bundle** is a versioned zip of a jobs folder: its jobs, flows, environment files and script and SQL files, and any data files and docs you add, with a manifest of the version, the creation time and every file's role (job, flow, env, script, data or doc) and hash. Use one to hand a set of jobs, with the input files and a README they need, to another machine or environment, or to keep a release.
 
 ```sh
 d365 bundle export --version 1.4.0 --folder jobs
+d365 bundle export --version 1.4.0 --folder jobs --data "*.csv" --data README.md
 d365 bundle show contoso-jobs-1.4.0.zip
 d365 bundle import contoso-jobs-1.4.0.zip --folder jobs --dry-run
 d365 bundle import contoso-jobs-1.4.0.zip --folder jobs
@@ -71,4 +72,18 @@ d365 bundle import contoso-jobs-1.4.0.zip --folder jobs
 
 On the **Jobs** page, **Bundle** exports the folder (enter a version such as `1.0.0`) or imports a bundle, with a preview option.
 
-Secrets never go into a bundle. Profiles, data connections and MCP settings live in your settings folder, not in the jobs folder, and are never included. A file whose secret-like keys (`password`, `client_secret`, `token`...) hold a literal value instead of a `keychain:` or `env:` reference is left out with a warning, and is refused on import. An import checks every hash and path before it writes anything, and a file it replaces keeps its previous content as a version.
+### Data files and docs {#bundle-data}
+
+By default a bundle takes only the job, flow, environment and script files. To add data files and docs:
+
+- `--data PATTERN` (repeatable) adds the files a path or glob matches, relative to the folder: `--data "*.csv"`, `--data "input/**/*.xlsx"`, `--data README.md`.
+- `--file PATH` (repeatable) takes only the files you name, of any type, instead of the whole folder.
+- In the app, the export dialog's **Also include data files** list shows the CSV, Excel, JSON, XML, Parquet, text and Markdown files in the folder with their sizes; tick the ones to add.
+
+Some files never go into a bundle, whatever you ask for: hidden files and folders (including `.d365-history/` and `.drafts/`), `logs/`, databases, keys and certificates, programs and temporary files, and files larger than the size limit (100 MB; change it with `--max-file-size`, for example `--max-file-size 250MB`). Files a pattern matched but that can't go in are skipped with a warning that lists each one and why. A file you named exactly is an error that says why: outside the folder, an excluded type, too large, or secret-like content.
+
+On import, data files and docs are written next to the jobs like the other files. One that is already there with different content is **kept** unless you pass `--overwrite-data` (in the app, tick **Replace data files that differ**); the preview lists data files separately, including the ones it would keep. Replaced data files have no versions, so keep a copy if you need the old content.
+
+### Secrets and safety {#bundle-safety}
+
+Secrets never go into a bundle. Profiles, data connections and MCP settings live in your settings folder, not in the jobs folder, and are never included. A YAML, JSON or settings file whose secret-like keys (`password`, `client_secret`, `token`...) hold a literal value instead of a `keychain:` or `env:` reference is left out with a warning, as is any file holding a private key; such files are refused on import too. An import checks every hash, path and size before it writes anything, and a job, flow, environment or script file it replaces keeps its previous content as a version.

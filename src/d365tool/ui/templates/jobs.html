@@ -40,6 +40,10 @@
           <input name="version" required placeholder="1.0.0" pattern="[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.\-]+)?" aria-label="Bundle version"></label>
         <label>Name <input name="name" placeholder="{{ root.replace('\\', '/').rsplit('/', 1)[-1] }}" aria-label="Bundle name"></label>
         <small class="help">A .zip of the jobs, flows, environment and script files with a manifest of their hashes. Profiles, connections and secrets are never included.</small>
+        <fieldset class="bundle-data">
+          <legend>Also include data files</legend>
+          <div id="bundle-data" hx-get="/jobs/bundle/files{{ '?project=' ~ (project | urlencode) if project else '' }}" hx-trigger="intersect once" hx-swap="innerHTML"><small class="muted">Looking for data files&hellip;</small></div>
+        </fieldset>
         <div class="row"><button type="submit" class="small">{{ icon('download') }} Export .zip</button></div>
       </form>
       <hr>
@@ -48,7 +52,8 @@
         <strong>Import</strong>
         <label>Bundle file <input type="file" name="file" accept=".zip,application/zip" required aria-label="Bundle file"></label>
         <label class="check"><input type="checkbox" name="dry" value="1"> Preview only</label>
-        <small class="help">Unpacks into this folder. Files it replaces keep their previous content as a version.</small>
+        <label class="check"><input type="checkbox" name="overwrite_data" value="1"> Replace data files that differ</label>
+        <small class="help">Unpacks into this folder. Job, flow, environment and script files it replaces keep their previous content as a version. Data files and docs already here with other content are kept unless you tick <em>Replace data files that differ</em>; replaced data files have no versions.</small>
         <div class="row"><button type="submit" class="small secondary">{{ icon('upload') }} Import</button></div>
       </form>
       <div id="bundle-out" aria-live="polite"></div>

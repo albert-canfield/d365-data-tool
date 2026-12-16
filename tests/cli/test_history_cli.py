@@ -93,6 +93,56 @@ def test_bundle_export_show_import(tmp_path):
     assert bad.exit_code == 1 and "MAJOR.MINOR.PATCH" in bad.output
 
 
+def test_bundle_with_data_files_and_docs(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "people.yaml").write_text(V1, encoding="utf-8")
+    (src / "README.md").write_text("# Contoso prices\n", encoding="utf-8")
+    (src / "prices.csv").write_text("sku,price\nA1,9.99\n", encoding="utf-8")
+    (src / "huge.csv").write_text("x" * 3 * 1024, encoding="utf-8")
+    out = tmp_path / "b.zip"
+    base = ["bundle", "export", "--version", "1.0.0", "--folder", str(src), "--out", str(out)]
+    # --file takes any type in the folder.
+    res = runner.invoke(app, [*base, "--file", "README.md", "--file", "prices.csv"])
+    assert res.exit_code == 0, res.output
+    assert "1 data file, 1 doc" in res.output
+    res = runner.invoke(app, [*base, "--file", "../elsewhere.csv"])
+    assert res.exit_code == 1 and "elsewhere.csv: outside the jobs folder" in res.output
+    res = runner.invoke(app, [*base, "--file", "huge.csv", "--max-file-size", "2KB"])
+    assert res.exit_code == 1 and "huge.csv: larger than the 2.0 KB" in res.output
+    assert "--max-file-size" in res.output
+
+    res = runner.invoke(
+        app, [*base, "--data", "*.csv", "--data", "README.md", "--max-file-size", "2k"]
+    )
+    assert res.exit_code == 0, res.output
+    assert "1 job, 1 data file, 1 doc" in res.output
+    assert "Skipped huge.csv: larger than the 2.0 KB size limit" in res.output
+    roles = {
+        f["path"]: f["role"]
+        for f in json.loads(zipfile.ZipFile(out).read("d365-bundle.json"))["files"]
+    }
+    assert roles == {"people.yaml": "job", "prices.csv": "data", "README.md": "doc"}
+    assert runner.invoke(app, [*base, "--max-file-size", "lots"]).exit_code == 1
+
+    dst = tmp_path / "dst"
+    dst.mkdir()
+    (dst / "prices.csv").write_text("sku,price\nA1,1.00\n", encoding="utf-8")
+    res = runner.invoke(app, ["bundle", "import", str(out), "--folder", str(dst), "--dry-run"])
+    assert res.exit_code == 0, res.output
+    assert "Data files and docs:" in res.output and "1 new: README.md" in res.output
+    assert "1 kept: they differ (pass --overwrite-data" in res.output
+    assert not (dst / "README.md").exists()
+    res = runner.invoke(app, ["bundle", "import", str(out), "--folder", str(dst)])
+    assert res.exit_code == 0 and (dst / "README.md").is_file()
+    assert (dst / "prices.csv").read_text(encoding="utf-8").endswith("1.00\n")
+    res = runner.invoke(
+        app, ["bundle", "import", str(out), "--folder", str(dst), "--overwrite-data"]
+    )
+    assert res.exit_code == 0 and "1 replaced: prices.csv" in res.output
+    assert (dst / "prices.csv").read_text(encoding="utf-8").endswith("9.99\n")
+
+
 def test_init_force_keeps_the_overwritten_environment(tmp_path):
     root = tmp_path / "project"
     assert runner.invoke(app, ["init", str(root)]).exit_code == 0

@@ -362,3 +362,36 @@ def test_bundle_export_and_import_from_the_jobs_page(client, chained, jobs_dir):
     assert (
         "Not a bundle" in client.post("/jobs/bundle/import", data={"csrf": TOKEN}, files=junk).text
     )
+
+
+def test_bundle_data_files_from_the_jobs_page(client, chained, jobs_dir):
+    (jobs_dir / "README.md").write_text("# Contoso\n", encoding="utf-8")
+    (jobs_dir / "in").mkdir()
+    (jobs_dir / "in" / "prices [eu].csv").write_text("sku,price\nA1,9.99\n", encoding="utf-8")
+    page = client.get("/jobs").text
+    assert 'hx-get="/jobs/bundle/files"' in page and "Also include data files" in page
+    assert 'name="overwrite_data"' in page
+    listed = client.get("/jobs/bundle/files").text
+    assert 'value="README.md"' in listed and 'value="in/prices [eu].csv"' in listed
+    assert "doc" in listed and "18 bytes" in listed
+    r = client.post(
+        "/jobs/bundle/export",
+        data={"csrf": TOKEN, "version": "1.0.0", "data": ["README.md", "in/prices [eu].csv"]},
+    )
+    assert r.status_code == 200, r.text
+    manifest = json.loads(zipfile.ZipFile(io.BytesIO(r.content)).read("d365-bundle.json"))
+    roles = {f["path"]: f["role"] for f in manifest["files"]}
+    assert roles == {"people.yaml": "job", "README.md": "doc", "in/prices [eu].csv": "data"}
+
+    (jobs_dir / "in" / "prices [eu].csv").write_text("sku,price\nA1,1.00\n", encoding="utf-8")
+    files = {"file": ("b.zip", r.content, "application/zip")}
+    pre = client.post("/jobs/bundle/import", data={"csrf": TOKEN, "dry": "1"}, files=files)
+    assert "Data files and docs" in pre.text and "1 kept" in pre.text
+    kept = client.post("/jobs/bundle/import", data={"csrf": TOKEN}, files=files)
+    assert "kept" in kept.text
+    assert "1.00" in (jobs_dir / "in" / "prices [eu].csv").read_text(encoding="utf-8")
+    done = client.post(
+        "/jobs/bundle/import", data={"csrf": TOKEN, "overwrite_data": "1"}, files=files
+    )
+    assert "1 replaced" in done.text
+    assert "9.99" in (jobs_dir / "in" / "prices [eu].csv").read_text(encoding="utf-8")
