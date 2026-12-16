@@ -108,7 +108,7 @@ Importing, publishing and changing a solution's version:
 - ask you to **type the environment's name** to confirm. On the command line you are asked for it, or `--yes` confirms;
 - on an environment whose type is **Production** (set on the Environments page, or guessed from its name) also need you to tick **I mean to change the Production environment**, or on the command line `--production`, even with `--yes`.
 
-Checking a file (staging) only uploads it for validation and works on read-only environments.
+Checking a file (staging) uploads it to the environment's staging area, so it also needs writes allowed: a read-only environment refuses every request that could change anything, including this one.
 
 ## Run history {#history}
 

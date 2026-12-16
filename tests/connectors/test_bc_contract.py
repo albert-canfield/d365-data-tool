@@ -246,6 +246,7 @@ COMPANIES = {
 def profile(**kw: Any) -> Profile:
     kw.setdefault("company", "CRONUS USA, Inc.")
     kw.setdefault("auth", "azcli")
+    kw.setdefault("allow_writes", True)
     return Profile(kind="bc", tenant=BC_TENANT, environment="sandbox", **kw)
 
 

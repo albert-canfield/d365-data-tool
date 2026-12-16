@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -11,6 +12,7 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
+from d365tool import writeguard
 from d365tool.auth import TokenProvider, build_token_provider
 from d365tool.config import Profile
 from d365tool.fetchpaging import PagingLimitError, page_size_of, stopped_at_legacy_limit
@@ -30,6 +32,16 @@ class DataverseError(Exception):
         self.message = message
         self.url = url
         super().__init__(f"HTTP {status} {code or ''}: {message}".replace("  ", " "))
+
+
+def _host(url: str) -> str:
+    return url.split("://", 1)[-1].split("/", 1)[0] or url
+
+
+def _json_bytes(value: Any) -> bytes | None:
+    if value is None:
+        return None
+    return json.dumps(value, default=str).encode("utf-8")
 
 
 def parse_error(resp: httpx.Response) -> DataverseError:
@@ -163,6 +175,16 @@ class DataverseClient:
         content: bytes | None = None,
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
+        body = content if content is not None else _json_bytes(json)
+        why = writeguard.refusal(
+            allow_writes=self.profile.allow_writes,
+            env=_host(self.profile.url),
+            method=method,
+            path=path,
+            content=body,
+        )
+        if why:
+            raise DataverseError(403, writeguard.CODE, why, path)
         attempt = 0
         refreshed = False
         while True:

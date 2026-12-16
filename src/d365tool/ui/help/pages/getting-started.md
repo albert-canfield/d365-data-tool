@@ -65,6 +65,8 @@ d365 profile set dev --read-only
 
 The navigation shows a lock for a read-only environment and an unlocked pill when writes are allowed. Turn writes off again when you are done.
 
+Read-only is enforced where requests leave the app, not only in each screen: for a read-only environment the connection sends nothing but reads (GET requests, batches made only of reads, and solution export and file download, which Dataverse offers only as POST). Any request that could change something, whichever feature or MCP client asks for it, is refused before it is sent, with an error saying the environment is read-only. That includes metadata changes, publishing, solution staging and import, and switching plug-ins or auditing off. The same applies to Finance & Operations and Business Central environments. Use read-only for production unless you are deliberately loading data into it.
+
 > Allowing writes is not the same as writing. Even with writes allowed, a job writes only when you run it for real; a dry run never writes. See [Running safely](/help/running-safely).
 
 ## Your first steps {#first-steps}

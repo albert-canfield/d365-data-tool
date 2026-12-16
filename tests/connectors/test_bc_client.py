@@ -57,7 +57,7 @@ def test_profile_defaults_scope_and_roots():
     custom = bc_profile(api="contoso/sales/v1.0")
     assert service_root(custom).endswith("/sandbox/api/contoso/sales/v1.0/")
     with pytest.raises(ValueError, match="tenant and environment"):
-        Profile(kind="bc", tenant=BC_TENANT)
+        Profile(kind="bc", tenant=BC_TENANT, allow_writes=True)
     with pytest.raises(ValueError, match="publisher/group/version"):
         bc_profile(api="v2.0")
 
@@ -135,7 +135,7 @@ async def test_json_batch_writes_with_if_match(router):
         {"id": CUST1, "displayName": "Contoso", "type": 1},
         {"id": CUST2, "displayName": "bad"},
     ]
-    async with bc_client() as c:
+    async with bc_client(bc_profile(allow_writes=True)) as c:
         out = await write_rows(
             c,
             CUSTOMERS,
@@ -165,7 +165,7 @@ async def test_upsert_by_number_looks_up_then_writes(router):
     patch = router.patch(BC_ROOT + COMPANY + f"customers({CUST1})").respond(200, json={"id": CUST1})
     post = router.post(BC_ROOT + COMPANY + "customers").respond(201, json={"id": CUST2})
     rows = [{"number": "C1", "displayName": "Contoso"}, {"number": "C9", "displayName": "New"}]
-    async with bc_client() as c:
+    async with bc_client(bc_profile(allow_writes=True)) as c:
         out = await write_rows(c, CUSTOMERS, rows, action="upsert", keys=["number"], batch_size=1)
     assert [r.result for r in out.rows] == ["updated", "created"]
     assert patch.calls[0].request.headers["If-Match"] == 'W/"e1"'
@@ -189,7 +189,7 @@ async def test_batch_part_429_is_resent_alone(router):
 
     router.post(BC_ROOT + "$batch").mock(side_effect=batch)
     single = router.delete(BC_ROOT + COMPANY + f"customers({CUST2})").respond(204)
-    async with bc_client() as c:
+    async with bc_client(bc_profile(allow_writes=True)) as c:
         out = await write_rows(
             c, CUSTOMERS, [{"id": CUST1}, {"id": CUST2}], action="delete", if_match="any"
         )

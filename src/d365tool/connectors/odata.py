@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 import httpx
 
+from d365tool import writeguard
 from d365tool.client import DataverseError
 from d365tool.config import ConfigError, Profile, ProfileKind
 from d365tool.write.multipart import parse_batch
@@ -207,6 +208,15 @@ class ODataClient:
         """One request with retries; raises `ODataError` for an error status."""
         if with_defaults:
             params = {**self.default_params, **(params or {})}
+        why = writeguard.refusal(
+            allow_writes=self.profile.allow_writes,
+            env=self.profile.url.split("://", 1)[-1].split("/", 1)[0] or self.profile.url,
+            method=method,
+            path=path,
+            content=content,
+        )
+        if why:
+            raise ODataError(403, writeguard.CODE, why, path)
         attempt = 0
         refreshed = False
         while True:

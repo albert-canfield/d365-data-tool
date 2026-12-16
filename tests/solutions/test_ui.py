@@ -264,22 +264,13 @@ def upload(client, profile: str, data: bytes | None = None):
 
 
 @respx.mock
-def test_stage_then_refuse_on_read_only(app, client):
-    respx.post(UAT + "StageSolution").mock(return_value=stage_ok(missing=True))
-    solutions(UAT, [sol_row("ContosoCore", "1.0.0.3")])
+def test_read_only_environment_refuses_staging_and_import(app, client):
+    stage = respx.post(UAT + "StageSolution").mock(return_value=stage_ok(missing=True))
     imp = respx.post(UAT + "ImportSolutionAsync")
+    solutions(UAT, [sol_row("ContosoCore", "1.0.0.3")])
     done = finish(app, upload(client, "uat").text)
-    assert "ContosoBase" in done and "Dataverse refuses to import an older version" in done
     assert "read-only" in done and "sol-importform" not in done
-    token = app.state.solutions.tasks._tasks
-    tok = next(iter(token.values())).ctx["token"]
-    r = client.post(
-        "/solutions/import/run",
-        data={"profile": "uat", "token": tok, "confirm_name": "uat", "mode": "update"},
-        headers=H,
-    )
-    assert "read-only" in r.text
-    assert not imp.called
+    assert not stage.called and not imp.called
 
 
 def test_stage_rejects_a_non_solution(client):
