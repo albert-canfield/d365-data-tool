@@ -371,6 +371,17 @@ async def uninstall_dependencies(client: DataverseClient, unique_name: str) -> l
     return out
 
 
+_SIGNED_PARAM = re.compile(
+    r"([?&](?:sig|code|key|token|access_token|api[-_]?key|sv|se|sp)=)[^&\s\"']+", re.IGNORECASE
+)
+
+
+def mask_signed_urls(value: Any) -> Any:
+    """Hide URL query parameters that act as credentials (flow trigger signatures, SAS
+    tokens, function keys) in values shown to people."""
+    return _SIGNED_PARAM.sub(r"\1***", value) if isinstance(value, str) else value
+
+
 async def environment_variables(
     client: DataverseClient, definition_ids: list[str]
 ) -> list[dict[str, Any]]:
@@ -397,8 +408,8 @@ async def environment_variables(
                     "display_name": str(r.get("displayname") or ""),
                     "type": ENV_VAR_TYPES.get(t or 0, str(t or "")),
                     "secret": secret,
-                    "default": None if secret else r.get("defaultvalue"),
-                    "value": None if secret else current,
+                    "default": None if secret else mask_signed_urls(r.get("defaultvalue")),
+                    "value": None if secret else mask_signed_urls(current),
                     "has_value": current is not None,
                 }
             )

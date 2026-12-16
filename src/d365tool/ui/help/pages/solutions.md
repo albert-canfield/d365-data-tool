@@ -41,7 +41,7 @@ d365 solution compare -p dev -p test --solution ContosoCore
 
 Click a solution to open it. **Components** groups everything in the solution by type: tables, columns, relationships and keys, forms, views and charts, choices, web resources, plug-ins and their steps, processes and cloud flows, security roles, environment variables, connection references, and apps. Names come from the solution component summary; where that is not available the app reads the solution's component list and looks up names that are quick to find (columns then show their id only).
 
-**Environment variables** shows each variable's type, its current value in this environment and its default value. **Secret values are never read or shown**: a secret-type variable only says that it is a secret. **Connection references** shows the connector of each and whether a connection is set.
+**Environment variables** shows each variable's type, its current value in this environment and its default value. **Secret values are never read or shown**: a secret-type variable only says that it is a secret. Credentials inside URLs (flow trigger signatures, SAS tokens, function keys such as `sig=` or `code=`) are shown as `***`. **Connection references** shows the connector of each and whether a connection is set.
 
 **Dependencies for uninstall** lists what in the environment would stop you removing the solution. It is read-only; nothing is uninstalled.
 
