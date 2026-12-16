@@ -5,6 +5,7 @@ that the code has to cope with."""
 from __future__ import annotations
 
 import sys
+import sysconfig
 
 import pytest
 
@@ -12,11 +13,13 @@ import pytest
 @pytest.fixture
 def on_windows(monkeypatch):
     """Make code that checks `sys.platform` take its Windows branch."""
+    sysconfig.get_config_vars()  # loads lazily per platform; load the real one first
     monkeypatch.setattr(sys, "platform", "win32")
 
 
 @pytest.fixture
 def on_posix(monkeypatch):
+    sysconfig.get_config_vars()
     monkeypatch.setattr(sys, "platform", "linux")
 
 
