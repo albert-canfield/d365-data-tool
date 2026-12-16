@@ -4,6 +4,10 @@ The host (`hosts/csharp`, built into `d365tool/hosts/csharp_host`) compiles SSIS
 Component / Script Task code in memory with Roslyn against an SSIS compatibility layer and
 runs it over rows streamed as JSON lines, like the Python script worker. It is
 framework-dependent: any installed .NET runtime 8 or later runs it.
+
+`--version` names the host's protocol. Protocol 2 answers `{"sync": n}` once the output of
+the rows before it is written and continues from a `row_offset`, so a paused or stopped C# /
+VB.NET step resumes where it was; with an older host such a step starts over.
 """
 
 from __future__ import annotations
