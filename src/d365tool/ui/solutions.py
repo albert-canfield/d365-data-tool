@@ -220,6 +220,7 @@ class SolutionsPage:
             ready=2 <= len(picked) <= MAX_COMPARE,
             solution=request.query_params.get("solution", ""),
             max_envs=MAX_COMPARE,
+            too_many=len(set(request.query_params.getlist("envs"))) > MAX_COMPARE,
         )
 
     async def compare_matrix(self, request: Request) -> Response:

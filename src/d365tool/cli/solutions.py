@@ -430,6 +430,9 @@ def import_(
         raise fail("--mode is update, holding or upgrade")
     if apply_upgrade and mode != "holding":
         raise fail("--apply-upgrade goes with --mode holding")
+    refusal = write_refusal(name, prof) if execute else None
+    if refusal:
+        raise fail(refusal)
     data = _read_file(file)
     res: StageResult = _call(ops.stage(name, prof, _factory, data, file.name))
     _print_stage(res)

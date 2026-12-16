@@ -6,7 +6,7 @@
 {% block body %}
 {% set envq = namespace(s='') %}{% for e in picked %}{% set envq.s = envq.s ~ '&envs=' ~ (e | urlencode) %}{% endfor %}
 <div class="page sol-compare">
-<a class="back" href="/solutions?{{ pq }}">{{ icon('arrow-right', 'flip') }} Solutions</a>
+<a class="back" href="/solutions?{{ pq }}">{{ icon('arrow-right') }} Solutions</a>
 {% call page_header('Compare environments', 'Solution versions side by side in two to four environments, and one solution\'s components between two of them.') %}{% endcall %}
 <form class="card sol-pick" method="get" action="/solutions/compare">
   {% if profile %}<input type="hidden" name="profile" value="{{ profile }}">{% endif %}
@@ -26,7 +26,7 @@
     <label class="check"><input type="checkbox" name="system" value="1" {{ 'checked' if system }}> Include system and Microsoft solutions</label>
     <button type="submit" class="btn">{{ icon('layers') }} Compare</button>
   </div>
-  {% if picked | length > max_envs %}<div class="msg warn">Only the first {{ max_envs }} are compared.</div>{% endif %}
+  {% if too_many %}<div class="msg warn">Only the first {{ max_envs }} are compared.</div>{% endif %}
 </form>
 
 {% if ready %}

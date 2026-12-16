@@ -6,7 +6,7 @@
 {% set crumbs = [('Solutions', '/solutions?' ~ pq), (s.friendly_name if s is defined and s else unique, None)] %}
 {% block body %}
 <div class="page sol-detail">
-<a class="back" href="/solutions?{{ pq }}">{{ icon('arrow-right', 'flip') }} Solutions</a>
+<a class="back" href="/solutions?{{ pq }}">{{ icon('arrow-right') }} Solutions</a>
 {% if error %}
 {% call page_header(unique) %}{% endcall %}
 <div class="msg err" role="alert">{{ error }}</div>

@@ -5,7 +5,7 @@
 {% set crumbs = [('Solutions', '/solutions?' ~ pq), ('Import', None)] %}
 {% block body %}
 <div class="page form sol-import">
-<a class="back" href="/solutions?{{ pq }}">{{ icon('arrow-right', 'flip') }} Solutions</a>
+<a class="back" href="/solutions?{{ pq }}">{{ icon('arrow-right') }} Solutions</a>
 {% call page_header('Import a solution', 'Check a solution file against ' ~ (profile or 'an environment') ~ ' first, then import or upgrade it.') %}{% endcall %}
 {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% else %}
 <form class="card form-card" hx-post="/solutions/import/stage?{{ pq }}" hx-encoding="multipart/form-data" hx-target="#sol-stage" aria-labelledby="sol-up-h">
