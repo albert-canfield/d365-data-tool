@@ -1415,7 +1415,8 @@ table.mcp-log tr:focus-visible td { background: var(--accent-soft); }
   grid-template-columns: minmax(0, 1fr) auto clamp(18rem, var(--cv-side-w, 27rem), 60vw); }
 .codeview > * { min-height: 0; min-width: 0; }
 .cv-editor { margin: 0; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
-.cv-bar { display: flex; align-items: center; gap: var(--s2); padding: 5px 10px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+.cv-bar { display: flex; align-items: center; gap: var(--s2); padding: 5px 10px; border-bottom: 1px solid var(--line); flex: 0 0 auto;
+  font-size: 12px; color: var(--muted); }
 .cv-bar .spacer { flex: 1 1 auto; }
 .cv-bar .keys kbd { font-size: 11px; }
 .cv-msg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 8px 10px 0; flex: 0 0 auto; }
@@ -1457,7 +1458,8 @@ button.cv-f-row:hover { background: var(--surface-2); }
 pre.cmp-code { margin: 6px 0 0; padding: 8px 10px; background: var(--code); border-radius: var(--r); font: 12px/1.5 var(--mono);
   overflow: auto; max-height: 26rem; white-space: pre; }
 .hist .hist-compare { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; margin: 0 0 10px; }
-.hist .hist-compare label { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+.hist .hist-compare { align-items: center; }
+.hist .hist-compare label { margin: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--fg-2); }
 .hist .hist-compare select { height: 28px; padding: 0 6px; }
 ol.hist-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .hv { padding: 8px 2px; border-bottom: 1px solid var(--line); }
@@ -1472,8 +1474,9 @@ ol.hist-list { list-style: none; margin: 0; padding: 0; display: flex; flex-dire
 .badge.tagged svg.i { width: 11px; height: 11px; }
 .hist-keep { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 12px; padding-top: 10px;
   border-top: 1px solid var(--line); }
-.hist-keep label { margin: 0; display: inline-flex; align-items: center; gap: 6px; }
-.hist-keep input[type=number] { width: 5.5rem; height: 28px; }
+.hist-keep label { margin: 0; display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 6px; white-space: nowrap;
+  color: var(--fg-2); font-size: 12.5px; }
+.hist-keep label input[type=number] { width: 5rem; height: 28px; margin: 0; flex: 0 0 auto; display: inline-block; }
 .hist-keep .help { flex: 1 1 100%; }
 dialog.hist-dlg { width: min(40rem, calc(100vw - 32px)); }
 dialog.diff-dlg { width: min(78rem, calc(100vw - 32px)); max-height: 86vh; }
@@ -1508,3 +1511,6 @@ ul.bundle-files { margin: 4px 0; padding-left: 18px; max-height: 12rem; overflow
   .cv-editor .CodeMirror { min-height: 60vh; }
   .diff-head { grid-template-columns: 1fr; }
 }
+.cv-editor .cm-s-default .cm-def, pre.cmp-code .cm-def { color: var(--cm-fn, var(--accent)); }
+.cv-editor .cm-s-default .cm-property, pre.cmp-code .cm-property { color: var(--cm-attr, var(--accent)); }
+.cv-editor .cm-s-default .cm-meta { color: var(--muted); }

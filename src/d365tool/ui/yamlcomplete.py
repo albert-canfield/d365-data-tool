@@ -481,7 +481,8 @@ def score(prefix: str, *texts: str | None) -> int:
 def rank(items: list[dict[str, Any]], prefix: str, limit: int = 200) -> list[dict[str, Any]]:
     scored = []
     for n, it in enumerate(items):
-        s = score(prefix, it.get("label"), it.get("detail") if prefix else None)
+        by_name = it.get("kind") in ("entity", "attribute")  # display names count too
+        s = score(prefix, it.get("label"), it.get("detail") if by_name else None)
         if s:
             scored.append((-s, n, it))
     scored.sort(key=lambda x: (x[0], x[1]))

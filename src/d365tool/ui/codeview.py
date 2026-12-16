@@ -178,20 +178,30 @@ def parse(text: str) -> tuple[Any, list[Problem]]:
     return doc, []
 
 
+def tree_path(doc: Any, loc: tuple[Any, ...]) -> list[Any]:
+    """The parts of a pydantic location that are keys or indexes in the tree (union member
+    names dropped); a trailing unknown key (an extra field) is kept."""
+    node, out = doc, []
+    for i, seg in enumerate(loc):
+        if isinstance(node, CommentedMap) and not isinstance(seg, int) and str(seg) in node:
+            out.append(str(seg))
+            node = node[str(seg)]
+        elif isinstance(node, CommentedSeq) and isinstance(seg, int) and 0 <= seg < len(node):
+            out.append(seg)
+            node = node[seg]
+        elif i == len(loc) - 1 and isinstance(node, CommentedMap) and not isinstance(seg, int):
+            out.append(str(seg))
+    return out
+
+
 def _pydantic_problems(e: ValidationError, doc: CommentedMap, kind: str) -> list[Problem]:
     out = []
     for err in e.errors():
         loc = tuple(err.get("loc") or ())
-        shown = ".".join(
-            str(x) for x in loc if not str(x).endswith(("Task", "Source", "Destination"))
-        )
+        shown = ".".join(str(x) for x in tree_path(doc, loc))
         pos = line_of(doc, loc)
         msg = str(err.get("msg") or "")
-        out.append(
-            Problem(
-                "error", f"{shown}: {msg}" if shown else msg, shown or kind, *(pos or (None, None))
-            )
-        )
+        out.append(Problem("error", msg, shown or kind, *(pos or (None, None))))
     return out
 
 
@@ -228,8 +238,12 @@ async def check_text(
 
         findings = await validate_job(model, base_dir=base_dir, entity_of=entity_of)
         for f in findings:
+            where, message = f.where, f.message
+            head, sep, rest = message.partition(": ")
+            if where == "job" and sep and job_where_line(doc, head):
+                where, message = head, rest
             pos = job_where_line(doc, f.where, f.message)
-            problems.append(Problem(f.level, f.message, f.where, *(pos or (None, None))))
+            problems.append(Problem(f.level, message, where, *(pos or (None, None))))
     else:
         from d365tool.jobs.flow_validate import connection_kinds, validate_flow
         from d365tool.ui.flowdesigner import _load_job

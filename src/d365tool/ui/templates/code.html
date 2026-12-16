@@ -11,7 +11,7 @@
 {% endfor %}<link rel="stylesheet" href="{{ asset('editor.css') }}">
 <script src="{{ cmv }}codemirror.min.js"></script>
 {% for f in ['yaml', 'sql', 'python', 'clike', 'vb', 'show-hint', 'matchbrackets', 'closebrackets', 'comment', 'foldcode', 'foldgutter', 'indent-fold', 'searchcursor', 'search', 'dialog', 'lint', 'runmode'] %}<script src="{{ cmv }}{{ f }}.min.js"></script>
-{% endfor %}<script src="{{ asset('editor.js') }}"></script>
+{% endfor %}
 <script src="{{ asset('codeview.js') }}"></script>
 
 <div class="card dz-top" role="toolbar" aria-label="{{ kind | capitalize }} code actions">
@@ -44,7 +44,7 @@
     <div class="tabs" role="tablist" aria-label="Side panel" data-remember="codeview">
       <button type="button" role="tab" id="ctab-problems" data-tab="problems" aria-controls="cp-problems" aria-selected="true">{{ icon('alert') }} Problems <span class="badge" id="cv-count" hidden></span></button>
       <button type="button" role="tab" id="ctab-compiled" data-tab="compiled" aria-controls="cp-compiled" aria-selected="false" tabindex="-1">{{ icon('terminal') }} Compiled</button>
-      <button type="button" role="tab" id="ctab-history" data-tab="history" aria-controls="cp-history" aria-selected="false" tabindex="-1">{{ icon('history') }} History{% if nversions %} <span class="badge">{{ nversions }}</span>{% endif %}</button>
+      <button type="button" role="tab" id="ctab-history" data-tab="history" aria-controls="cp-history" aria-selected="false" tabindex="-1">{{ icon('history') }} History <span class="badge" id="cv-hcount"{{ ' hidden' if not nversions }}>{{ nversions }}</span></button>
     </div>
     <div class="cv-panels">
       <div role="tabpanel" id="cp-problems" aria-labelledby="ctab-problems">

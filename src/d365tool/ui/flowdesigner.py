@@ -449,7 +449,13 @@ class FlowDesigner:
 
     async def edit(self, request: Request) -> Response:
         ref = self.ref(request)
-        op = self.open(ref)
+        try:
+            op = self.open(ref)
+        except HTTPException as e:
+            # A file that is not valid YAML can still be fixed in the Code view.
+            if e.status_code == 400 and not request.headers.get("hx-request"):
+                return RedirectResponse(self.url("/flows/code", flow=ref), status_code=303)
+            raise
         node = request.query_params.get("node") or None
         if request.query_params.get("panel") and request.headers.get("hx-request"):
             return self.panel(request, op, node or "flow")

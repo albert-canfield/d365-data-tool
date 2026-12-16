@@ -95,6 +95,17 @@ def test_code_page_renders_the_file_and_the_switch(client, chained):
     assert client.get("/jobs/code?job=nope.yaml").status_code == 404
 
 
+def test_a_broken_file_opens_in_the_code_view(client, jobs_dir):
+    write(jobs_dir, "broken.yaml", "job: broken\nsources: [\n")
+    write(jobs_dir, "broken.flow.yaml", "flow: broken\ntasks: [\n")
+    r = client.get("/jobs/edit?job=broken.yaml", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/jobs/code?job=broken.yaml"
+    assert "sources: [" in client.get(r.headers["location"]).text
+    r = client.get("/flows/edit?flow=broken.flow.yaml", follow_redirects=False)
+    assert r.headers["location"] == "/flows/code?flow=broken.flow.yaml"
+    assert client.get("/jobs/edit?job=broken.yaml&node=job&panel=1", headers=HX).status_code == 400
+
+
 def test_check_reports_syntax_model_and_validator_problems_with_lines(client, chained):
     ok = check(client, CHAINED)
     assert ok["errors"] == 0 and not ok["syntax"]
@@ -109,7 +120,7 @@ def test_check_reports_syntax_model_and_validator_problems_with_lines(client, ch
     model = CHAINED.replace("action: create", "action: explode")
     m = check(client, model)
     p = m["problems"][0]
-    assert not m["syntax"] and p["level"] == "error" and "action" in p["message"]
+    assert not m["syntax"] and p["level"] == "error" and p["where"] == "destinations.0.action"
     assert p["line"] == model.splitlines().index("  action: explode")
 
     unknown = CHAINED.replace("from: joined", "from: nowhere")

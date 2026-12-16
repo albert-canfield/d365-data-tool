@@ -318,6 +318,8 @@
           showMsg(null, "");
           setStatus(r.unchanged ? "No changes to save" : "Saved" + (r.version ? " as " + r.version : ""));
           if (!r.unchanged) document.body.dispatchEvent(new CustomEvent("cv-saved"));
+          var hc = document.getElementById("cv-hcount");
+          if (hc && r.versions) { hc.textContent = String(r.versions); hc.hidden = false; }
           if (document.getElementById("cp-compiled") && !document.getElementById("cp-compiled").hidden) compiled();
           return;
         }
