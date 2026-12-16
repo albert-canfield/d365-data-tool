@@ -44,7 +44,7 @@ from d365tool.query_runner import (
 )
 from d365tool.sql import SqlTranslationError
 from d365tool.store import open_store
-from d365tool.ui import fieldhelp, shell
+from d365tool.ui import errors, fieldhelp, shell
 from d365tool.ui.querytasks import QueryTask, QueryTasks
 from d365tool.ui.runview import Resumes, detail_context, list_context
 
@@ -657,6 +657,7 @@ def create_app(
         ],
         exception_handlers={HTTPException: http_error},
     )
+    errors.install(app)
     app.state.ui = ui
     app.state.designer = designer
     app.state.flows = flows
