@@ -250,6 +250,7 @@
       zoomAt(wrap, Math.exp(-dy * 0.0015), e.clientX - r.left, e.clientY - r.top);
     }, { passive: false });
     wrap.addEventListener("pointerdown", function (e) {
+      wrap.classList.add("mouse-focus");
       if (e.button !== 0) return;
       drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ox: pz.x, oy: pz.y, moved: false };
     });
@@ -284,6 +285,7 @@
       if (suppress) { e.stopPropagation(); e.preventDefault(); }
     }, true);
     wrap.addEventListener("keydown", function (e) {
+      wrap.classList.remove("mouse-focus");
       var step = 40 / pz.s;
       var pan = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
       if (e.key === "+" || e.key === "=") zoomAt(wrap, 1.2);
