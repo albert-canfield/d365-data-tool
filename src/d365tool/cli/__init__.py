@@ -32,6 +32,7 @@ from d365tool.cli import (
     schedule,
     schema,
     script,
+    solutions,
     ssiscmd,
     ui,
 )
@@ -51,6 +52,11 @@ app.add_typer(schedule.app, name="schedule", help="Schedule job runs with the OS
 app.add_typer(flows.app, name="flow", help="Run and check control flows (loops, branches, tasks).")
 app.add_typer(importcmd.app, name="import", help="Import SSIS projects as YAML jobs.")
 app.add_typer(ssiscmd.app, name="ssis", help="Export YAML jobs as SSIS packages and projects.")
+app.add_typer(
+    solutions.app,
+    name="solution",
+    help="Solutions: list, compare, components, export, stage, import, publish.",
+)
 app.add_typer(script.app, name="script", help="C# / VB.NET scripts: compile, convert, compare.")
 app.add_typer(
     jobnew.app,

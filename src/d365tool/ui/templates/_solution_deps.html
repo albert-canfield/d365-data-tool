@@ -1,0 +1,14 @@
+{% from "_ui.html" import icon %}
+{% if deps %}
+<p class="muted">{{ deps | length }} dependenc{{ 'y' if deps | length == 1 else 'ies' }} would block uninstalling {{ unique }}.</p>
+<div class="tablewrap limit"><table class="sol-deptable">
+  <thead><tr><th>Required component</th><th>Required id</th><th>Needed by</th><th>Dependent id</th></tr></thead>
+  <tbody>
+  {% for r in deps %}
+  <tr><td>{{ r.required_type }}</td><td><code class="muted">{{ r.required_id }}</code></td><td>{{ r.dependent_type }}</td><td><code class="muted">{{ r.dependent_id }}</code></td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="msg ok">{{ icon('check-circle') }} Nothing in this environment blocks uninstalling {{ unique }}.</p>
+{% endif %}

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, writes_pill, env_type_badge %}
+{% block title %}Solutions - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill{% endblock %}
+{% set crumbs = [('Solutions', None)] %}
+{% block body %}
+{% set pq = 'profile=' ~ (profile | urlencode) if profile else '' %}
+<div class="page">
+{% call page_header('Solutions', 'Versions, publishers and components of the solutions' ~ (' in ' ~ profile if profile else '') ~ '; export, import and compare them across environments.') %}
+  {% if not error %}
+  <a class="btn secondary" href="/solutions/compare?{{ pq }}">{{ icon('layers') }} Compare environments</a>
+  <a class="btn secondary" href="/solutions/import?{{ pq }}">{{ icon('upload') }} Import</a>
+  <button type="button" class="btn secondary" hx-get="/solutions/publish/confirm?{{ pq }}" hx-target="#sol-publish">{{ icon('refresh') }} Publish all customizations</button>
+  {% endif %}
+{% endcall %}
+{% if error %}<div class="msg err" role="alert">{{ error }}</div>{% else %}
+<div id="sol-publish"></div>
+<div class="card pane grow">
+  <div class="toolbar-row">
+    <input type="search" placeholder="Filter solutions" aria-label="Filter solutions" data-filter="#sol-table" data-count="#sol-count">
+    <span class="muted" id="sol-count"></span>
+    <label class="check inline sol-system"><input type="checkbox" name="system" value="1" {{ 'checked' if system }}
+      hx-get="/solutions/list?{{ pq }}" hx-target="#sol-list" hx-include="this" hx-trigger="change"> Show system and Microsoft solutions</label>
+    <span class="sol-envnote">{{ env_type_badge(env.type, env.guessed) }} {{ writes_pill(env.writes, env.name) }}</span>
+  </div>
+  <div id="sol-list" class="sol-list" hx-get="/solutions/list?{{ pq }}{{ '&system=1' if system }}" hx-trigger="load" aria-busy="true">
+    {% for i in range(8) %}<span class="skeleton"></span>{% endfor %}
+  </div>
+</div>
+{% endif %}
+</div>
+{% endblock %}

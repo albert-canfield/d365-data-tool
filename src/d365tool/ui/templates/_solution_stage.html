@@ -1,0 +1,61 @@
+{% from "_ui.html" import icon %}
+{% from "_solution_ui.html" import write_confirm %}
+{% set r = result %}
+{% set m = r.manifest %}
+{% set d = r.details %}
+{% set vstate, vtext = r.version_check %}
+<dl class="sol-dl">
+  <div><dt>Solution</dt><dd><strong>{{ d.SolutionFriendlyName or m.friendly_name }}</strong> <small class="muted">{{ d.SolutionUniqueName or m.unique_name }}</small></dd></div>
+  <div><dt>Version</dt><dd>{{ d.SolutionVersion or m.version }}</dd></div>
+  <div><dt>Package</dt><dd>{{ 'managed' if (d.IsManaged if d.IsManaged is defined else m.managed) else 'unmanaged' }}</dd></div>
+  <div><dt>Publisher</dt><dd>{{ d.PublisherFriendlyName or m.publisher }}</dd></div>
+  <div><dt>Components</dt><dd>{{ r.components }}</dd></div>
+  <div><dt>Staging</dt><dd><span class="badge {{ 'ok' if r.status == 'Passed' else 'bad' }}">{{ r.status or 'unknown' }}</span></dd></div>
+</dl>
+<p class="msg {{ {'new': 'info', 'upgrade': 'ok', 'same': 'warn', 'older': 'err'}[vstate] }}" role="status"><strong>Version check:</strong> {{ vtext }}</p>
+
+{% if r.validation %}
+<h3 class="sol-h3">Validation</h3>
+<ul class="sol-valid">
+{% for v in r.validation %}<li><span class="badge {{ 'bad' if v.type == 'Error' else 'on' if v.type == 'Warning' else '' }}">{{ v.type }}</span> {{ v.message }}{% if v.info %} <small class="muted">{{ v.info }}</small>{% endif %}</li>{% endfor %}
+</ul>
+{% endif %}
+
+<h3 class="sol-h3">Missing dependencies</h3>
+{% if r.missing %}
+<div class="tablewrap limit"><table class="sol-missing">
+  <thead><tr><th>Required</th><th>Type</th><th>From solution</th><th>Needed by</th></tr></thead>
+  <tbody>{% for x in r.missing %}<tr><td><strong>{{ x.required }}</strong></td><td>{{ x.required_type }}</td><td>{{ x.required_solution }}</td><td>{{ x.dependent }} <small class="muted">{{ x.dependent_type }}</small></td></tr>{% endfor %}</tbody>
+</table></div>
+<small class="help">Install the solutions these come from first, or the import fails.</small>
+{% else %}
+<p class="muted">{{ icon('check') }} None: everything the solution needs is in {{ c.profile }}.</p>
+{% endif %}
+
+{% if env and env.refusal %}
+<div class="msg info" role="note">{{ env.refusal }}</div>
+{% elif env %}
+<form class="sol-importform" hx-post="/solutions/import/run" hx-target="#sol-import-run-{{ t.id }}" aria-labelledby="sol-imp-h-{{ t.id }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="profile" value="{{ c.profile }}">
+  <input type="hidden" name="token" value="{{ c.token }}">
+  <input type="hidden" name="file_name" value="{{ c.file_name }}">
+  <h3 class="sol-h3" id="sol-imp-h-{{ t.id }}">2. Import into {{ c.profile }}</h3>
+  <fieldset class="checks sol-modes" aria-label="How to import">
+    {% for key, label in modes.items() %}
+    <label class="check"><input type="radio" name="mode" value="{{ key }}" {{ 'checked' if key == 'update' }}> {{ label }}</label>
+    {% endfor %}
+  </fieldset>
+  <small class="help">An upgrade removes components that are no longer in the solution; an update keeps them. Staging for upgrade imports a holding solution you apply later (or right after, below).</small>
+  <div class="checks">
+    <label class="check"><input type="checkbox" name="apply_upgrade" value="on"> Apply the upgrade right after a holding import</label>
+    <label class="check"><input type="checkbox" name="publish_workflows" value="on" checked> Activate processes and flows</label>
+    <label class="check"><input type="checkbox" name="overwrite" value="on"> Overwrite unmanaged customizations</label>
+    <label class="check"><input type="checkbox" name="convert_to_managed" value="on"> Convert unmanaged components to managed</label>
+  </div>
+  {% if r.missing or r.errors %}<div class="msg warn" role="note">Staging found problems; the import will probably fail until they are fixed.</div>{% endif %}
+  {{ write_confirm(env, 'Importing') }}
+  <div class="row"><button type="submit" class="btn danger">{{ icon('upload') }} Import into {{ c.profile }}</button></div>
+</form>
+<div id="sol-import-run-{{ t.id }}" aria-live="polite"></div>
+{% endif %}

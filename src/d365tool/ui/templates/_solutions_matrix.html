@@ -1,0 +1,28 @@
+{% from "_ui.html" import icon, empty %}
+{% from "_solution_ui.html" import version_badge %}
+{% for n, msg in errors.items() %}<div class="msg err" role="alert">{{ n }}: {{ msg }}</div>{% endfor %}
+<div class="toolbar-row">
+  <input type="search" placeholder="Filter solutions" aria-label="Filter solutions" data-filter="#sol-matrix-table" data-count="#sol-matrix-count">
+  <span class="muted" id="sol-matrix-count"></span>
+  <span class="sol-legend" aria-label="Legend">
+    <span class="badge sol-v v-same">same</span><span class="badge sol-v v-newer">newest</span><span class="badge sol-v v-older">older</span><span class="badge sol-v v-missing">{{ icon('x') }} missing</span>
+  </span>
+</div>
+{% if rows %}
+<div class="tablewrap limit"><table id="sol-matrix-table" class="sol-matrix" data-sortable>
+  <thead><tr><th>Solution</th>{% for e in envs %}<th>{{ e }}</th>{% endfor %}<th><span class="sr-only">Components</span></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr{% if r.differs %} class="sol-differs"{% endif %}>
+    <td><strong>{{ r.friendly_name }}</strong> <small class="muted"><code>{{ r.unique_name }}</code></small>{% if r.differs %} <span class="sr-only">differs</span>{% endif %}</td>
+    {% for c in r.cells %}<td data-label="{{ c.env }}" data-sort="{{ c.version }}">{{ version_badge(c) }}{% if c.solution %} <small class="muted">{{ 'managed' if c.solution.managed else 'unmanaged' }}</small>{% endif %}</td>{% endfor %}
+    <td>{% if envs | length >= 2 %}<button type="button" class="btn ghost sol-cd-btn" title="Compare this solution's components between {{ envs[0] }} and {{ envs[1] }}"
+      hx-get="/solutions/compare/components?a={{ envs[0] | urlencode }}&amp;b={{ envs[1] | urlencode }}&amp;solution={{ r.unique_name | urlencode }}" hx-target="#sol-compdiff">{{ icon('search') }} Components</button>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<p class="muted sol-foot">{% if differs %}{{ rows | length }} of {{ total }} solutions differ{% else %}{{ total }} solutions; {{ different }} differ{% endif %}. A version is compared with the newest one found in these environments.</p>
+{% else %}
+{% call empty('check-circle' if differs else 'package', 'Every solution matches' if differs else 'No solutions found', 'All ' ~ total ~ ' solutions have the same version everywhere.' if differs else None) %}{% endcall %}
+{% endif %}

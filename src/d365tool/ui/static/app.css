@@ -1401,3 +1401,51 @@ table.mcp-log tr:focus-visible td { background: var(--accent-soft); }
   .guide-toc { position: static; max-height: 18rem; }
   .guide-body.card { padding: var(--s4); }
 }
+/* solutions */
+.sol-list .skeleton { margin: 6px 0; }
+.sol-system { margin-left: auto; }
+.sol-envnote { display: inline-flex; gap: 6px; align-items: center; }
+.sol-desc { max-width: 28rem; color: var(--fg-2); font-size: 12.5px; }
+.sol-foot { margin: var(--s2) 0 0; font-size: 12px; }
+.badge.sol-kind { background: var(--surface-2); color: var(--fg-2); }
+.badge.sol-v { font-variant-numeric: tabular-nums; }
+.badge.sol-v svg.i { width: 11px; height: 11px; }
+.badge.v-same { background: var(--ok-bg); color: var(--ok-fg); }
+.badge.v-newer { background: var(--info-bg); color: var(--info-fg); }
+.badge.v-older { background: var(--warn-bg); color: var(--warn-fg); }
+.badge.v-missing { background: var(--err-bg); color: var(--err-fg); }
+.sol-legend { display: inline-flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+.sol-matrix td { white-space: nowrap; }
+.sol-matrix td:first-child { white-space: normal; }
+.sol-cd-btn { height: 26px; font-size: 12px; }
+.sol-detail .card, .sol-compare .card, .sol-import .card, .sol-task { margin-bottom: var(--s4); }
+.sol-dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: var(--s3) var(--s4); margin: 0 0 var(--s3); }
+.sol-dl dt { font-size: 11.5px; color: var(--muted); margin: 0 0 2px; }
+.sol-dl dd { margin: 0; font-size: 13px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.sol-facts .sol-dl { margin: 0; }
+.sol-comp-tools .stats.inline { margin: 0; }
+.sol-comp-tools .stat { text-decoration: none; color: var(--fg-2); }
+.sol-group-row th { background: var(--surface-2); color: var(--fg); font-weight: 600; text-align: left; }
+.sol-more { margin: var(--s3) 0 0; }
+.sol-more > summary { cursor: pointer; }
+.sol-more[open] > summary { margin-bottom: var(--s2); }
+.sol-ver { width: 8rem; display: inline-block; }
+.sol-confirm { display: flex; flex-direction: column; gap: var(--s2); margin: var(--s3) 0; max-width: 28rem; }
+.sol-status { display: flex; gap: 8px; align-items: center; margin: 0 0 var(--s2); }
+.sol-bar { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin: 0 0 var(--s2); }
+.sol-bar > span { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.sol-steps { margin: 0; padding-left: 1.4rem; font-size: 12.5px; color: var(--fg-2); }
+.sol-h3 { font-size: 13.5px; margin: var(--s4) 0 var(--s2); }
+.sol-valid { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.sol-importform { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line); }
+.sol-importform .checks { margin: var(--s2) 0; }
+.sol-modes { border: 0; padding: 0; margin: 0; flex-direction: column; }
+.sol-log { margin-top: var(--s3); }
+.sol-log .row { margin-top: 0; }
+.sol-envs { border: 0; padding: 0; margin: 0 0 var(--s2); }
+.sol-envs legend { margin-bottom: var(--s2); }
+.sol-diffcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--s4); }
+.sol-diffcol h3 { font-size: 13.5px; margin: 0 0 var(--s2); display: flex; gap: 6px; align-items: center; }
+.sol-dgroup { margin: var(--s2) 0 2px; font-size: 13px; }
+.sol-dlist { margin: 0; padding-left: 1.2rem; font-size: 12.5px; }
+.sol-target { margin: 0 0 var(--s3); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, writes_pill %}
+{% from "_solution_ui.html" import managed_badge, write_confirm %}
+{% block title %}{{ s.friendly_name if s is defined and s else unique }} - Solutions - D365 Data Tools{% endblock %}
+{% set pq = 'profile=' ~ (profile | urlencode) if profile else '' %}
+{% set crumbs = [('Solutions', '/solutions?' ~ pq), (s.friendly_name if s is defined and s else unique, None)] %}
+{% block body %}
+<div class="page sol-detail">
+<a class="back" href="/solutions?{{ pq }}">{{ icon('arrow-right', 'flip') }} Solutions</a>
+{% if error %}
+{% call page_header(unique) %}{% endcall %}
+<div class="msg err" role="alert">{{ error }}</div>
+{% else %}
+{% call page_header(s.friendly_name, s.description or None, s.unique_name) %}
+  <a class="btn secondary" href="/solutions/compare?{{ pq }}&amp;envs={{ profile | urlencode }}&amp;solution={{ s.unique_name | urlencode }}">{{ icon('layers') }} Compare</a>
+{% endcall %}
+<section class="card sol-facts" aria-label="Solution details">
+  <dl class="sol-dl">
+    <div><dt>Version</dt><dd>{{ s.version }}</dd></div>
+    <div><dt>Type</dt><dd>{{ managed_badge(s.managed) }}</dd></div>
+    <div><dt>Publisher</dt><dd>{{ s.publisher }}{% if s.prefix %} <small class="muted">prefix {{ s.prefix }}</small>{% endif %}</dd></div>
+    <div><dt>Installed</dt><dd>{{ s.installed_on[:16] | replace('T', ' ') }}</dd></div>
+    <div><dt>Modified</dt><dd>{{ s.modified_on[:16] | replace('T', ' ') }}</dd></div>
+    <div><dt>Environment</dt><dd>{{ profile }} {{ writes_pill(env.writes, env.name) }}</dd></div>
+  </dl>
+</section>
+
+<section class="card sol-contents" aria-label="Contents" id="sol-contents"
+  hx-get="/solutions/s/{{ s.unique_name | urlencode }}/components?{{ pq }}" hx-trigger="load" aria-busy="true">
+  <div class="empty"><span class="spinner"></span><p class="empty-text">Reading components&hellip;</p></div>
+</section>
+
+<section class="card sol-deps" aria-labelledby="sol-deps-h">
+  <div class="card-head"><h2 id="sol-deps-h">Dependencies for uninstall</h2>
+    <button type="button" class="btn secondary" hx-get="/solutions/s/{{ s.unique_name | urlencode }}/dependencies?{{ pq }}" hx-target="#sol-deps-body">{{ icon('search') }} Check</button></div>
+  <div id="sol-deps-body"><small class="help">What in this environment would block removing the solution (RetrieveDependenciesForUninstall). Read-only.</small></div>
+</section>
+
+<form class="card form-card sol-export" hx-post="/solutions/s/{{ s.unique_name | urlencode }}/export?{{ pq }}" hx-target="#sol-export-result" aria-labelledby="sol-export-h">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="profile" value="{{ profile }}">
+  <fieldset class="fsec">
+    <legend><span class="fsec-title" id="sol-export-h">Export</span><span class="fsec-desc">Save the solution as a .zip. Exporting reads only; changing the version first is a write.</span></legend>
+    <div class="checks" role="radiogroup" aria-label="Package type">
+      <label class="check"><input type="radio" name="package" value="unmanaged" {{ 'checked' if not s.managed }}> Unmanaged</label>
+      <label class="check"><input type="radio" name="package" value="managed" {{ 'checked' if s.managed }}> Managed</label>
+    </div>
+    <small class="help">Managed packages go to test and production; unmanaged to another development environment or source control.</small>
+    <div class="grid">
+      <label>Save to folder
+        <input name="folder" value="{{ folder }}" spellcheck="false">
+        <small class="help">The file is named like <code>{{ s.unique_name }}_{{ s.version | replace('.', '_') }}.zip</code>; you can also download it when the export finishes.</small></label>
+    </div>
+    <label class="check"><input type="checkbox" name="use_async" value="on"> Export as a background job</label>
+    <small class="help">ExportSolutionAsync, for large solutions that would time out; progress is shown while it runs.</small>
+    <details class="sol-more">
+      <summary>Organization settings to include</summary>
+      <div class="checks">
+        {% for key, (param, label) in settings.items() %}
+        <label class="check"><input type="checkbox" name="set_{{ key }}" value="on"> {{ label }}</label>
+        {% endfor %}
+      </div>
+    </details>
+    <details class="sol-more">
+      <summary>Change the version first</summary>
+      {% if env.refusal %}
+      <p class="muted">{{ env.refusal }}</p>
+      {% else %}
+      <label class="check"><input type="checkbox" name="bump" value="on"> Set the version to
+        <input name="bump_to" value="{{ suggested }}" class="sol-ver" pattern="\d+(\.\d+){1,3}" aria-label="New version"></label>
+      <small class="help">Changes the solution in {{ profile }} before exporting.</small>
+      {{ write_confirm(env, 'Changing the version', required=False) }}
+      {% endif %}
+    </details>
+  </fieldset>
+  <div class="card-foot"><button type="submit" class="btn">{{ icon('download') }} Export</button></div>
+</form>
+<div id="sol-export-result" aria-live="polite"></div>
+{% endif %}
+</div>
+{% endblock %}

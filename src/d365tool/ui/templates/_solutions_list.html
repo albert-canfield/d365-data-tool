@@ -1,0 +1,25 @@
+{% from "_ui.html" import icon, empty %}
+{% from "_solution_ui.html" import managed_badge %}
+{% set pq = 'profile=' ~ (profile | urlencode) %}
+{% if sols %}
+<div class="tablewrap limit"><table id="sol-table" class="responsive" data-sortable>
+  <thead><tr><th>Name</th><th>Unique name</th><th>Version</th><th>Publisher</th><th>Type</th><th>Installed</th><th>Modified</th><th>Description</th></tr></thead>
+  <tbody>
+  {% for s in sols %}
+  <tr>
+    <td data-label="Name"><a href="/solutions/s/{{ s.unique_name | urlencode }}?{{ pq }}"><strong>{{ s.friendly_name }}</strong></a></td>
+    <td data-label="Unique name"><code>{{ s.unique_name }}</code></td>
+    <td data-label="Version" class="nowrap">{{ s.version }}</td>
+    <td data-label="Publisher">{{ s.publisher }}{% if s.prefix %} <small class="muted">{{ s.prefix }}</small>{% endif %}</td>
+    <td data-label="Type">{{ managed_badge(s.managed) }}</td>
+    <td data-label="Installed" class="nowrap" data-sort="{{ s.installed_on }}">{{ s.installed_on[:10] }}</td>
+    <td data-label="Modified" class="nowrap" data-sort="{{ s.modified_on }}">{{ s.modified_on[:10] }}</td>
+    <td data-label="Description" class="sol-desc">{{ s.description }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<p class="muted sol-foot">{{ sols | length }} solution{{ '' if sols | length == 1 else 's' }}{% if hidden %}; {{ hidden }} system and Microsoft solution{{ '' if hidden == 1 else 's' }} hidden{% endif %}.</p>
+{% else %}
+{% call empty('package', 'No solutions to show', (hidden ~ ' system solutions are hidden; tick the box above to show them.') if hidden else 'This environment has no solutions you can see.') %}{% endcall %}
+{% endif %}

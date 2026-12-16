@@ -1,0 +1,24 @@
+{% from "_ui.html" import icon %}
+
+{% macro managed_badge(managed) -%}
+<span class="badge sol-kind">{{ 'managed' if managed else 'unmanaged' }}</span>
+{%- endmacro %}
+
+{% macro version_badge(cell) -%}
+{% set titles = {'same': 'Same version everywhere', 'newer': 'The newest version among these environments', 'older': 'Older than the newest version', 'missing': 'Not installed here'} %}
+<span class="badge sol-v v-{{ cell.state }}" title="{{ titles[cell.state] }}">{% if cell.state == 'missing' %}{{ icon('x') }} missing{% else %}{{ cell.version }}{% endif %}</span>
+{%- endmacro %}
+
+{# The typed confirmation every solution write asks for; Production also needs the box ticked. #}
+{% macro write_confirm(env, verb, required=True) -%}
+<div class="sol-confirm">
+  {% if env.production %}
+  <div class="msg warn" role="note"><strong>{{ env.name }} is a Production environment.</strong> {{ verb }} changes it for everyone who uses it.</div>
+  {% endif %}
+  <label>Type <strong>{{ env.name }}</strong> to confirm
+    <input name="confirm_name" autocomplete="off"{{ ' required' if required }} spellcheck="false"></label>
+  {% if env.production %}
+  <label class="check"><input type="checkbox" name="confirm_production" value="on"{{ ' required' if required }}> I mean to change the Production environment {{ env.name }}</label>
+  {% endif %}
+</div>
+{%- endmacro %}

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty, env_type_badge %}
+{% block title %}Compare solutions - D365 Data Tools{% endblock %}
+{% set pq = 'profile=' ~ (profile | urlencode) if profile else '' %}
+{% set crumbs = [('Solutions', '/solutions?' ~ pq), ('Compare', None)] %}
+{% block body %}
+{% set envq = namespace(s='') %}{% for e in picked %}{% set envq.s = envq.s ~ '&envs=' ~ (e | urlencode) %}{% endfor %}
+<div class="page sol-compare">
+<a class="back" href="/solutions?{{ pq }}">{{ icon('arrow-right', 'flip') }} Solutions</a>
+{% call page_header('Compare environments', 'Solution versions side by side in two to four environments, and one solution\'s components between two of them.') %}{% endcall %}
+<form class="card sol-pick" method="get" action="/solutions/compare">
+  {% if profile %}<input type="hidden" name="profile" value="{{ profile }}">{% endif %}
+  <fieldset class="sol-envs">
+    <legend class="fsec-title">Environments <small class="muted">pick 2 to {{ max_envs }}, in the order you promote (for example dev, test, production)</small></legend>
+    {% if candidates | length < 2 %}
+    <p class="muted">Comparing needs at least two Dataverse environments. <a href="/welcome">Add an environment</a>.</p>
+    {% endif %}
+    <div class="checks">
+    {% for n, e in candidates %}
+      <label class="check"><input type="checkbox" name="envs" value="{{ n }}" {{ 'checked' if n in picked }}> <strong>{{ n }}</strong> {{ env_type_badge(e.type, e.guessed) }}</label>
+    {% endfor %}
+    </div>
+  </fieldset>
+  <div class="row">
+    <label class="check"><input type="checkbox" name="differs" value="1" {{ 'checked' if differs }}> Only solutions that differ</label>
+    <label class="check"><input type="checkbox" name="system" value="1" {{ 'checked' if system }}> Include system and Microsoft solutions</label>
+    <button type="submit" class="btn">{{ icon('layers') }} Compare</button>
+  </div>
+  {% if picked | length > max_envs %}<div class="msg warn">Only the first {{ max_envs }} are compared.</div>{% endif %}
+</form>
+
+{% if ready %}
+<section class="card pane" aria-label="Versions" id="sol-matrix"
+  hx-get="/solutions/compare/matrix?{{ envq.s[1:] }}{{ '&differs=1' if differs }}{{ '&system=1' if system }}" hx-trigger="load" aria-busy="true">
+  <div class="empty"><span class="spinner"></span><p class="empty-text">Reading solutions from {{ picked | join(', ') }}&hellip;</p></div>
+</section>
+{% elif picked %}
+<p class="muted">Pick at least one more environment to compare.</p>
+{% endif %}
+
+<form class="card sol-compdiff-form" hx-get="/solutions/compare/components" hx-target="#sol-compdiff" aria-labelledby="sol-cd-h">
+  <div class="card-head"><h2 id="sol-cd-h">Compare one solution's components</h2></div>
+  <div class="grid">
+    <label>Solution unique name
+      <input name="solution" value="{{ solution }}" required spellcheck="false" placeholder="ContosoCore"></label>
+    <label>From
+      <select name="a">{% for n, e in candidates %}<option {{ 'selected' if picked and n == picked[0] }}>{{ n }}</option>{% endfor %}</select></label>
+    <label>To
+      <select name="b">{% for n, e in candidates %}<option {{ 'selected' if (picked | length > 1 and n == picked[1]) or (picked | length < 2 and loop.index == 2) }}>{{ n }}</option>{% endfor %}</select></label>
+  </div>
+  <small class="help">Lists the components only in one of the two, grouped by type. Components match by id, or by type and name.</small>
+  <div class="card-foot"><button type="submit" class="btn secondary">{{ icon('search') }} Compare components</button></div>
+</form>
+<div id="sol-compdiff" aria-live="polite"></div>
+</div>
+{% endblock %}

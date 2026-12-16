@@ -1,0 +1,42 @@
+{% from "_ui.html" import icon %}
+<section class="card sol-task" id="soltask-{{ t.id }}" aria-label="{{ c.label }}" data-kind="{{ t.kind }}" data-status="{{ t.status }}"
+  {% if not t.done %}hx-get="/solutions/task/{{ t.id }}" hx-trigger="every 1s" hx-swap="outerHTML" aria-busy="true"{% endif %}>
+  <div class="card-head">
+    <h2>{{ c.label }}</h2>
+    {% if not t.done %}<span class="badge">{{ icon('clock') }} running</span>
+    {% elif err %}<span class="badge bad">failed</span>
+    {% elif t.kind == 'stage' %}<span class="badge {{ 'ok' if result.ok else 'on' }}">{{ 'checked' if result.ok else 'needs attention' }}</span>
+    {% elif t.kind == 'import' and result.failures %}<span class="badge bad">completed with errors</span>
+    {% else %}<span class="badge ok">done</span>{% endif %}
+    <small class="muted">{{ t.elapsed | int }} s</small>
+  </div>
+
+  {% if not t.done %}
+  <p role="status" class="sol-status"><span class="spinner" aria-hidden="true"></span> {{ st.msg }}{% if st.pct is not none %} &middot; {{ st.pct | round | int }}%{% endif %}</p>
+  {% if st.pct is not none %}<div class="sol-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ st.pct | round | int }}"><span style="width: {{ st.pct | round | int }}%"></span></div>{% endif %}
+  {% if t.kind in ('import', 'publish') %}<small class="help">It keeps running in the environment if you leave this page; the result is recorded under Runs.</small>{% endif %}
+
+  {% elif err %}
+  <div class="msg err" role="alert">{{ err }}</div>
+  {% if t.kind == 'import' and result %}{% include "_solution_importlog.html" %}{% endif %}
+
+  {% elif t.kind == 'export' %}
+  <p class="msg ok" role="status">{{ icon('check-circle') }} Saved {{ '{:,}'.format(result.size) }} bytes (version {{ result.version }}) to <code>{{ result.path }}</code></p>
+  <div class="row"><a class="btn secondary" href="/solutions/task/{{ t.id }}/file" download>{{ icon('download') }} Download</a></div>
+
+  {% elif t.kind == 'publish' %}
+  <p class="msg ok" role="status">{{ icon('check-circle') }} All customizations published in {{ c.profile }}.</p>
+
+  {% elif t.kind == 'import' %}
+  <p class="msg {{ 'err' if result.failures else 'ok' }}" role="status">{{ icon('alert' if result.failures else 'check-circle') }}
+    Imported {{ result.unique_name }} into {{ c.profile }} in {{ result.seconds | int }} s: {{ result.failures }} failure{{ '' if result.failures == 1 else 's' }}, {{ result.warnings }} warning{{ '' if result.warnings == 1 else 's' }}.{% if result.promoted %} The upgrade was applied.{% endif %}</p>
+  {% include "_solution_importlog.html" %}
+
+  {% elif t.kind == 'stage' %}
+  {% include "_solution_stage.html" %}
+  {% endif %}
+
+  {% if st.log and t.done and t.kind != 'stage' %}
+  <details class="sol-more"><summary>Steps</summary><ol class="sol-steps">{% for m in st.log %}<li>{{ m }}</li>{% endfor %}</ol></details>
+  {% endif %}
+</section>

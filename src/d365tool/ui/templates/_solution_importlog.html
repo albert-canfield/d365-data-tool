@@ -1,0 +1,26 @@
+{% from "_ui.html" import icon %}
+{% set rows = result.results %}
+<div class="sol-log">
+  <div class="row">
+    <strong>Import job log</strong>
+    <small class="muted">job {{ result.job_id }}</small>
+    {% if result.formatted %}<a class="btn ghost" href="/solutions/task/{{ t.id }}/log" download>{{ icon('download') }} Formatted results (.xml)</a>{% endif %}
+  </div>
+  {% if rows %}
+  {% set bad = rows | selectattr('result', 'in', ['failure', 'warning']) | list %}
+  <div class="tablewrap limit"><table class="sol-logtable">
+    <thead><tr><th>Result</th><th>Kind</th><th>Name</th><th>Message</th></tr></thead>
+    <tbody>
+    {% for r in (bad if bad else rows) %}
+    <tr>
+      <td><span class="badge {{ 'bad' if r.result == 'failure' else 'on' if r.result == 'warning' else 'ok' }}">{{ r.result or 'n/a' }}</span></td>
+      <td>{{ r.kind }}</td><td>{{ r.name }}</td><td>{{ r.error }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <small class="help">{% if bad %}Showing the {{ bad | length }} failures and warnings of {{ rows | length }} entries.{% else %}{{ rows | length }} entries, all succeeded.{% endif %}</small>
+  {% else %}
+  <p class="muted">The import job left no component results.</p>
+  {% endif %}
+</div>
