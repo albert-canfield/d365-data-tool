@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -153,12 +155,15 @@ def iter_xml(
     encoding: str | None = None,
     size: int = 5000,
 ) -> Iterator[tuple[list[str], list[dict[str, Any]]]]:
-    """`read_xml` in batches; at least one batch. A plain `records` path is followed with
-    an incremental parse that drops each record once read (memory holds one batch);
-    anything else parses the whole document."""
+    """`read_xml` in batches; at least one batch. The `records` path is followed with an
+    incremental parse that drops each element once read (memory holds one batch); only
+    paths outside the streamable subset (see `_compile`) parse the whole document."""
     steps = _stream_path(records_path, namespaces)
     if steps is None or (steps and steps[0] != "/" and len(steps) > 1):
-        # A relative path may or may not start with the root's name (see `records`).
+        matcher = _matcher(path, records_path, namespaces or {}, encoding)
+        if matcher is not None:
+            yield from _iter_matching(path, matcher, separator, columns, encoding, size)
+            return
         cols, rows = read_xml(
             path,
             records_path=records_path,
@@ -218,6 +223,306 @@ def iter_xml(
                     yield batch()
                     rows, sent = [], True
             stack.pop()
+    except ET.ParseError as e:
+        raise XmlFileError(f"{path}: not well-formed XML ({e})") from None
+    if rows or not sent:
+        yield batch()
+
+
+_PRED = re.compile(r"""^(@?)([^\s=!'"]+|\.)\s*(?:(!?=)\s*(['"])(.*)\4)?$""", re.S)
+
+
+@dataclass
+class _Pred:
+    kind: str  # "attr", "child" or "self"
+    name: str  # attribute key or child tag ("." for self)
+    op: str | None  # None: exists; "=" or "!="
+    value: str | None
+
+
+@dataclass
+class _Step:
+    descendant: bool  # any depth below the previous step (`//`)
+    tag: str  # "*", "{*}name", "{ns}*" or a full tag
+    preds: list[_Pred]
+
+    def tag_ok(self, tag: Any) -> bool:
+        return _tag_ok(self.tag, tag)
+
+    def ok(self, el: ET.Element, full: bool) -> bool:
+        """Whether `el` fits; predicates on content only count when `full` (`el` ended)."""
+        if not self.tag_ok(el.tag):
+            return False
+        for p in self.preds:
+            if p.kind == "attr":
+                got = el.get(p.name)
+                if (p.op is None and got is None) or (p.op == "=" and got != p.value):
+                    return False
+                if p.op == "!=" and got == p.value:
+                    return False
+            elif full and not _content_ok(el, p):
+                return False
+        return True
+
+
+def _tag_ok(want: str, tag: Any) -> bool:
+    if not isinstance(tag, str):
+        return False
+    if want == "*":
+        return True
+    if want.startswith("{}"):
+        return tag == want[2:]
+    if want.startswith("{*}"):
+        return _local(tag) == want[3:]
+    if want.endswith("}*"):
+        return tag.startswith(want[:-1])
+    return tag == want
+
+
+def _content_ok(el: ET.Element, p: _Pred) -> bool:
+    if p.kind == "self":
+        return ("".join(el.itertext()) == p.value) == (p.op == "=")
+    kids = [c for c in el if _tag_ok(p.name, c.tag)]
+    if p.op is None:
+        return bool(kids)
+    return any(("".join(c.itertext()) == p.value) == (p.op == "=") for c in kids)
+
+
+class _Unstreamable(Exception):
+    pass
+
+
+def _segments(path: str) -> list[str]:
+    """`path` split on `/`, except inside predicates, `{namespace}` and quotes."""
+    out, cur, depth, quote = [], "", 0, ""
+    for ch in path:
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "/" and depth == 0:
+            out.append(cur)
+            cur = ""
+            continue
+        cur += ch
+    out.append(cur)
+    return out
+
+
+def _resolve(name: str, namespaces: dict[str, str], attribute: bool = False) -> str:
+    if name.startswith("{") or name == "*":
+        return name
+    if ":" in name:
+        prefix, _, local = name.partition(":")
+        if prefix not in namespaces:
+            raise XmlFileError(f"records: prefix '{prefix}' is not in the namespaces map")
+        return f"{{{namespaces[prefix]}}}{local}"
+    if not attribute and namespaces.get(""):
+        return f"{{{namespaces['']}}}{name}"
+    return name
+
+
+def _step(seg: str, descendant: bool, namespaces: dict[str, str]) -> _Step:
+    head, _, tail = seg.partition("[")
+    head = head.strip()
+    if not head or head in (".", "..") or "(" in head:
+        raise _Unstreamable
+    preds: list[_Pred] = []
+    tail = "[" + tail if tail else ""
+    while tail:
+        end = _segments_end(tail)
+        body, tail = tail[1:end].strip(), tail[end + 1 :].strip()
+        m = _PRED.match(body)
+        if not m or (tail and not tail.startswith("[")):
+            raise _Unstreamable  # positions, functions and the like
+        at, name, op, _, value = m.groups()
+        if at:
+            preds.append(_Pred("attr", _resolve(name, namespaces, True), op, value))
+        elif name == ".":
+            if op is None:
+                raise _Unstreamable
+            preds.append(_Pred("self", ".", op, value))
+        elif name.isdigit() or any(c in name for c in "(/"):
+            raise _Unstreamable
+        else:
+            preds.append(_Pred("child", _resolve(name, namespaces), op, value))
+    return _Step(descendant, _resolve(head, namespaces), preds)
+
+
+def _segments_end(text: str) -> int:
+    """Index of the `]` closing the predicate that `text` starts with."""
+    quote = ""
+    for i, ch in enumerate(text):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "]":
+            return i
+    raise _Unstreamable
+
+
+def _compile(path: str, namespaces: dict[str, str]) -> list[_Step]:
+    """Steps for a relative ElementPath: names, `*`, `{ns}name`, `prefix:name`, `//`, `.`,
+    and predicates on attributes (`[@a]`, `[@a='v']`, `[@a!='v']`), plus, on the last step
+    only, on child elements or text (`[tag]`, `[tag='v']`, `[.='v']`)."""
+    steps: list[_Step] = []
+    descendant = False
+    for seg in _segments(path):
+        if seg == "":
+            if descendant or not steps and path.startswith("/"):
+                raise _Unstreamable
+            descendant = True
+            continue
+        if seg.strip() == ".":
+            continue
+        steps.append(_step(seg, descendant, namespaces))
+        descendant = False
+    if descendant or not steps:
+        raise _Unstreamable
+    if any(p.kind != "attr" for s in steps[:-1] for p in s.preds):
+        raise _Unstreamable
+    return steps
+
+
+@dataclass
+class _Matcher:
+    steps: list[_Step] | None  # None: the path selects nothing
+
+    def match(self, els: list[ET.Element], full: bool) -> bool:
+        """Whether the last of `els` (the elements below the root, outermost first) is a
+        record; `full` once it has ended (its content is complete)."""
+        steps = self.steps
+        if not steps or not els:
+            return False
+        last = len(els) - 1
+
+        def go(i: int, j: int) -> bool:
+            if i == len(steps):
+                return j == len(els)
+            st = steps[i]
+            if st.descendant:
+                return any(
+                    st.ok(els[k], full and k == last) and go(i + 1, k + 1)
+                    for k in range(j, len(els))
+                )
+            return j < len(els) and st.ok(els[j], full and j == last) and go(i + 1, j + 1)
+
+        return go(0, 0)
+
+
+def _parser(encoding: str | None) -> ET.XMLParser:
+    return ET.XMLParser(encoding=encoding) if encoding else ET.XMLParser()
+
+
+def _matcher(
+    path: Path, records_path: str | None, namespaces: dict[str, str], encoding: str | None
+) -> _Matcher | None:
+    """How `records` would select elements, worked out from the root (and, for a relative
+    path starting with the root's name, its children) without reading the whole document;
+    None when the path needs the whole tree."""
+    if not records_path or not path.exists():
+        return None
+    _no_entities(path)
+    p = records_path.strip()
+    try:
+        with path.open("rb") as fh:
+            events = ET.iterparse(fh, events=("start", "end"), parser=_parser(encoding))
+            _, root = next(events)
+            if p.startswith("//"):
+                return _Matcher(_compile("." + p, namespaces))
+            if p.startswith("/"):
+                first, *rest = _segments(p[1:])
+                if _local(first) != _local(root.tag):
+                    return _Matcher(None)
+                return _Matcher(_compile("/".join(rest), namespaces)) if rest else None
+            first, *rest = _segments(p)
+            if rest and _local(first) == _local(root.tag):
+                probe = _step(first, False, namespaces)
+                if any(pr.kind != "attr" for pr in probe.preds):
+                    return None
+                if not _has_child(events, root, probe):
+                    p = "/".join(rest)
+            return _Matcher(_compile(p, namespaces))
+    except _Unstreamable:
+        return None
+    except (StopIteration, ET.ParseError):
+        return None  # the whole read reports it
+
+
+def _has_child(events: Iterator[tuple[str, Any]], root: ET.Element, step: _Step) -> bool:
+    depth = 1
+    for event, el in events:
+        if event == "start":
+            depth += 1
+            if depth == 2 and step.ok(el, False):
+                return True
+        else:
+            depth -= 1
+            if depth == 1:
+                root.remove(el)
+    return False
+
+
+def _iter_matching(
+    path: Path,
+    matcher: _Matcher,
+    separator: str,
+    columns: list[str] | None,
+    encoding: str | None,
+    size: int,
+) -> Iterator[tuple[list[str], list[dict[str, Any]]]]:
+    rows: list[dict[str, Any]] = []
+    seen: dict[str, None] = {}
+    sent = False
+    stack: list[ET.Element] = []
+    # Per open element: its slot when it may be a record (its content is then kept). Slots
+    # keep document order when records nest: [row, ended].
+    slots: list[list[Any] | None] = []
+    pending: deque[list[Any]] = deque()
+
+    def batch() -> tuple[list[str], list[dict[str, Any]]]:
+        cols = list(seen)
+        if columns:
+            low = {c.lower(): c for c in cols}
+            cols = [low.get(c.lower(), c) for c in columns]
+        return cols, [{c: r.get(c) for c in cols} for r in rows]
+
+    try:
+        with path.open("rb") as fh:
+            for event, el in ET.iterparse(fh, events=("start", "end"), parser=_parser(encoding)):
+                if event == "start":
+                    stack.append(el)
+                    slot = [None, False] if matcher.match(stack[1:], False) else None
+                    if slot is not None:
+                        pending.append(slot)
+                    slots.append(slot)
+                    continue
+                slot = slots.pop()
+                if slot is not None:
+                    slot[1] = True
+                    if matcher.match(stack[1:], True):
+                        row: dict[str, Any] = {}
+                        _flatten(el, "", separator, row)
+                        for k, v in row.items():
+                            if isinstance(v, list):
+                                row[k] = json.dumps(v, ensure_ascii=False)
+                            seen.setdefault(k, None)
+                        slot[0] = row
+                    while pending and pending[0][1]:
+                        done = pending.popleft()
+                        if done[0] is not None:
+                            rows.append(done[0])
+                stack.pop()
+                if stack and not any(s is not None for s in slots):
+                    stack[-1].remove(el)
+                if len(rows) >= size:
+                    yield batch()
+                    rows, sent = [], True
     except ET.ParseError as e:
         raise XmlFileError(f"{path}: not well-formed XML ({e})") from None
     if rows or not sent:

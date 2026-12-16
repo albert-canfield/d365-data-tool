@@ -132,9 +132,10 @@ from d365tool.jobs.models import (
     SqlServerSource,
     XmlDestination,
 )
-from d365tool.jobs.script import ScriptStopped
+from d365tool.jobs.script import ScriptControl, ScriptPaused, ScriptStopped
 from d365tool.jobs.sqlfuncs import connect, set_run_info
 from d365tool.jobs.steps import StepError, execute_step
+from d365tool.jobs.transforms import table_ref
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, MetadataProvider, UnknownEntityError
 from d365tool.oscompat import safe_name, user_path
@@ -164,6 +165,8 @@ SHOW_INVALID = 20
 SHOW_SAMPLES = 3
 CHUNK_ROWS = 10_000
 STAGE_ROWS = 5_000
+# Hidden staging columns holding a source's sort values until it is sorted locally.
+_SORT_PREFIX = "__d365sort_"
 # Plans of a job run stay valid this long, so a stopped run can be resumed later.
 JOB_PLAN_TTL = 30 * 86400.0
 FINAL_STATE = {
@@ -1688,30 +1691,18 @@ class JobRunner:
         node = f"source:{name}"
         # Rows to stop after when the requested top is above Dataverse's 5000-per-request cap.
         limit: int | None = None
-        # The query's own sort, re-applied to the staged rows when Dataverse can't page it.
-        local_sort: list[fetchpaging.SortKey] = []
+        # The query's own sort (and TOP), re-applied to the staged rows when Dataverse can't
+        # page it; the sort values are staged in hidden columns until then.
+        paging: fetchpaging.PagingPlan | None = None
         if src.fetchxml:
             raw = ET.fromstring(src.fetchxml)
             names = {e.get("name", "") for e in raw.iter() if e.tag in ("entity", "link-entity")}
             metas = {n.lower(): await self._entity(n, conn) for n in names if n}
-            fetch_text = src.fetchxml
-            root_entity = raw.find("entity")
-            root_meta = (
-                metas.get((root_entity.get("name") or "").lower())
-                if root_entity is not None
-                else None
-            )
-            if root_meta is not None and fetchpaging.needs_rewrite(raw):
-                local_sort = fetchpaging.make_cookie_pageable(raw, root_meta.primary_id_attribute)
-                fetch_text = ET.tostring(raw, encoding="unicode")
-                self._ev(
-                    "warning",
-                    f"source:{name}",
-                    message="sorting on a linked table is applied after reading, so Dataverse "
-                    "can page past 50,000 rows",
-                )
+            paging = fetchpaging.plan_paging(src.fetchxml, lambda n: metas.get(n.lower()))
             root, shape = dvsource.prepare_fetch(
-                fetch_text, lambda n: metas.get(n.lower()), self._wanted
+                paging.fetchxml if paging else src.fetchxml,
+                lambda n: metas.get(n.lower()),
+                self._wanted,
             )
             if root.get("top", "").isdigit() and int(root.get("top", "0")) > 5000:
                 limit = int(root.attrib.pop("top"))
@@ -1728,8 +1719,16 @@ class JobRunner:
                 tq = translate(src.sql, provider)
             except SqlTranslationError as e:
                 raise ValueError(f"source {name}: {e}") from None
-            root = ET.fromstring(tq.fetchxml)
-            if tq.top is not None and "top" not in root.attrib:
+
+            def lookup(n: str) -> EntityMeta | None:
+                try:
+                    return provider.get_entity(n)
+                except KeyError:
+                    return None
+
+            paging = fetchpaging.plan_paging(tq.fetchxml, lookup, tq.top)
+            root = ET.fromstring(paging.fetchxml if paging else tq.fetchxml)
+            if tq.top is not None and "top" not in root.attrib and paging is None:
                 limit = tq.top
             shape = dvsource.FetchShape(
                 tq.entity, [dvsource.FetchColumn(c.name, (c.fetch_key,)) for c in tq.columns]
@@ -1738,6 +1737,12 @@ class JobRunner:
         if meta is None:
             raise ValueError(f"source {name}: no entity '{shape.entity}'")
         info["entity"] = meta.logical_name
+        sort_cols: list[str] = []
+        if paging is not None:
+            sort_cols = [f"{_SORT_PREFIX}{i}" for i in range(len(paging.sort))]
+            self._ev("warning", node, message=paging.warning)
+            if paging.top is not None:
+                self.report.warnings.append(f"source {name}: {paging.warning}")  # type: ignore[union-attr]
         if src.key_filter:
             kf = src.key_filter
             table = self._resolve_table(kf.from_)
@@ -1792,7 +1797,7 @@ class JobRunner:
                 info["estimated_rows"] = total
         staged = int(start["rows"] or 0)
         if staged == 0:
-            self._create(name, [c.name for c in columns])
+            self._create(name, [c.name for c in columns] + sort_cols)
             assert self.db is not None
             self.db.commit()
         pages = 0
@@ -1821,7 +1826,12 @@ class JobRunner:
                         self.db.execute(f"ALTER TABLE {q(name)} ADD COLUMN {q(c.name)}")
                     columns += new
                 cols = [c.name for c in columns]
-                self._append(name, cols, [dvsource.record_row(r, columns) for r in recs])
+                rows = [dvsource.record_row(r, columns) for r in recs]
+                if paging is not None:
+                    cols += sort_cols
+                    for row, rec in zip(rows, recs, strict=True):
+                        row.update(zip(sort_cols, paging.values(rec), strict=True))
+                self._append(name, cols, rows)
                 assert self.db is not None
                 self.db.commit()
                 staged += len(recs)
@@ -1833,7 +1843,7 @@ class JobRunner:
                     len(recs),
                     fetchpaging.page_size_of(tree),
                     False,
-                    data.get(PAGING_COOKIE_KEY),
+                    data.get(PAGING_COOKIE_KEY) or cookie,
                 ):
                     raise ValueError(
                         f"source {name}: Dataverse stopped returning rows at {staged:,} (its "
@@ -1860,26 +1870,29 @@ class JobRunner:
                     break
                 page += 1
         info["pages"] = pages
-        if local_sort and staged:
-            self._sort_staged(name, local_sort)
+        if paging is not None:
+            self._sort_staged(name, paging)
+            staged = self._count(name)
         return staged
 
-    def _sort_staged(self, table: str, keys: list[fetchpaging.SortKey]) -> None:
-        """Rewrite a staged table in the query's original order."""
+    def _sort_staged(self, table: str, plan: fetchpaging.PagingPlan) -> None:
+        """Rewrite a staged table in the query's original order, keep its TOP rows and drop
+        the hidden sort columns."""
         assert self.db is not None
-        have = {c.lower(): c for c in self._columns(table)}
-        terms = [
-            f"{q(have[k.column.lower()])}{' DESC' if k.descending else ''}"
-            for k in keys
-            if k.column.lower() in have
-        ]
-        if not terms:
+        have = self._columns(table)
+        hidden = [f"{_SORT_PREFIX}{i}" for i in range(len(plan.sort))]
+        if not all(h in have for h in hidden):
             return
+        visible = ", ".join(q(c) for c in have if not c.startswith(_SORT_PREFIX))
+        terms = ", ".join(
+            f"{q(h)} COLLATE NOCASE{' DESC' if k.descending else ''}"
+            for h, k in zip(hidden, plan.sort, strict=True)
+        )
+        order = f" ORDER BY {terms}" if terms else ""
+        top = f" LIMIT {int(plan.top)}" if plan.top is not None else ""
         tmp = f"{table}__sorted"
         self.db.execute(f"DROP TABLE IF EXISTS {q(tmp)}")
-        self.db.execute(
-            f"CREATE TABLE {q(tmp)} AS SELECT * FROM {q(table)} ORDER BY {', '.join(terms)}"
-        )
+        self.db.execute(f"CREATE TABLE {q(tmp)} AS SELECT {visible} FROM {q(table)}{order}{top}")
         self.db.execute(f"DROP TABLE {q(table)}")
         self.db.execute(f"ALTER TABLE {q(tmp)} RENAME TO {q(table)}")
         self.db.commit()
@@ -1900,6 +1913,42 @@ class JobRunner:
         except Exception:  # noqa: BLE001 - a store hiccup must not fail the script
             return False
 
+    def _pausing(self) -> bool:
+        """A pause was requested (polled while a script step runs)."""
+        try:
+            return self.control.state in (RunState.PAUSING, RunState.PAUSED)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _script_inputs(self, step: Any) -> list[str]:
+        return [table_ref(i) for i in step.script.inputs]
+
+    def _script_checkpoint(self, step: Any, key: str, position: dict[str, Any]) -> None:
+        """Commit a paused or stopped script's output so far and record where it got to."""
+        assert self.db is not None
+        self.db.commit()
+        self.control.checkpoint(
+            key,
+            {
+                **position,
+                "inputs": self._content_hash(self._script_inputs(step)),
+                "hash": self._node_hash(step.name.lower()),
+            },
+        )
+
+    def _script_resume(self, step: Any, key: str) -> dict[str, Any] | None:
+        """Where an earlier attempt's script stopped, if its definition and inputs are the
+        same (the output tables are checked when the script starts)."""
+        cp = self._cp(key)
+        if not cp or cp.get("done") or cp.get("hash") != self._node_hash(step.name.lower()):
+            return None
+        try:
+            if cp.get("inputs") != self._content_hash(self._script_inputs(step)):
+                return None
+        except (ValueError, sqlite3.Error):
+            return None
+        return {"input": cp.get("input"), "tables": cp.get("tables")}
+
     async def _step(self, step: Any) -> None:
         assert self.db is not None and self.report is not None
         node = f"step:{step.name}"
@@ -1917,19 +1966,50 @@ class JobRunner:
         self._redone.add(low)
         await self.gate(node)
         self._ev("node_started", node)
-        try:
-            counts = execute_step(
-                self.db, step, self.vars, base_dir=self.base_dir, log=self.log, stop=self._stopping
+        script_key = f"{node}/script"
+        resume = self._script_resume(step, script_key) if step.script is not None else None
+        if resume is not None:
+            self.log(f"{node}: continuing after {resume['input']} input rows")
+        while True:
+            control = ScriptControl(
+                stop=self._stopping,
+                pause=self._pausing,
+                checkpoint=lambda pos: self._script_checkpoint(step, script_key, pos),
+                resume=resume,
             )
-        except ScriptStopped:
-            self.db.rollback()
-            await self.gate(node)
-            self.report.errors.append(f"step {step.name}: the script was stopped")
-            raise _Stop from None
-        except (StepError, NeedColumns) as e:
-            self.report.errors.append(f"step {step.name}: {e}")
-            self.log(f"error in step {step.name}: {e}")
-            raise _Stop from None
+            try:
+                counts = execute_step(
+                    self.db,
+                    step,
+                    self.vars,
+                    base_dir=self.base_dir,
+                    log=self.log,
+                    stop=self._stopping,
+                    script_control=control,
+                )
+                break
+            except ScriptPaused as e:
+                self.db.rollback()
+                resume = e.position
+                at = resume["input"] if resume else 0
+                self.log(
+                    f"{node}: paused after {at} input rows"
+                    if resume
+                    else f"{node}: paused; the script starts over when resumed"
+                )
+                await self.gate(f"{node}/row:{at}")
+                self.log(f"{node}: resuming after {at} input rows")
+            except ScriptStopped:
+                self.db.rollback()
+                await self.gate(node)
+                self.report.errors.append(f"step {step.name}: the script was stopped")
+                raise _Stop from None
+            except (StepError, NeedColumns) as e:
+                self.report.errors.append(f"step {step.name}: {e}")
+                self.log(f"error in step {step.name}: {e}")
+                raise _Stop from None
+        if step.script is not None and self.control.get_checkpoint(script_key):
+            self.control.checkpoint(script_key, {"done": True})
         self.db.commit()
         self.report.vars.update(self.vars)
         for table, n in counts.items():

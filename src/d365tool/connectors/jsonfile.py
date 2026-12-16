@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from d365tool.connectors import jsonpath
 
@@ -55,9 +56,12 @@ def iter_json_records(
     encoding: str = "utf-8",
     size: int = 5000,
 ) -> Iterator[list[dict[str, Any]]]:
-    """`read_json_records` in batches of about `size` records; at least one batch. JSON
-    Lines and a document that is a top-level array (with no `records` path) are read
-    incrementally; any other document is parsed whole."""
+    """`read_json_records` in batches of about `size` records; at least one batch.
+
+    Read incrementally: JSON Lines one line at a time, and a document by following the
+    `records` path through the text, so the array it selects is decoded one element at a
+    time (values beside the path are skipped without being decoded). Only a path with a
+    negative index makes the document be parsed whole."""
     if not path.exists():
         raise JsonFileError(f"{path}: no such file")
     is_lines = path.suffix.lower() in LINES_SUFFIXES if lines is None else lines
@@ -78,85 +82,192 @@ def iter_json_records(
                     out = []
         yield out
         return
-    if not records and _starts_array(path, enc):
-        yield from _iter_array(path, enc, size)
+    parts = jsonpath.parse_path(records) if records else []
+    if any(isinstance(p, int) and p < 0 for p in parts):
+        recs = read_json_records(path, lines=False, records=records, encoding=encoding)
+        for start in range(0, len(recs), max(1, size)):
+            yield recs[start : start + size]
+        if not recs:
+            yield []
         return
-    recs = read_json_records(path, lines=False, records=records, encoding=encoding)
-    for start in range(0, len(recs), max(1, size)):
-        yield recs[start : start + size]
-    if not recs:
-        yield []
-
-
-def _starts_array(path: Path, enc: str) -> bool:
     with path.open(encoding=enc) as fh:
-        while True:
-            ch = fh.read(1)
-            if not ch:
-                return False
-            if not ch.isspace():
-                return ch == "["
-
-
-def _iter_array(path: Path, enc: str, size: int) -> Iterator[list[dict[str, Any]]]:
-    """The elements of a top-level JSON array, decoded one at a time from a buffer."""
-    dec = json.JSONDecoder()
-    out: list[Any] = []
-    with path.open(encoding=enc) as fh:
-        buf = fh.read(READ_CHUNK)
-        eof = False
-        line = 1  # line number of buf[0]
-
-        def refill(keep_from: int) -> bool:
-            nonlocal buf, eof, line
-            more = fh.read(READ_CHUNK)
-            if not more:
-                eof = True
-                return False
-            line += buf.count("\n", 0, keep_from)
-            buf = buf[keep_from:] + more
-            return True
-
-        def fail(at: int, msg: str) -> JsonFileError:
-            return JsonFileError(f"{path}: line {line + buf.count(chr(10), 0, at)}: {msg}")
-
-        pos = buf.index("[") + 1
-        first, after_value = True, False
-        while True:
-            while pos < len(buf) and buf[pos].isspace():
-                pos += 1
-            if pos >= len(buf):
-                if eof or not refill(pos):
-                    raise fail(pos, "unexpected end of the array")
-                pos = 0
-                continue
-            ch = buf[pos]
-            if ch == "]" and (after_value or first):
-                pos += 1
-                break
-            if after_value:
-                if ch != ",":
-                    raise fail(pos, "expected ',' or ']'")
-                after_value, first = False, False
-                pos += 1
-                continue
-            try:
-                value, end = dec.raw_decode(buf, pos)
-            except json.JSONDecodeError as e:
-                if not eof and refill(pos):
-                    pos = 0
-                    continue
-                raise fail(e.pos, e.msg) from None
-            if end >= len(buf) and not eof and refill(pos):
-                # The value may continue in the next read (a number cut in two).
-                pos = 0
-                continue
-            out.append(value)
-            first, after_value = False, True
-            pos = end
+        reader = _Reader(fh, path)
+        out = []
+        if reader.peek() == "":
+            raise reader.fail("Expecting value")
+        for value in reader.select(parts):
+            out.append(value if isinstance(value, dict) else {"value": value})
             if len(out) >= size:
-                yield jsonpath.records(out, None)
+                yield out
                 out = []
-        if (buf[pos:] + fh.read()).strip():
-            raise fail(pos, "extra data after the array")
-    yield jsonpath.records(out, None)
+        if reader.peek() != "":
+            raise reader.fail("Extra data")
+    yield out
+
+
+_WS = re.compile(r"[ \t\n\r]*")
+_STR_BODY = re.compile(r'(?:[^"\\]|\\.)*', re.S)
+_SPECIAL = re.compile(r'["\[\]{}]')
+
+
+class _Reader:
+    """A JSON document read through a buffer: values on the selected path are decoded,
+    everything else is skipped."""
+
+    def __init__(self, fh: TextIO, path: Path):
+        self.fh = fh
+        self.path = path
+        self.dec = json.JSONDecoder()
+        self.buf = fh.read(READ_CHUNK)
+        self.pos = 0
+        self.eof = not self.buf
+        self.line = 1  # line number of buf[0]
+
+    def refill(self, grow: bool = False) -> bool:
+        """Drop what was read and add more text; False at the end of the file."""
+        if self.eof:
+            return False
+        want = max(READ_CHUNK, len(self.buf) - self.pos) if grow else READ_CHUNK
+        more = self.fh.read(want)
+        if not more:
+            self.eof = True
+            return False
+        self.line += self.buf.count("\n", 0, self.pos)
+        self.buf = self.buf[self.pos :] + more
+        self.pos = 0
+        return True
+
+    def fail(self, msg: str, at: int | None = None) -> JsonFileError:
+        at = self.pos if at is None else at
+        return JsonFileError(
+            f"{self.path}: line {self.line + self.buf.count(chr(10), 0, at)}: {msg}"
+        )
+
+    def peek(self) -> str:
+        """The next non-blank character ('' at the end of the file)."""
+        while True:
+            self.pos = _WS.match(self.buf, self.pos).end()  # type: ignore[union-attr]
+            if self.pos < len(self.buf):
+                return self.buf[self.pos]
+            if not self.refill():
+                return ""
+
+    def expect(self, chars: str, what: str) -> str:
+        ch = self.peek()
+        if ch == "" or ch not in chars:
+            raise self.fail(f"Expecting {what}")
+        self.pos += 1
+        return ch
+
+    def decode(self) -> Any:
+        if self.peek() == "":
+            raise self.fail("Expecting value")
+        while True:
+            try:
+                value, end = self.dec.raw_decode(self.buf, self.pos)
+            except json.JSONDecodeError as e:
+                # Text cut off by the end of the buffer, rather than a real error.
+                cut = e.pos >= len(self.buf) - 6 or e.msg.startswith("Unterminated string")
+                if cut and self.refill(grow=True):
+                    continue
+                raise self.fail(e.msg, e.pos) from None
+            if end >= len(self.buf) and self.refill(grow=True):
+                continue  # a number may go on in the next read
+            self.pos = end
+            return value
+
+    def skip(self) -> None:
+        ch = self.peek()
+        if ch == '"':
+            self.pos += 1
+            self._skip_string()
+        elif ch in ("[", "{"):
+            self._skip_container()
+        else:
+            self.decode()
+
+    def _skip_string(self) -> None:
+        while True:
+            self.pos = _STR_BODY.match(self.buf, self.pos).end()  # type: ignore[union-attr]
+            if self.pos < len(self.buf) and self.buf[self.pos] == '"':
+                self.pos += 1
+                return
+            if not self.refill():
+                raise self.fail("Unterminated string")
+
+    def _skip_container(self) -> None:
+        depth = 0
+        while True:
+            m = _SPECIAL.search(self.buf, self.pos)
+            if m is None:
+                self.pos = len(self.buf)
+                if not self.refill():
+                    raise self.fail("Unexpected end of the document")
+                continue
+            ch = m.group()
+            self.pos = m.end()
+            if ch == '"':
+                self._skip_string()
+            elif ch in "[{":
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    return
+
+    def items(self) -> Iterator[None]:
+        """Position on each element of the array here (the caller reads or skips it)."""
+        self.expect("[", "'['")
+        if self.peek() == "]":
+            self.pos += 1
+            return
+        while True:
+            yield None
+            if self.expect(",]", "',' delimiter") == "]":
+                return
+
+    def keys(self) -> Iterator[str]:
+        """Each key of the object here, positioned on its value."""
+        self.expect("{", "'{'")
+        if self.peek() == "}":
+            self.pos += 1
+            return
+        while True:
+            if self.peek() != '"':
+                raise self.fail("Expecting property name enclosed in double quotes")
+            key = self.decode()
+            self.expect(":", "':' delimiter")
+            yield key
+            if self.expect(",}", "',' delimiter") == "}":
+                return
+
+    def select(self, parts: list[str | int]) -> Iterator[Any]:
+        """The records `jsonpath.records` would return for the value here, in order."""
+        ch = self.peek()
+        if not parts:
+            if ch == "[":
+                for _ in self.items():
+                    yield self.decode()
+                return
+            value = self.decode()
+            if value is not None:
+                yield value
+            return
+        part, rest = parts[0], parts[1:]
+        if part == "*" and ch == "[":
+            for _ in self.items():
+                yield from self.select(rest)
+        elif isinstance(part, int) and ch == "[":
+            for i, _ in enumerate(self.items()):
+                if i == part:
+                    yield from self.select(rest)
+                else:
+                    self.skip()
+        elif isinstance(part, str) and part != "*" and ch == "{":
+            for key in self.keys():
+                if key == part:
+                    yield from self.select(rest)
+                else:
+                    self.skip()
+        else:
+            self.skip()

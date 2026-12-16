@@ -19,7 +19,13 @@ from d365tool.jobs.compile import (
     compile_transform,
 )
 from d365tool.jobs.models import Job, Step
-from d365tool.jobs.script import ScriptError, ScriptStopped, check_script, run_script_ex
+from d365tool.jobs.script import (
+    ScriptControl,
+    ScriptError,
+    ScriptStopped,
+    check_script,
+    run_script_ex,
+)
 
 
 class StepError(Exception):
@@ -61,6 +67,7 @@ def execute_step(
     columns: ColumnsFn | None = None,
     run_scripts: bool = True,
     stop: Callable[[], bool] | None = None,
+    script_control: ScriptControl | None = None,
 ) -> dict[str, int]:
     """Create the step's tables; returns rows per table. A row count's var is set in
     `params`. `columns` overrides how input columns are found (the offline check passes
@@ -70,7 +77,9 @@ def execute_step(
     cols = columns or (lambda t: table_columns(con, t))
     try:
         if step.script is not None:
-            return _script(con, step, params, base_dir, log, cols, run_scripts, stop)
+            return _script(
+                con, step, params, base_dir, log, cols, run_scripts, stop, script_control
+            )
         compiled = compile_step(step, cols, params)
     except (NeedColumns, ScriptStopped):
         raise
@@ -115,6 +124,7 @@ def _script(
     cols: ColumnsFn,
     run: bool,
     stop: Callable[[], bool] | None = None,
+    control: ScriptControl | None = None,
 ) -> dict[str, int]:
     spec = step.script
     assert spec is not None
@@ -134,7 +144,14 @@ def _script(
             con.execute(f"CREATE TABLE {q(table)} ({', '.join(q(c) for c in tcols)})")
         return dict.fromkeys(tables, 0)
     res = run_script_ex(
-        con, step.name, spec, vars=dict(params), base_dir=base_dir, log=log, stop=stop
+        con,
+        step.name,
+        spec,
+        vars=dict(params),
+        base_dir=base_dir,
+        log=log,
+        stop=stop,
+        control=control,
     )
     for k, v in res.vars.items():
         known = next((p for p in params if p.lower() == k.lower()), None)

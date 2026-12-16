@@ -409,9 +409,9 @@ def _iter_one(
     src: FileSource, path: Path, size: int
 ) -> Iterator[tuple[list[str], list[dict[str, Any]]]]:
     """One file as (columns, rows) batches; at least one batch. CSV, Excel, Parquet,
-    JSON Lines, a JSON document that is a top-level array, and XML whose `records` path
-    is a plain element path are streamed; other JSON and XML documents are parsed whole
-    (memory grows with that file)."""
+    JSON (Lines, or a document with or without a `records` path) and XML are streamed.
+    Only a JSON path with a negative index, or an XML path with positions or functions
+    (`item[1]`, `last()`), makes the whole document be parsed (memory grows with it)."""
     if isinstance(src, CsvSource):
         yield from iter_csv_source(src, path, size)
     elif isinstance(src, XlsxSource):
