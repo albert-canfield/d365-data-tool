@@ -21,11 +21,12 @@ from urllib.parse import urlparse
 import sqlglot
 from sqlglot import exp
 
+from d365tool import fetchpaging
 from d365tool.auth import build_token_provider
 from d365tool.client import DataverseClient, DataverseError
 from d365tool.config import ConfigError, Profile, ProfileKind
 from d365tool.metadata.cache import MetadataCache
-from d365tool.metadata.models import MetadataProvider, UnknownEntityError
+from d365tool.metadata.models import EntityMeta, MetadataProvider, UnknownEntityError
 from d365tool.sql import (
     DmlStatement,
     OutputColumn,
@@ -255,7 +256,7 @@ async def execute_translated(
     fallback = False
     try:
         rows, truncated, fetched = await _run(
-            client, q, max_rows, max_local_rows, warnings, progress
+            client, q, max_rows, max_local_rows, warnings, progress, provider
         )
     except DataverseError as e:
         if not (is_aggregate_limit(e) and _uses_server_aggregates(q)):
@@ -270,7 +271,7 @@ async def execute_translated(
             progress.rows.clear()
             progress.fetched = 0
         rows, truncated, fetched = await _run(
-            client, q, max_rows, max_local_rows, warnings, progress
+            client, q, max_rows, max_local_rows, warnings, progress, provider
         )
     return QueryResult(
         columns=q.columns,
@@ -293,11 +294,71 @@ async def _run(
     max_local_rows: int | None,
     warnings: list[str],
     progress: QueryProgress | None = None,
+    provider: MetadataProvider | None = None,
 ) -> tuple[list[list[Any]], bool, int]:
     if q.local_remainder is None:
+        plan = _paging_plan(provider, q.fetchxml, q.top)
+        if plan is not None:
+            warnings.append(plan.warning[0].upper() + plan.warning[1:])
+            return await _sorted_server_rows(client, q, plan, max_rows, max_local_rows, progress)
         rows, truncated = await _server_rows(client, q, max_rows, progress)
         return rows, truncated, len(rows)
-    return await _local_rows(client, q, max_rows, max_local_rows, warnings, progress)
+    return await _local_rows(client, q, max_rows, max_local_rows, warnings, progress, provider)
+
+
+def _paging_plan(
+    provider: MetadataProvider | None, fetchxml: str, top: int | None
+) -> fetchpaging.PagingPlan | None:
+    """The cookie-pageable form of a query sorted on a linked table (None: read as is)."""
+    if provider is None:
+        return None
+
+    def lookup(name: str) -> EntityMeta | None:
+        try:
+            return provider.get_entity(name)
+        except (UnknownEntityError, KeyError):
+            return None
+
+    return fetchpaging.plan_paging(fetchxml, lookup, top)
+
+
+def _local_cap(fetched: int, max_local_rows: int | None, source: str) -> None:
+    if max_local_rows is not None and fetched > max_local_rows:
+        raise LocalRowLimitError(
+            f"More than {max_local_rows:,} rows would be read for local evaluation "
+            f"({source}). Add filters the server can apply, or raise the limit with "
+            "--max-local-rows."
+        )
+
+
+async def _sorted_server_rows(
+    client: DataverseClient,
+    q: TranslatedQuery,
+    plan: fetchpaging.PagingPlan,
+    max_rows: int | None,
+    max_local_rows: int | None,
+    progress: QueryProgress | None = None,
+) -> tuple[list[list[Any]], bool, int]:
+    """Read every row with cookie paging, then sort and apply TOP locally."""
+    if progress is not None:
+        progress.local = True
+        progress.columns = list(q.columns)
+    held: list[tuple[list[Any], list[Any]]] = []
+    async for page in client.fetchxml(q.entity_set, plan.fetchxml):
+        held.extend((plan.values(rec), [rec.get(c.fetch_key) for c in q.columns]) for rec in page)
+        _local_cap(len(held), max_local_rows, f"sorting {q.entity} on a linked table")
+        if progress is not None:
+            progress.fetched = len(held)
+    fetched = len(held)
+    fetchpaging.sort_rows(held, plan.sort)
+    rows = [r for _, r in held[: plan.top]]
+    truncated = max_rows is not None and len(rows) > max_rows
+    if truncated:
+        del rows[max_rows:]
+    if progress is not None:
+        progress.rows[:] = rows
+        rows = progress.rows
+    return rows, truncated, fetched
 
 
 async def _server_rows(
@@ -333,6 +394,7 @@ async def _local_rows(
     max_local_rows: int | None,
     warnings: list[str],
     progress: QueryProgress | None = None,
+    provider: MetadataProvider | None = None,
 ) -> tuple[list[list[Any]], bool, int]:
     lr = q.local_remainder
     assert lr is not None
@@ -348,32 +410,37 @@ async def _local_rows(
             marks = ", ".join("?" for _ in scan.columns)
             insert = f'INSERT INTO "{scan.table}" VALUES ({marks})'
             sq = scan.query
+            plan = _paging_plan(provider, sq.fetchxml, sq.top)
+            if plan is not None:
+                warnings.append(f"Scan of {scan.source}: {plan.warning}")
+            held: list[tuple[list[Any], list[Any]]] = []
             taken = 0
-            async for page in client.fetchxml(sq.entity_set, sq.fetchxml):
-                if sq.top is not None:
+            async for page in client.fetchxml(
+                sq.entity_set, plan.fetchxml if plan else sq.fetchxml
+            ):
+                if sq.top is not None and plan is None:
                     page = page[: max(sq.top - taken, 0)]
                 taken += len(page)
                 fetched += len(page)
                 if progress is not None:
                     progress.fetched = fetched
-                if max_local_rows is not None and fetched > max_local_rows:
-                    raise LocalRowLimitError(
-                        f"More than {max_local_rows:,} rows would be read for local evaluation "
-                        f"(scan of {scan.source}). Add filters the server can apply, or raise "
-                        "the limit with --max-local-rows."
-                    )
+                _local_cap(fetched, max_local_rows, f"scan of {scan.source}")
                 if fetched > LOCAL_WARN_ROWS and not warned:
                     warned = True
                     warnings.append(
                         f"Read more than {LOCAL_WARN_ROWS:,} rows to evaluate the query locally; "
                         "filters the server can apply would make it faster"
                     )
-                con.executemany(
-                    insert,
-                    ([sqlite_value(rec.get(c.fetch_key)) for c in sq.columns] for rec in page),
-                )
+                values = ([sqlite_value(rec.get(c.fetch_key)) for c in sq.columns] for rec in page)
+                if plan is not None:
+                    held.extend(zip((plan.values(rec) for rec in page), values, strict=True))
+                    continue
+                con.executemany(insert, values)
                 if sq.top is not None and taken >= sq.top:
                     break
+            if plan is not None:
+                fetchpaging.sort_rows(held, plan.sort)
+                con.executemany(insert, (r for _, r in held[: plan.top]))
         try:
             cur = con.execute(lr.sql)
             if max_rows is None:

@@ -16,10 +16,18 @@ https://learn.microsoft.com/power-apps/developer/data-platform/fetchxml/page-res
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from d365tool.metadata.models import EntityMeta
 
 LEGACY_LIMIT = 50_000
 DEFAULT_PAGE = 5_000
+FORMATTED = "@OData.Community.Display.V1.FormattedValue"
+# Dataverse sorts these on their label (lookups on the related record's name).
+_LABEL_SORTED = {"Lookup", "Customer", "Owner", "Picklist", "State", "Status", "Boolean"}
 
 
 class PagingLimitError(RuntimeError):
@@ -109,3 +117,94 @@ def stopped_at_legacy_limit(
 def page_size_of(root: ET.Element) -> int:
     count = root.get("count", "")
     return int(count) if count.isdigit() else DEFAULT_PAGE
+
+
+@dataclass
+class PagingPlan:
+    """How to read a query Dataverse would page by page number: the rewritten FetchXML, the
+    sort to re-apply after reading and the TOP to apply after that sort."""
+
+    fetchxml: str
+    sort: list[SortKey]
+    top: int | None = None
+    label_sorted: set[str] = field(default_factory=set)  # SortKey.column values
+
+    @property
+    def warning(self) -> str:
+        text = (
+            "the sort on a linked table is applied after reading, so Dataverse can page past "
+            f"{LEGACY_LIMIT:,} rows"
+        )
+        if self.top is not None:
+            text += (
+                f"; TOP {self.top:,} is applied after that sort, so every matching row is read "
+                "first (add filters to read fewer)"
+            )
+        return text
+
+    def values(self, rec: dict[str, Any]) -> list[Any]:
+        return [sort_value(rec, k, k.column in self.label_sorted) for k in self.sort]
+
+
+def plan_paging(
+    fetchxml: str, lookup: Callable[[str], EntityMeta | None], top: int | None = None
+) -> PagingPlan | None:
+    """A cookie-pageable rewrite of `fetchxml`, or None when Dataverse pages it fine as is.
+
+    A query whose TOP legacy paging can reach is left alone: the server sorts it correctly.
+    `lookup` resolves an entity's metadata by logical name (None when unknown); `top` is the
+    query's TOP when it is applied while paging rather than written in the FetchXML."""
+    root = ET.fromstring(fetchxml)
+    if not needs_rewrite(root) or root.get("distinct") == "true":
+        return None
+    top_text = root.get("top", "")
+    if top is None and top_text.isdigit():
+        top = int(top_text)
+    if top is not None and top <= LEGACY_LIMIT:
+        return None
+    entity = root.find("entity")
+    root_meta = lookup(entity.get("name", "")) if entity is not None else None
+    if root_meta is None:
+        return None
+    root.attrib.pop("top", None)
+    keys = make_cookie_pageable(root, root_meta.primary_id_attribute)
+    assert entity is not None
+    entities: dict[str | None, str] = {None: root_meta.logical_name}
+    for link in entity.iter("link-entity"):
+        entities[link.get("alias")] = link.get("name", "")
+    labels: set[str] = set()
+    for key in keys:
+        name = entities.get(key.alias)
+        meta = lookup(name) if name else None
+        attr = meta.attribute(key.attribute) if meta is not None else None
+        if attr is not None and attr.attribute_type in _LABEL_SORTED:
+            labels.add(key.column)
+    return PagingPlan(ET.tostring(root, encoding="unicode"), keys, top, labels)
+
+
+def sort_value(rec: dict[str, Any], key: SortKey, label: bool = False) -> Any:
+    """The value a Web API record holds for a sort key (its label for label-sorted columns)."""
+    names = [key.column] if key.alias else [key.attribute, f"_{key.attribute}_value"]
+    for name in names:
+        if name in rec:
+            if label and rec.get(name + FORMATTED) is not None:
+                return rec[name + FORMATTED]
+            return rec[name]
+    return None
+
+
+def order_key(value: Any) -> tuple[Any, ...]:
+    """Dataverse order for one value: nulls first, text regardless of case."""
+    if value is None:
+        return (0,)
+    if isinstance(value, bool | int | float):
+        return (1, value)
+    if isinstance(value, str):
+        return (2, value.casefold())
+    return (3, str(value))
+
+
+def sort_rows(rows: list[tuple[list[Any], Any]], keys: list[SortKey]) -> None:
+    """Sort (sort values, row) pairs in place by `keys`, the way Dataverse orders them."""
+    for i in range(len(keys) - 1, -1, -1):
+        rows.sort(key=lambda r, i=i: order_key(r[0][i]), reverse=keys[i].descending)

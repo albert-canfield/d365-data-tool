@@ -304,7 +304,12 @@ class DataverseClient:
                 return
             if not data.get(MORE_RECORDS_KEY):
                 if stopped_at_legacy_limit(
-                    total, got, page_size_of(root), False, data.get(PAGING_COOKIE_KEY)
+                    # A cookie on any page means cookie paging, which has no limit.
+                    total,
+                    got,
+                    page_size_of(root),
+                    False,
+                    data.get(PAGING_COOKIE_KEY) or cookie,
                 ):
                     raise PagingLimitError(
                         f"Dataverse stopped returning rows at {total:,} (its 50,000-record limit "
