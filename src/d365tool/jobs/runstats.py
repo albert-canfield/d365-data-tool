@@ -330,8 +330,11 @@ class RunStats:
             "rows_read": read,
             "step": _kind_name(step.id) if step is not None else None,
             "step_rows": step.rows if step is not None and step.counted else None,
-            "planned": sum(n.planned for n in dests),
-            "written": sum(n.written for n in dests),
+            # Planned changes are what Dataverse/F&O/BC would receive; file outputs are counted
+            # separately so a local-only run doesn't double its total.
+            "planned": sum(n.planned for n in dests if not n.file),
+            "written": sum(n.written for n in dests if not n.file),
+            "files_written": sum(n.written for n in dests if n.file),
             "failed": sum(n.failed for n in dests),
             "skipped": sum(n.skipped for n in dests),
             "has_dests": bool(dests),
@@ -446,7 +449,7 @@ def present(snap: dict[str, Any]) -> dict[str, Any]:
     out["avg_rate_text"] = fmt_rate(snap["avg_rate"])
     eta = fmt_duration(snap["eta"]) if snap["eta"] is not None else "—"
     out["eta_text"] = ("≈ " + eta) if snap["eta"] is not None and snap["eta_estimate"] else eta
-    for k in ("rows_read", "step_rows", "planned", "written", "failed", "skipped"):
+    for k in ("rows_read", "step_rows", "planned", "written", "files_written", "failed", "skipped"):
         out[f"{k}_text"] = fmt_int(snap[k])
     nodes = []
     for n in snap["nodes"]:

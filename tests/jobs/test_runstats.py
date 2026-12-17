@@ -146,7 +146,21 @@ def test_destination_phases_and_counters():
     s.feed(ev("node_progress", 7, "dest:file", rows=50, total=9990, data={"phase": "write"}))
     snap = s.snapshot(now=T0 + 7)
     assert snap["stage"] == "Writing file file"
-    assert (snap["written"], snap["failed"], snap["skipped"]) == (10_040, 10, 4)
+    assert (snap["written"], snap["failed"], snap["skipped"]) == (9990, 10, 4)
+    assert snap["files_written"] == 50, "file outputs are counted apart"
+
+
+def test_local_only_run_counts_planned_once_and_files_apart():
+    s = RunStats()
+    started(s, ["dest:load", "dest:changes"], local_only=True)
+    s.feed(ev("node_started", 1, "dest:load"))
+    s.feed(ev("node_finished", 2, "dest:load", rows=0, data={"planned": 300, "planned_only": True}))
+    s.feed(ev("node_started", 2, "dest:changes", data={"file": True}))
+    s.feed(ev("node_finished", 3, "dest:changes", rows=300, data={"planned": 300, "written": 300}))
+    s.feed(ev("run_finished", 3, data={"status": "ok"}))
+    view = present(s.snapshot(now=T0 + 9))
+    assert view["local_only"] and view["planned"] == 300 and view["written"] == 0
+    assert view["files_written_text"] == "300"
 
 
 def test_dry_run_destination_shows_planned_rows():
@@ -281,7 +295,7 @@ async def test_big_csv_job_reports_progress_with_estimated_totals(
     stats.feed_all(events)
     snap = stats.snapshot()
     assert snap["finished"] and snap["status"] == "ok"
-    assert snap["rows_read"] == 50_000 and snap["written"] == 50_000
+    assert snap["rows_read"] == 50_000 and snap["files_written"] == 50_000 and snap["written"] == 0
     assert [n["status"] for n in snap["nodes"]] == ["done", "done", "done"]
     assert snap["nodes"][0]["total"] == 50_000 and not snap["nodes"][0]["estimate"]
 

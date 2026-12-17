@@ -20,7 +20,8 @@
         <span>{{ s.stage or ('Starting' if s.state == 'running' and not s.nodes else 'Between stages' if s.state == 'running' else '') }}</span>
         {% if s.stale %}<span class="warn-text">no heartbeat for {{ s.stale }} s</span>{% endif %}
       {% else %}
-        <span class="badge {{ 'ok' if ok else 'bad' if s.status in ('failed', 'error', 'interrupted', 'completed_with_errors') else 'warn' }}">{{ (s.status or s.state) | replace('_', ' ') }}</span>
+        {% set quiet = ok and (s.dry_run or s.local_only) %}
+        <span class="badge {{ 'dry' if quiet else 'ok' if ok else 'bad' if s.status in ('failed', 'error', 'interrupted', 'completed_with_errors') else 'warn' }}"{% if quiet %} title="{{ 'Dry run: nothing was written' if s.dry_run else 'Local files only: nothing was written to Dynamics' }}"{% endif %}>{% if quiet %}{{ icon('check') }} {% endif %}{{ (s.status or s.state) | replace('_', ' ') }}</span>
         <span>{% if s.dry_run %}Dry run, nothing written{% elif s.local_only %}Local files only{% endif %}</span>
       {% endif %}
     </p>
@@ -31,7 +32,8 @@
     {% if s.live %}<div><dt>Step rows{% if s.step %} <small>{{ s.step }}</small>{% endif %}</dt><dd>{{ s.step_rows_text }}</dd></div>{% endif %}
     {% if s.has_dests %}
     <div><dt>Planned</dt><dd>{{ s.planned_text }}</dd></div>
-    {% if not s.dry_run %}<div><dt>Written</dt><dd>{{ s.written_text }}</dd></div>{% endif %}
+    {% if not (s.dry_run or s.local_only) and (s.written or not s.files_written) %}<div><dt>Written</dt><dd>{{ s.written_text }}</dd></div>{% endif %}
+    {% if s.files_written %}<div><dt>Written to files</dt><dd>{{ s.files_written_text }}</dd></div>{% endif %}
     <div><dt>Failed</dt><dd{% if s.failed %} class="err-text"{% endif %}>{{ s.failed_text }}</dd></div>
     <div><dt>Skipped</dt><dd>{{ s.skipped_text }}</dd></div>
     {% endif %}
