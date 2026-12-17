@@ -185,7 +185,12 @@ def test_compare_reports_drift_beyond_the_profile_line(pair):
     assert drift["accounts.yaml"].startswith(
         "differs from UAT/accounts.yaml beyond the job's profile line"
     )
-    assert "action: upsert" in drift["accounts.yaml"]
+    assert (
+        "PROD: - {name: load, entity: account, from: clean, action: upsert" in drift["accounts.yaml"]
+    )
+    assert (
+        "UAT: - {name: load, entity: account, from: clean, action: create" in drift["accounts.yaml"]
+    )
     assert drift["extra.yaml"] == "only in UAT"
     assert not rep.errors
 
@@ -208,3 +213,19 @@ def test_cli_project_check_exit_codes(pair):
     (prod / "accounts.yaml").write_text(JOB.format(env="prod").replace("create", "update"))
     drift = runner.invoke(app, ["project", "check", str(uat), "--compare", str(prod)])
     assert drift.exit_code == 0 and "differs from PROD/accounts.yaml" in drift.output
+
+
+def test_an_input_another_job_makes_is_a_hint_until_it_runs(pair):
+    _uat, prod = pair
+    write(
+        prod,
+        "report.yaml",
+        JOB.format(env="prod")
+        .replace("contoso-accounts", "report")
+        .replace("data/accounts.csv", "out/accounts.csv"),
+    )
+    rep = check_folder(prod)
+    found = [f for f in rep.findings if f.file == "report.yaml" and f.where == "source input"]
+    assert [f.level for f in found] == ["info"]
+    assert "accounts.yaml makes it, so run that first" in found[0].message
+    assert not rep.errors

@@ -168,6 +168,8 @@ class _Checker:
         self.folder = folder
         self.profiles = profiles
         self.out: list[EnvFinding] = []
+        # Files another job in the folder writes (resolved path -> that job's file).
+        self.produced: dict[Path, str] = {}
 
     def add(
         self,
@@ -237,7 +239,18 @@ class _Checker:
                 self.add("warning", file, where, f"{text} matches no file now", node, kind)
         elif not p.exists():
             what = "script file" if role == "script" else "input file"
-            self.add("error", file, where, f"{what} {text} not found", node, kind)
+            maker = self.produced.get(p.resolve()) if role == "input" else None
+            if maker:
+                self.add(
+                    "info",
+                    file,
+                    where,
+                    f"{what} {text} doesn't exist yet: {maker} makes it, so run that first",
+                    node,
+                    kind,
+                )
+            else:
+                self.add("error", file, where, f"{what} {text} not found", node, kind)
 
     def job(self, rel: str, p: Path, job: Job) -> None:
         from d365tool.jobs.models import Errors, FileDestination
@@ -376,6 +389,26 @@ def strip_profile(text: str) -> str:
     return _PROFILE_LINE.sub("", text.replace("\r\n", "\n"))
 
 
+def _produced(jobs: list[tuple[str, Path, Any]]) -> dict[Path, str]:
+    """Local files the folder's jobs write (file destinations), by resolved path."""
+    from d365tool.connectors.storage import is_remote
+    from d365tool.jobs.models import FileDestination
+    from d365tool.oscompat import user_path
+
+    out: dict[Path, str] = {}
+    for rel, p, job in jobs:
+        for d in job.destinations:
+            if (
+                isinstance(d, FileDestination)
+                and d.enabled
+                and not d.connection
+                and not is_remote(d.path)
+                and not _TEMPLATED.search(d.path)
+            ):
+                out.setdefault(user_path(d.path, p.parent).resolve(), rel)
+    return out
+
+
 def compare_folders(folder: Path, other: Path) -> list[EnvFinding]:
     """Job and flow files of `folder` that differ from `other`'s beyond the top-level
     `profile:` line, and those only one side has."""
@@ -414,7 +447,11 @@ def compare_folders(folder: Path, other: Path) -> list[EnvFinding]:
             for x in difflib.unified_diff(b, a, f"{name}/{rel}", rel, n=0, lineterm="")
             if not x.startswith(("---", "+++", "@@"))
         ]
-        shown = "; ".join(x.strip() for x in diff[:4])
+        here = folder.name or str(folder)
+        shown = "; ".join(
+            f"{name}: {x[1:].strip()}" if x.startswith("-") else f"{here}: {x[1:].strip()}"
+            for x in diff[:4]
+        )
         more = f" (+{len(diff) - 4} more)" if len(diff) > 4 else ""
         out.append(
             EnvFinding(
@@ -491,6 +528,7 @@ def check_folder(
                     "folder",
                 )
     rep.expected, rep.expected_from = expected, source
+    c.produced = _produced(jobs)
     want = envguard.base_env(expected, profiles) if expected else None
     for rel, p, job in jobs:
         own = envguard.job_environment(job)
