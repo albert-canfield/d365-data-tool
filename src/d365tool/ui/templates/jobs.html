@@ -15,6 +15,7 @@
 <div class="page" id="jobs-page">
 {% call page_header('Jobs', 'Reusable loads and data fixes, saved as YAML files you can version and schedule.') %}
   <button type="button" class="btn secondary" data-focus-target="#import-ssis summary">{{ icon('package') }} Import SSIS</button>
+  <a class="btn secondary" href="/scripts{{ '?project=' ~ (project | urlencode) if project else '' }}" title="Script files of {{ bundle_of }} and the jobs that use each one">{{ icon('braces') }} Scripts</a>
   <details class="pop pop-wide pop-float" id="new-job-pop">
     <summary class="btn secondary">{{ icon('plus') }} New job</summary>
     <form method="post" action="/jobs/new{{ fq }}" class="popform">

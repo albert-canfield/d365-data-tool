@@ -1,0 +1,25 @@
+{# The file a script step's code lives in, and the jobs that share it. Needs p.script_file (sf). #}
+{% set sf = p.script_file %}
+<div class="script-file" role="group" aria-label="Script file">
+  <div class="script-file-head">
+    {{ icon('file') }}<code class="script-file-name" title="{{ sf.ref }}">{{ sf.rel }}</code>
+    <span class="muted script-file-sep" aria-hidden="true">&middot;</span>
+    {% if sf.uses %}
+    <details class="script-users">
+      <summary>{{ sf.summary }}</summary>
+      <ul>{% for u in sf.uses %}<li>{% if u.href %}<a href="{{ u.href }}">{{ u.label }}</a>{% else %}{{ u.label }}{% endif %} <span class="muted small">{{ u.kind }}{% if u.role == 'original' %} &middot; original code of a converted step{% endif %}</span></li>{% endfor %}</ul>
+    </details>
+    {% else %}<span class="muted">{{ sf.summary or 'used by no job' }}</span>{% endif %}
+    <span class="spacer"></span>
+    {% if sf.scripts_url %}<a class="btn ghost small" href="{{ sf.scripts_url }}" title="Edit the file on the Scripts page, with every job that uses it">{{ icon('code') }}<span class="lbl"> Open in Scripts</span></a>{% endif %}
+  </div>
+  {% if sf.error %}<p class="muted small" role="note">{{ icon('info') }} {{ sf.error }}</p>
+  {% elif sf.count > 1 %}<p class="muted small" role="note">Save writes the code back to this file, so the {{ sf.count }} jobs that use it all get the change. The previous content is kept in the file history.</p>
+  {% else %}<p class="muted small" role="note">Save writes the code back to this file; the step keeps <code>file: {{ sf.ref }}</code>. The previous content is kept in the file history.</p>{% endif %}
+  {% if sf.editable %}
+  <input type="hidden" name="sf.file" value="{{ sf.ref }}">
+  <input type="hidden" name="sf.base" value="{{ sf.hash }}">
+  {% elif sf.code %}
+  <details class="script-readonly"><summary>Show the code (read-only)</summary><pre class="sql" tabindex="0">{{ sf.code }}</pre></details>
+  {% endif %}
+</div>

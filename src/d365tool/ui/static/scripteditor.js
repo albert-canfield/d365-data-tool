@@ -118,10 +118,19 @@
         gutters: ["script-diag", "CodeMirror-linenumbers"],
       });
       p.ta._cm = cm;
+      var status = box.dataset.dirtyStatus;
       cm.on("change", function () {
         cm.save();
         clearMarks(cm);
+        var st = status && document.querySelector(status);
+        if (st) {
+          st.textContent = "Unsaved changes";
+          st.classList.add("dirty");
+        }
       });
+      if (document.querySelector("[data-script-save]")) {
+        cm.setOption("extraKeys", { "Ctrl-S": saveNow, "Cmd-S": saveNow });
+      }
       if (p.sel) {
         p.sel.addEventListener("change", function () {
           cm.setOption("mode", MODES[p.sel.value] || "python");
@@ -130,11 +139,26 @@
     });
   }
 
+  function saveNow() {
+    var b = document.querySelector("[data-script-save]");
+    if (b) b.click();
+  }
+
   function showDiags(result) {
     var box = result.closest("fieldset, form, .tabbody, #panel") || document;
     var tools = box.querySelector("[data-script-editor]") || document.querySelector("[data-script-editor]");
     if (!tools) return;
     var cm = editor(tools);
+    if (!cm && parts(tools).ta && !result._waited) {
+      // The editor is still loading: mark the lines once it is there.
+      result._waited = true;
+      ensure().then(function () {
+        setTimeout(function () {
+          showDiags(result);
+        }, 30);
+      });
+      return;
+    }
     var diags = [];
     try {
       diags = JSON.parse(result.dataset.diags || "[]");
@@ -196,6 +220,21 @@
         params[name] = cm.getValue();
       }
     });
+  });
+  document.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "s" || e.key === "S")) {
+      if (!document.querySelector("[data-script-save]")) return;
+      e.preventDefault();
+      saveNow();
+    }
+  });
+  window.addEventListener("beforeunload", function (e) {
+    var st = document.querySelector("[data-script-editor][data-dirty-status]");
+    var el = st && document.querySelector(st.dataset.dirtyStatus);
+    if (el && el.classList.contains("dirty")) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
   });
   if (document.readyState !== "loading") scan(document);
 })();

@@ -489,6 +489,75 @@ Pause and stop reach a running script within a second or so:
           return {"id": row["id"], "score": len(row["name"])}
 ```
 
+## Scripts {#script-files}
+
+A script's code can live in the job (`code:`) or in a file next to it (`file:`). Use a file when several jobs run the same code: they all name it, and a fix in one place reaches all of them.
+
+```yaml
+# jobs/contoso-accounts.yaml and jobs/contoso-contacts.yaml both have:
+- name: build_rows
+  script:
+    inputs: [staged]
+    columns: [id, name, email]
+    file: scripts/build_rows.py
+```
+
+`file:` is relative to the job file, so a job in a subfolder writes `../scripts/build_rows.py` for the same file. A project keeps its script files in a `scripts/` folder; `.py`, `.cs` and `.vb` files are recognised.
+
+### Editing a script file {#script-editing}
+
+Select a script step whose code is in a file and the inspector shows the file above the code: its path, **used by N jobs** (open it for the list; each entry links to that job's step), and **Open in Scripts**. Edit the code and **Save**:
+
+- The code is written back to the file, and the job keeps `file:`. Every job that uses the file runs the new code.
+- The content it replaces is kept as a version in the [file history](/help/versions#versions), like a job file's.
+- If the file changed on disk since you opened the step (another job's editor, the Scripts page or another program saved it), nothing is saved and your edit stays in the editor; **Save** again replaces the file with your version, and the other content stays in the history.
+- Python code with errors (see Validate below) is not saved at first: the errors are marked in the editor, and **Save anyway** saves it.
+- Clearing the **File** field and saving makes the code inline in this job only (the file and the other jobs are not changed).
+
+A step with inline code has **Move to a file…**: the code goes to a new file (`scripts/<step name>.py` unless you pick another name) and the step gets `file:` instead of `code:`. Point other jobs at that file to share it.
+
+### The Scripts page {#scripts-page}
+
+**Scripts** in the job and flow designer toolbars, and on the Jobs page, lists the files in the project's `scripts/` folder (and other script files the project's jobs use), with the jobs and flows that use each one.
+
+- **Edit** opens the file in a full code editor with Python, C# or VB.NET highlighting. **Save** (**Ctrl+S**; **Cmd+S** on a Mac) has the same conflict check, version history and error check as the step editor.
+- **New script** creates a file from a starting template.
+- **Rename…** renames a file and, after you confirm, updates every job and flow that names it (each keeps its previous content as a version). The file's history moves with it.
+
+### Validate {#script-validate}
+
+**Validate** checks the code in the editor without running it:
+
+- Python syntax; an error is marked in the gutter at its line and column.
+- A top-level `process` with the signature the step's mode calls: `process(row, ctx)` in `rows` mode, `process(rows, ctx)` in `table` mode. Naming the first argument `rows` in rows mode (or `row` in table mode) gets a warning.
+- The optional hooks take `ctx` only: `setup(ctx)`, `create_rows(ctx)`, `finish(ctx)`; none of them can be `async`.
+- When the step lists `columns:` and the rows the code returns are plain `{...}` literals (also through `yield` or `ctx.emit`), keys that are not columns (their values are dropped) and columns no returned row sets get a warning. Rows built another way are not checked.
+- C# and VB.NET are compiled with the .NET host when .NET 8 or later is installed; otherwise the result says the code can't be compiled here.
+
+On the Scripts page, the mode and columns come from the first job that uses the file.
+
+### Test {#script-test}
+
+**Test on sample rows** runs the Python code in the editor (saved or not) in the same separate process a run uses, with a timeout (60 s by default):
+
+- **The step's input from the job's latest run**: the first rows (200 by default, up to 10,000) of the step's input table, read from that run's staging database. A dry run is enough, so do one first. The step's other inputs are in `ctx.tables`, and the job's vars in `ctx.vars`.
+- **CSV rows**: paste them or choose a file; the first line holds the column names.
+
+The result shows the rows in and out, up to 200 output rows, the lines the script logged (`ctx.log`, `print`), and an error with the script's own lines: click a line to jump to it in the editor. Nothing is written: no destinations run, and files the script writes with `ctx.write_file` or `ctx.open_file` go to a temporary folder that is removed afterwards (the result lists them). Code that writes files another way, with `open()` or a library, is not redirected.
+
+On the Scripts page, pick which job's step to run the file as (its mode, columns, vars and latest run), or no job to test on CSV rows.
+
+### On the command line {#script-cli}
+
+```sh
+d365 script check jobs/contoso-accounts.yaml               # every script step
+d365 script check jobs/contoso-accounts.yaml build_rows    # one step
+d365 script test jobs/contoso-accounts.yaml build_rows --sample 50
+d365 script test jobs/contoso-accounts.yaml build_rows --input rows.csv
+```
+
+`script test` reads the latest run under `./logs` (or `--logs`); `script check` exits with 1 when a step has errors.
+
 ## Mapping columns to a destination {#mapping}
 
 A Dataverse destination's `columns:` maps **attribute to source column**. Each entry is either a column name, or one of these (exactly one per attribute):

@@ -1,0 +1,35 @@
+{# Test controls for a Python script: sample from the latest run or a CSV. In the step editor
+   (inside #node-form) or on the Scripts page (`test_url`, `tests`, `include`). #}
+{% set t_url = test_url if test_url is defined else '/jobs/script/test?' ~ nq %}
+{% set t_inc = test_include if test_include is defined else '#node-form' %}
+{% set t_open = test_open if test_open is defined else false %}
+<details class="script-test"{{ ' open' if t_open }}>
+  <summary>{{ icon('flask') }} Test on sample rows</summary>
+  <div class="script-test-body">
+    {% if tests is defined %}
+    <label>Run it as
+      <select name="use" aria-describedby="t-use-help">
+        {% for t in tests %}<option value="{{ t.value }}">{{ t.label }} ({{ t.mode }})</option>{% endfor %}
+        <option value=""{{ ' selected' if not tests }}>No job: rows from a CSV</option>
+      </select>
+      <small class="help" id="t-use-help">The step's mode, columns and vars are used; its input sample comes from that job's latest run.</small></label>
+    {% if not tests %}<label>Mode <select name="t.mode"><option value="rows">rows: process(row, ctx)</option><option value="table">table: process(rows, ctx)</option></select></label>{% endif %}
+    {% endif %}
+    <fieldset class="script-test-src">
+      <legend>Sample</legend>
+      <label class="check"><input type="radio" name="t.source" value="run"{{ ' checked' if tests is not defined or tests }}> The step's input from the job's latest run (dry runs count)</label>
+      <label class="check"><input type="radio" name="t.source" value="csv"{{ ' checked' if tests is defined and not tests }}> CSV rows (first line: column names)</label>
+    </fieldset>
+    <div class="script-test-nums">
+      <label>Rows <input type="number" name="t.sample" value="{{ sample if sample is defined else 200 }}" min="1" max="10000" inputmode="numeric"></label>
+      <label>Timeout (s) <input type="number" name="t.timeout" value="{{ timeout if timeout is defined else 60 }}" min="1" max="600" inputmode="numeric"></label>
+    </div>
+    <label>CSV rows <textarea name="t.csv" rows="3" spellcheck="false" placeholder="name,email&#10;Ada,ada@contoso.example.com"></textarea></label>
+    <label>or a CSV file <input type="file" name="t.file" accept=".csv,.txt,text/csv"></label>
+    <div class="row">
+      <button type="button" class="secondary small" hx-post="{{ t_url }}" hx-include="{{ t_inc }}" hx-encoding="multipart/form-data" hx-target="next .script-test-out" hx-indicator="this" data-script-test>{{ icon('play') }} Test</button>
+    </div>
+    <p class="muted small">Runs the code in the editor (saved or not) in a separate process. Nothing is written: no destinations run, and files written with <code>ctx.write_file</code> or <code>ctx.open_file</code> go to a temporary folder.</p>
+  </div>
+  <div class="script-test-out" aria-live="polite"></div>
+</details>

@@ -50,6 +50,7 @@ SECTION_PREFIXES = [
     ("/query", "query"),
     ("/fetch", "fetch"),
     ("/jobs", "jobs"),
+    ("/scripts", "jobs"),
     ("/wizard", "wizard"),
     ("/runs", "runs"),
     ("/schedules", "schedules"),

@@ -52,16 +52,19 @@
   {% set lang_label = {'python': 'Python', 'csharp': 'C#', 'vb': 'VB.NET'}[p.script_lang] if p.script_lang in ('python', 'csharp', 'vb') else p.script_lang %}
   <div class="msg warn localcode" role="note"><strong>Runs local {{ lang_label }} code.</strong> The script runs on this computer with your permissions (files, network), in dry runs and previews too. Only use scripts you trust.{% if p.script_lang != 'python' %} C# and VB.NET need the .NET runtime 8 or later.{% endif %}</div>
   <fieldset class="sub script"><legend>{{ lang_label }} script</legend>
+    {% if p.script_file %}{% include "_script_file_head.html" %}{% endif %}
     <div class="fields">{% for f in p.script_fields %}{{ field(f, {'inputs': 'dl-tables'}) }}{% endfor %}</div>
     <div class="row script-tools" data-script-editor data-code-field="f.script.code" data-lang-field="f.script.language" data-language="{{ p.script_lang }}">
       <script type="application/json" data-script-templates>{{ p.script_templates | tojson }}</script>
       <button type="button" class="ghost small" data-script-new>{{ icon('plus') }} New script</button>
-      <button type="button" class="secondary small" hx-post="/jobs/script/compile?{{ nq }}" hx-include="#node-form" hx-target="#script-out" data-script-compile>{{ icon('check') }} Compile</button>
+      <button type="button" class="secondary small" hx-post="/jobs/script/compile?{{ nq }}" hx-include="#node-form" hx-target="#script-out" data-script-compile title="{{ 'Check the syntax, process() and its signature for the mode, the hooks, and the columns the code returns' if p.script_lang == 'python' else 'Compile with the .NET host' }}">{{ icon('check') }} {{ 'Validate' if p.script_lang == 'python' else 'Compile' }}</button>
+      {% if not p.script_file and p.script_has_code %}<button type="button" class="ghost small" hx-get="/jobs/script/confirm-move?{{ nq }}" hx-target="#panel-out" title="Write this code to a file under scripts/ so other jobs can share it">{{ icon('file') }} Move to a file&hellip;</button>{% endif %}
       {% if p.script_lang in ('csharp', 'vb') %}<button type="button" class="secondary small" hx-post="/jobs/script/convert?{{ nq }}" hx-include="#node-form" hx-target="#panel" hx-confirm="Convert this {{ lang_label }} script to Python? The {{ lang_label }} is kept as original; Back to {{ lang_label }} restores it.">{{ icon('braces') }} Convert to Python</button>{% endif %}
       {% if p.script_original %}<button type="button" class="ghost small" hx-post="/jobs/script/revert?{{ nq }}" hx-include="#node-form" hx-target="#panel">Back to {{ {'csharp': 'C#', 'vb': 'VB.NET'}.get(p.script_original.language or 'csharp', 'the original') }}</button>{% endif %}
       {% if p.script_lang in ('csharp', 'vb') or p.script_original %}<button type="button" class="secondary small" hx-post="/jobs/script/compare?{{ nq }}" hx-include="#node-form" hx-target="#script-out" title="Run the original ({{ 'VB.NET' if p.script_lang == 'vb' or (p.script_original and p.script_original.language == 'vb') else 'C#' }}) and the Python version on the same sample rows and compare">Compare</button>{% endif %}
     </div>
-    <div id="script-out" aria-live="polite"></div>
+    <div id="script-out" aria-live="polite">{% if p.script_check %}{% set r = p.script_check %}{% with ok=r.ok, what=r.what, diags=r.diags, diags_json=r.diags_json, heading=r.heading, note=r.note %}{% include "_script_result.html" %}{% endwith %}{% endif %}</div>
+    {% if p.script_lang == 'python' %}{% include "_script_test_form.html" %}{% endif %}
     {% if p.script_lang == 'python' %}
     <p class="muted">Inputs: the first is processed; the others are in <code>ctx.tables["name"]</code>. <code>ctx.vars</code> holds the job vars, <code>ctx.log(...)</code> writes to the run log, <code>ctx.write_file(path, text)</code> writes a file next to the job; <code>ctx.path(p)</code> maps a hard-coded Windows path through Files &amp; folders.</p>
     {% else %}
@@ -72,6 +75,7 @@
   {% include "_paths.html" %}
   <div class="sticky-actions">
     <button type="submit">{{ icon('check') }} Save</button>
+    {% if p.script_force %}<button type="submit" class="secondary" name="sf.force" value="1">Save anyway</button>{% endif %}
     <span class="spacer"></span>
     {% if p.kind != 'job' %}
     <button type="button" class="ghost small danger-text" hx-get="/jobs/confirm-remove?{{ nq }}" hx-target="#panel-out">{{ icon('trash') }} Remove</button>

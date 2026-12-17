@@ -45,10 +45,22 @@ def _print_diags(res) -> None:  # noqa: ANN001
 
 
 @app.command("check")
-def check() -> None:
-    """Is .NET installed for C# / VB.NET scripts, and is the script host built?"""
+def check(
+    job: Annotated[
+        Path | None,
+        typer.Argument(help="A job file: check its script steps. Without one: check .NET."),
+    ] = None,
+    step: Annotated[str | None, typer.Argument(help="Only this script step.")] = None,
+) -> None:
+    """Check script steps without running them (Python syntax, process() and its
+    signature for the mode, the hooks, returned columns; C# / VB.NET compiled with .NET when
+    it is installed). Without a job: is .NET installed for C# / VB.NET scripts, and is the
+    script host built?"""
     from d365tool.scripts import csharp
 
+    if job is not None:
+        _check_job(job, step)
+        return
     d = csharp.find_dotnet(refresh=True)
     if d is None or not d.usable:
         console.print(escape(csharp.missing_message(d)))
@@ -248,3 +260,140 @@ def compare(
     console.print(escape(rep.summary()))
     if not rep.identical:
         raise typer.Exit(1)
+
+
+def _script_steps(job, step: str | None) -> list:  # noqa: ANN001
+    if step is not None:
+        return [_step(job, step)]
+    steps = [s for s in job.steps if s.script is not None]
+    if not steps:
+        raise fail(f"job {job.job} has no script steps")
+    return steps
+
+
+def _check_job(path: Path, step: str | None) -> None:
+    from d365tool.jobs.script import ScriptError, script_source
+    from d365tool.scripts import csharp
+    from d365tool.scripts.check import check_code
+
+    _, job = _open(path)
+    errors = 0
+    for s in _script_steps(job, step):
+        spec = s.script
+        where = f"{s.name}" + (f" ({spec.file})" if spec.file else "")
+        try:
+            code, _ = script_source(spec, path.parent)
+        except ScriptError as e:
+            console.print(f"[red]error[/red] {escape(where)}: {escape(str(e))}")
+            errors += 1
+            continue
+
+        def compiler(c: str, s=s):  # noqa: ANN001, ANN202
+            return csharp.compile_job_step(job, s, path.parent, c)
+
+        res = check_code(
+            code, spec.language, mode=spec.mode, columns=list(spec.columns), compiler=compiler
+        )
+        if not res.diagnostics and not res.note:
+            console.print(f"[green]ok[/green] {escape(where)}")
+        for d in res.diagnostics:
+            color = "red" if d.severity == "error" else "yellow"
+            console.print(
+                f"[{color}]{d.severity}[/{color}] {escape(where)} line {d.line}:{d.column}: "
+                f"{escape(d.message)}"
+            )
+        if res.note:
+            console.print(f"[yellow]note[/yellow] {escape(where)}: {escape(res.note)}")
+        errors += len(res.errors)
+    if errors:
+        raise typer.Exit(1)
+
+
+@app.command("test")
+def test(
+    job: Annotated[Path, typer.Argument(help="Job file.")],
+    step: Annotated[str, typer.Argument(help="Name of the script step.")],
+    sample: Annotated[int, typer.Option(help="Input rows to use (at most 10000).")] = 200,
+    input: Annotated[
+        Path | None,
+        typer.Option("--input", "-i", help="CSV of input rows (header = columns)."),
+    ] = None,
+    logs: Annotated[
+        Path | None, typer.Option(help="Log folder root of the job's runs (default ./logs).")
+    ] = None,
+    timeout: Annotated[float, typer.Option(help="Seconds before the script is stopped.")] = 60.0,
+    rows: Annotated[int, typer.Option(help="Output rows to print.")] = 20,
+) -> None:
+    """Run a Python script step on sample rows without running the job: the step's input
+    from the job's latest run (dry runs count), or a CSV. Nothing is written: no
+    destinations run, and files the script writes through ctx go to a temporary folder."""
+    from rich.table import Table
+
+    from d365tool.jobs.script import ScriptError, script_source
+    from d365tool.oscompat import user_path
+    from d365tool.scripts import testrun
+
+    _, job_ = _open(job)
+    s = _step(job_, step)
+    spec = s.script
+    base = job.parent
+    try:
+        code, _ = script_source(spec, base)
+        n = testrun.clamp_sample(sample)
+        if input is not None:
+            if not input.is_file():
+                raise fail(f"{input}: not found")
+            smp = testrun.sample_from_csv(input.read_text(encoding="utf-8-sig"), n, input.name)
+            db = testrun.latest_run_db(logs or Path("logs"), job_.job)
+            if len(spec.inputs) > 1 and db is not None:
+                smp.tables, missing = testrun.tables_from_run(db, list(spec.inputs[1:]))
+                if missing:
+                    smp.notes.append(f"ctx.tables has no {', '.join(missing)}")
+        elif spec.inputs:
+            db = testrun.latest_run_db(logs or Path("logs"), job_.job)
+            if db is None:
+                raise fail(
+                    f"no run of {job_.job} under {logs or Path('logs')}: do a dry run first "
+                    "(d365 run --dry-run), or pass --input rows.csv"
+                )
+            smp = testrun.sample_from_run(db, list(spec.inputs), n)
+        else:
+            smp = None
+        filename = str(user_path(spec.file, base)) if spec.file else "<script>"
+        out = testrun.run_test(
+            spec,
+            code,
+            smp,
+            base_dir=base,
+            vars=dict(job_.vars),
+            timeout=min(timeout, spec.timeout),
+            filename=filename,
+            shown=spec.file or "script",
+        )
+    except (testrun.SampleError, ScriptError, OSError) as e:
+        raise fail(str(e)) from None
+    console.print(f"[dim]sample: {escape(out.source)}[/dim]")
+    for note in out.notes:
+        console.print(f"[dim]{escape(note)}[/dim]")
+    for line in out.logs:
+        console.print(f"[dim]log:[/dim] {escape(line)}")
+    if out.rows:
+        t = Table(*out.columns, show_lines=False)
+        for r in out.rows[: max(rows, 0)]:
+            t.add_row(*["" if v is None else str(v) for v in r])
+        console.print(t)
+        if out.rows_out > rows:
+            console.print(f"[dim]({out.rows_out - rows} more row(s) not shown)[/dim]")
+    for f, size in out.files:
+        console.print(
+            f"[dim]written to a temporary folder (removed): {escape(f)} ({size} bytes)[/dim]"
+        )
+    if out.ok:
+        console.print(f"[green]ok[/green] {escape(out.summary())}")
+        return
+    console.print(f"[red]{escape(out.summary())}[/red]")
+    for fr in out.frames:
+        console.print(f"  line {fr.line}{' in ' + fr.where if fr.where else ''}: {escape(fr.text)}")
+    if out.traceback:
+        console.print(f"[dim]{escape(out.traceback)}[/dim]")
+    raise typer.Exit(1)

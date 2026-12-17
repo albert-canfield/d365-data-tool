@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block title %}{{ rel }} - Scripts - D365 Data Tools{% endblock %}
+{% block bodyclass %}fill designer-page code-page script-page{% endblock %}
+{% block body %}
+<script>document.documentElement.classList.add("nav-collapsed");</script>
+{% include "_editor_assets.html" %}
+<script src="{{ asset('scripteditor.js') }}" defer></script>
+<link rel="stylesheet" href="{{ asset('scriptfiles.css') }}">
+
+<div class="card dz-top" role="toolbar" aria-label="Script actions">
+  <span class="badge">{{ icon('braces') }} {{ label }}</span>
+  <strong class="dz-name script-name" title="{{ rel }}">{{ rel }}</strong>
+  <span class="muted small script-summary">{{ summary }}</span>
+  <span class="spacer"></span>
+  <span id="sf-status" class="cv-status" role="status" aria-live="polite">Saved</span>
+  <button type="button" class="secondary small" hx-post="/scripts/check?{{ q }}" hx-include="#script-form, #script-test-form [name=use]" hx-target="#sf-problems" data-script-validate title="{{ 'Check the syntax, process() and its signature, the hooks and the returned columns' if language == 'python' else 'Compile with the .NET host' }}">{{ icon('shield') }}<span class="lbl"> Validate</span></button>
+  <button type="button" class="ghost small" hx-get="/scripts/rename/confirm?{{ q }}" hx-target="#sf-out" title="Rename the file and update the jobs that use it">{{ icon('pencil') }}<span class="lbl"> Rename&hellip;</span></button>
+  <button type="button" class="small" hx-post="/scripts/save?{{ q }}" hx-include="#script-form, #script-test-form [name=use]" hx-target="#sf-out" data-script-save title="Save (Ctrl+S)">{{ icon('check') }} Save</button>
+</div>
+
+<div class="codeview grow" id="scriptview">
+  <section class="card cv-editor" aria-label="{{ label }} code">
+    <div class="cv-bar">
+      <a class="muted small" href="/scripts?{{ sq_q }}">{{ icon('list') }} All scripts</a>
+      <span class="spacer"></span>
+      <span class="keys small muted">Save <kbd data-mod>Ctrl</kbd> <kbd>S</kbd></span>
+    </div>
+    <div id="sf-out" class="cv-msg script-msgs" aria-live="polite">{% if message %}<div class="msg ok" role="status" data-toast data-toast-remove>{{ message }}</div>{% endif %}</div>
+    <form id="script-form" class="script-form" onsubmit="return false">
+      <input type="hidden" id="sf-base" name="base" value="{{ base_hash }}">
+      <input type="hidden" name="language" value="{{ language }}">
+      <div class="script-tools" data-script-editor data-code-field="code" data-lang-field="language" data-language="{{ language }}" data-dirty-status="#sf-status"></div>
+      <textarea name="code" id="sf-code" spellcheck="false" autocomplete="off" aria-label="{{ label }} code">{{ code }}</textarea>
+    </form>
+  </section>
+  <div class="handle" role="separator" tabindex="0" aria-label="Resize the side panel" data-pane="#sf-side" data-side="after" data-var-x="--cv-side-w" data-var-y="--cv-side-h" data-key="scriptview"></div>
+  <aside id="sf-side" class="card panel cv-side" aria-label="Problems, test and the jobs that use the script">
+    <div class="tabs" role="tablist" aria-label="Side panel" data-remember="scriptview">
+      <button type="button" role="tab" id="stab-problems" data-tab="problems" aria-controls="sp-problems" aria-selected="true">{{ icon('alert') }} Problems</button>
+      {% if language == 'python' %}<button type="button" role="tab" id="stab-test" data-tab="test" aria-controls="sp-test" aria-selected="false" tabindex="-1">{{ icon('flask') }} Test</button>{% endif %}
+      <button type="button" role="tab" id="stab-uses" data-tab="uses" aria-controls="sp-uses" aria-selected="false" tabindex="-1">{{ icon('workflow') }} Used by <span class="badge">{{ uses | length }}</span></button>
+    </div>
+    <div class="cv-panels">
+      <div role="tabpanel" id="sp-problems" aria-labelledby="stab-problems">
+        <div id="sf-problems" aria-live="polite" hx-post="/scripts/check?{{ q }}" hx-include="#script-form" hx-trigger="load"><p class="muted small">Checking&hellip;</p></div>
+        <p class="muted small">Validate checks the code in the editor{{ ' against the mode and columns of the first job that uses it' if language == 'python' and tests else '' }}; Save checks it again and asks before saving code with errors. <span id="sf-hcount" class="badge">{{ nversions }}</span> version{{ '' if nversions == 1 else 's' }} in the file history.</p>
+      </div>
+      {% if language == 'python' %}
+      <div role="tabpanel" id="sp-test" aria-labelledby="stab-test" hidden>
+        <form id="script-test-form" onsubmit="return false">
+          {% with test_url='/scripts/test?' ~ q, test_include='#script-form', test_open=true %}{% include "_script_test_form.html" %}{% endwith %}
+        </form>
+      </div>
+      {% endif %}
+      <div role="tabpanel" id="sp-uses" aria-labelledby="stab-uses" hidden>
+        {% if uses %}
+        <p class="small">{{ summary | capitalize }}. Saving changes the file for all of them.</p>
+        <ul class="script-users-list">{% for u in uses %}<li>{% if u.href %}<a href="{{ u.href }}">{{ u.label }}</a>{% else %}{{ u.label }}{% endif %}<br><span class="muted small">{{ u.kind }}{% if u.kind == 'job' %} &middot; {{ u.mode }} mode{% endif %} &middot; <code>{{ u.ref }}</code>{% if u.role == 'original' %} &middot; original code of a converted step{% endif %}</span></li>{% endfor %}</ul>
+        {% else %}<p class="muted">No job or flow in the project uses this file yet. Point a script step at it with <code>file: {{ rel }}</code> (relative to the job file).</p>{% endif %}
+      </div>
+    </div>
+  </aside>
+</div>
+{% endblock %}

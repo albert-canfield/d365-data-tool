@@ -197,17 +197,22 @@ async def compile_step(d: Any, request: Request) -> Response:
         code, _ = script_source(spec, base)
     except (ValidationError, ScriptError) as e:
         return d.render(request, "_error.html", message=str(e))
+    from d365tool.scripts.check import check_code
+    from d365tool.ui.scriptfiles import check_ctx
+
     if spec.language == "python":
-        return result_view(d, request, python_diags(code, "script.py"), "Python syntax")
-    try:
-        job = op.job
-        if job is None:
-            raise ScriptOpError("fix the job's errors first")
-        step = job.steps[key].model_copy(update={"script": spec})
-        res = await asyncio.to_thread(csharp.compile_job_step, job, step, base, code)
-    except (csharp.DotnetMissing, ScriptOpError, OSError) as e:
-        return d.render(request, "_error.html", message=str(e))
-    return result_view(d, request, res, "C#" if spec.language == "csharp" else "VB.NET")
+        res = check_code(code, "python", mode=spec.mode, columns=list(spec.columns))
+        return d.render(request, "_script_result.html", **check_ctx(res))
+    job = op.job
+    if job is None:
+        return d.render(request, "_error.html", message="Fix the job's errors first.")
+    step = job.steps[key].model_copy(update={"script": spec})
+
+    def compiler(c: str) -> csharp.CompileResult:
+        return csharp.compile_job_step(job, step, base, c)
+
+    res = await asyncio.to_thread(check_code, code, spec.language, compiler=compiler)
+    return d.render(request, "_script_result.html", **check_ctx(res))
 
 
 def _step_name(op: Any, key: Any) -> str:

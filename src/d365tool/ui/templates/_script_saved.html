@@ -1,0 +1,23 @@
+{# Outcome of a save on the Scripts page. `state`: saved, conflict, errors or failed. #}
+{% from "_ui.html" import icon %}
+{% if state == 'saved' %}
+<div class="msg ok" role="status" data-toast data-toast-remove>{{ message }}</div>
+<input type="hidden" id="sf-base" name="base" value="{{ hash }}" hx-swap-oob="true">
+<span id="sf-status" class="cv-status" role="status" aria-live="polite" hx-swap-oob="true" data-saved>Saved</span>
+<span id="sf-hcount" class="badge" hx-swap-oob="true">{{ nversions }}</span>
+{% if check %}{% with ok=check.ok, what=check.what, diags=check.diags, diags_json=check.diags_json, heading=check.heading, note=check.note %}{% include "_script_result.html" %}{% endwith %}{% endif %}
+{% elif state == 'conflict' %}
+<div class="msg warn" role="alert">
+  <p>{{ message }}</p>
+  <div class="row"><button type="button" class="small" hx-post="/scripts/save?{{ q }}" hx-include="#script-form" hx-vals='{"force": "1"}' hx-target="#sf-out">Save anyway</button>
+  <a class="btn secondary small" href="/scripts/edit?{{ q }}">Discard my edits and reload</a></div>
+</div>
+{% elif state == 'errors' %}
+<div class="msg err" role="alert">
+  <p>{{ message }}</p>
+  <div class="row"><button type="button" class="secondary small" hx-post="/scripts/save?{{ q }}" hx-include="#script-form" hx-vals='{"force_check": "1"}' hx-target="#sf-out">Save anyway</button></div>
+</div>
+{% with ok=check.ok, what=check.what, diags=check.diags, diags_json=check.diags_json, heading=check.heading, note=check.note %}{% include "_script_result.html" %}{% endwith %}
+{% else %}
+<div class="msg err" role="alert">{{ message }}</div>
+{% endif %}

@@ -33,6 +33,7 @@
   </form>
   <span class="sep" aria-hidden="true"></span>
   <button type="button" class="ghost small" data-dialog-open="#hist-dlg" data-dialog-load="/jobs/history?{{ fq }}" data-dialog-target="#hist-body" title="Saved versions: compare, restore, tag">{{ icon('history') }}<span class="lbl"> History</span></button>
+  <a class="btn ghost small" href="/scripts?flow={{ ref | urlencode }}" title="The project's script files and the jobs that use each one">{{ icon('braces') }}<span class="lbl"> Scripts</span></a>
   <a class="btn ghost small" href="/jobs/download?job={{ ref | urlencode }}" title="Download YAML">{{ icon('download') }}<span class="lbl"> Download</span></a>
 </div>
 {% with q = fq %}{% include "_history_dialog.html" %}{% endwith %}

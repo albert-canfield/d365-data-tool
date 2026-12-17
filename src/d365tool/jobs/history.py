@@ -55,6 +55,7 @@ SOURCE_LABELS = {
     "bundle": "Bundle import",
     "restore": "Restore",
     "cli": "Command line",
+    "scripts": "Script editor",
     "original": "Before tracking",
     "external": "Changed outside the app",
     "save": "Save",
@@ -448,6 +449,28 @@ def tracking(path: Path, src: str | None = None) -> Iterator[None]:
     new = snapshot(path)
     if new is not None:
         record_change(path, old, new, src)
+
+
+def rename(old: Path, new: Path) -> None:
+    """Move a file's versions with it after a rename (the blobs too when the folder
+    changes). Never fails the rename: problems are logged."""
+    try:
+        src, dst = FileHistory(old), FileHistory(new)
+        with _lock:
+            versions = src.versions()
+            if not versions or dst.versions():
+                return
+            if src.dir == dst.dir:
+                dst._write_index(versions, src._next_id(versions))
+            else:
+                for v in versions:
+                    dst._put_blob(src.read(v), v.hash)
+                dst._write_index(versions, src._next_id(versions))
+            unlink_file(src.index_path)
+            if src.dir != dst.dir:
+                gc_blobs(src.dir)
+    except Exception as e:
+        log.warning("could not move the history of %s to %s: %s", old, new, e)
 
 
 def restore(path: Path, ref: str | int) -> Version:

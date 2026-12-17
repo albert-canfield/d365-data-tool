@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header, empty %}
+{% block title %}Scripts - D365 Data Tools{% endblock %}
+{% set qq = '?' ~ q if q else '' %}
+{% block body %}
+<link rel="stylesheet" href="{{ asset('scriptfiles.css') }}">
+<div class="page scripts-page">
+{% call page_header('Scripts', 'Python, C# and VB.NET files that script steps use with file:, and the jobs that share each one.') %}
+  <details class="pop pop-wide pop-float" id="new-script-pop">
+    <summary class="btn">{{ icon('plus') }} New script</summary>
+    <form method="post" action="/scripts/new{{ qq }}" class="popform">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>File name <span class="req" aria-hidden="true">*</span>
+        <input name="name" required placeholder="build_rows.py" aria-label="New script file name" pattern="[A-Za-z0-9_][A-Za-z0-9 ._\-/]*" spellcheck="false" autocomplete="off">
+        <small class="help">Saved in <code>scripts/</code> unless you give a folder. Point a step at it with <code>file: scripts/build_rows.py</code>.</small></label>
+      <label>Language
+        <select name="language"><option value="python">Python</option><option value="csharp">C#</option><option value="vb">VB.NET</option></select></label>
+      <div class="row"><button type="submit" class="small">Create and open</button></div>
+    </form>
+  </details>
+{% endcall %}
+{% if message %}<div class="msg ok" role="status" data-toast data-toast-remove>{{ message }}</div>{% endif %}
+<p class="scripts-folder muted small" title="{{ folder }}">{{ icon('folder') }} <code>{{ folder }}</code></p>
+{% if rows %}
+<div class="tablewrap scripts-wrap"><table class="scripts-table">
+  <thead><tr><th scope="col">File</th><th scope="col">Language</th><th scope="col">Used by</th><th scope="col" class="hide-narrow">Modified</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  {% set eq = (q ~ '&' if q else '') ~ 'file=' ~ (r.rel | urlencode) %}
+  <tr id="script-row-{{ loop.index }}">
+    <td><a href="/scripts/edit?{{ eq }}"><code>{{ r.rel }}</code></a>{% if r.outside %} <span class="badge" title="Used by a job, outside the scripts folder">outside scripts/</span>{% endif %}</td>
+    <td><span class="badge">{{ {'python': 'Python', 'csharp': 'C#', 'vb': 'VB.NET'}.get(r.language, r.language) }}</span></td>
+    <td>
+      {% if r.uses %}
+      <details class="script-users"><summary>{{ r.summary }}</summary>
+        <ul>{% for u in r.uses %}<li>{% if u.href %}<a href="{{ u.href }}">{{ u.label }}</a>{% else %}{{ u.label }}{% endif %} <span class="muted small">{{ u.kind }}{% if u.role == 'original' %} &middot; original code{% endif %}</span></li>{% endfor %}</ul>
+      </details>
+      {% else %}<span class="muted">not used</span>{% endif %}
+    </td>
+    <td class="hide-narrow muted small">{% if r.mtime %}<span title="{{ r.mtime | ts }}">{{ r.mtime | ago }}</span>{% endif %}</td>
+    <td class="actions">
+      <div class="row">
+        <a class="btn ghost small" href="/scripts/edit?{{ eq }}">{{ icon('pencil') }}<span class="lbl"> Edit</span></a>
+        <button type="button" class="ghost small" hx-get="/scripts/rename/confirm?{{ eq }}" hx-target="#script-row-{{ loop.index }}-out">Rename&hellip;</button>
+      </div>
+      <div id="script-row-{{ loop.index }}-out"></div>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+{% call empty('code', 'No script files yet', 'Script files live in the project\'s scripts folder, so several jobs can share one. In a script step, use "Move to a file…" to turn inline code into a file, or create one here.') %}{% endcall %}
+{% endif %}
+<p class="muted small">Editing a file changes it for every job that uses it; each save keeps the previous content in the file history. See <a href="/help/jobs#script-files">Script files</a> in the guide.</p>
+</div>
+{% endblock %}
