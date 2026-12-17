@@ -21,6 +21,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from d365tool.asyncutil import stoppable
 from d365tool.cli._common import ProfileOpt, console, fail, load_profile, make_client
 from d365tool.cli._common import run as arun
 from d365tool.config import ConfigError, Profile
@@ -567,9 +568,19 @@ def _execute(
             env=env,
             control=control,
         )
-        try:
-            results = arun(
-                run_orchestration(
+        cancelled: list[bool] = []
+
+        def stop(why: str) -> None:
+            emit(f"[yellow]Stop requested ({why}); stopping at the next step.[/yellow]")
+            control.command("stop")
+
+        def interrupted() -> dict[str, JobOutcome]:
+            cancelled.append(True)
+            return {}
+
+        async def orchestrate() -> dict[str, JobOutcome]:
+            return await stoppable(
+                lambda: run_orchestration(
                     entries,
                     _announce(runner, emit),
                     continue_on_error=continue_on_error,
@@ -577,11 +588,23 @@ def _execute(
                     on_update=progress,
                     prior=prior,
                     control=control,
-                )
+                ),
+                stop,
+                interrupted,
             )
+
+        try:
+            results = arun(orchestrate())
         except BaseException:
             control.close()  # leaves the orchestration interrupted, so it can be resumed
             raise
+        if cancelled:
+            control.close()
+            emit(
+                "[yellow]Interrupted.[/yellow] "
+                f"Resume with: d365 run-all --resume {orch_id} --profile {name}"
+            )
+            return 1
         status, code = overall(results)
         failed = sum(1 for o in results.values() if o.status == FAILED)
         store.finish_run(

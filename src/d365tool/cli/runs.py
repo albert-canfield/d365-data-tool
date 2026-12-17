@@ -39,8 +39,8 @@ def runs(
         bool,
         typer.Option(
             "--trace",
-            help="With a job run: where it is or stopped (progress.json) and its latest "
-            "journal events (events.jsonl)",
+            help="With a job or flow run: where it is or stopped (progress.json) and its "
+            "latest journal events (events.jsonl)",
         ),
     ] = False,
     errors: Annotated[
@@ -117,6 +117,8 @@ def runs(
     console.print(t)
     if r["kind"] == "job" and r["status"] in ("stopped", "interrupted", "failed", "paused"):
         console.print(f"Resume with: d365 run <job file> --resume {run_id} --profile {name}")
+    if r["kind"] == "flow" and r["status"] in ("stopped", "interrupted", "failed", "paused"):
+        console.print(f"Resume with: d365 flow run <flow file> --resume {run_id} --profile {name}")
     if wr:
         console.print(f"Logs: {wr['log_dir']}", soft_wrap=True)
     if wr and r["status"] in ("failed", "interrupted", "running"):
@@ -158,9 +160,20 @@ def _print_trace(
         if cp:
             extra = ", ".join(f"{k} {v}" for k, v in cp.items() if k not in ("key", "ts"))
             t.add_row("Last checkpoint", f"{cp.get('key')} ({extra})" if extra else cp["key"])
-        for k in ("read", "written", "failed"):
-            t.add_row(f"Rows {k}", f"{prog.get('rows_' + k, 0):,}")
-        t.add_row("Retries", str(prog.get("retries", 0)))
+        tasks = prog.get("tasks")
+        if tasks:
+            t.add_row(
+                "Tasks",
+                f"{tasks.get('done', 0)} of {tasks.get('total', 0)} done, "
+                f"{tasks.get('failed', 0)} failed, {tasks.get('skipped', 0)} skipped, "
+                f"{tasks.get('pending', 0)} not started",
+            )
+            if tasks.get("running"):
+                t.add_row("Running", ", ".join(tasks["running"]))
+        else:
+            for k in ("read", "written", "failed"):
+                t.add_row(f"Rows {k}", f"{prog.get('rows_' + k, 0):,}")
+            t.add_row("Retries", str(prog.get("retries", 0)))
         err = prog.get("last_error")
         if err:
             what = err.get("where") or err.get("what") or ""

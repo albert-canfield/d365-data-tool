@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -11,7 +10,7 @@ import yaml
 from pydantic import ValidationError
 from rich.markup import escape
 
-from d365tool.asyncutil import stop_on_terminate
+from d365tool.asyncutil import stoppable
 from d365tool.cli._common import ProfileOpt, console, fail, load_profile, make_client
 from d365tool.cli._common import run as arun
 from d365tool.config import Profile
@@ -114,25 +113,21 @@ async def _run(
 
     with open_store(name) as store:
         async with make_client(prof) as client:
-            with stop_on_terminate(stop):
-                try:
-                    return await run_job(
-                        job,
-                        profile_name=name,
-                        profile=prof,
-                        store=store,
-                        client=client,
-                        options=opts,
-                        on_event=event,
-                        resume_from=resume_from,
-                        on_runner=runners.append,
-                    )
-                except asyncio.CancelledError:
-                    # Cancelled after SIGTERM's grace time: the run ended interrupted.
-                    rep = runners[0].report if runners else None
-                    if rep is None:
-                        raise
-                    return rep
+            return await stoppable(
+                lambda: run_job(
+                    job,
+                    profile_name=name,
+                    profile=prof,
+                    store=store,
+                    client=client,
+                    options=opts,
+                    on_event=event,
+                    resume_from=resume_from,
+                    on_runner=runners.append,
+                ),
+                stop,
+                lambda: runners[0].report if runners else None,
+            )
 
 
 def _exit(rep: JobReport) -> int:

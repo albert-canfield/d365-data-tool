@@ -48,6 +48,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from d365tool import trace
+from d365tool.asyncutil import finish
 from d365tool.config import ConfigError
 from d365tool.connectors.storage import (
     StorageContext,
@@ -89,6 +91,7 @@ from d365tool.jobs.flow_models import (
     coerce,
 )
 from d365tool.jobs.flow_validate import dependencies, order
+from d365tool.jobs.journal import Journal
 from d365tool.jobs.runstats import ProgressThrottle
 from d365tool.oscompat import FileLock, atomic_write_text, safe_name
 
@@ -162,9 +165,15 @@ class PrefixedControl:
     """The control a job inside a flow sees: node ids, events and checkpoints of the job
     prefixed with the task's node id, all on the flow's run."""
 
-    def __init__(self, parent: RunControl, prefix: str):
+    def __init__(
+        self,
+        parent: RunControl,
+        prefix: str,
+        on_job_run: Callable[[int], None] | None = None,
+    ):
         self.parent = parent
         self.prefix = prefix
+        self.on_job_run = on_job_run
         self.run_id = parent.run_id
         self.job_run_id: int | None = None
         self.job_profile: str | None = None
@@ -192,6 +201,8 @@ class PrefixedControl:
                         data=data,
                     )
                 )
+                if self.on_job_run is not None:
+                    self.on_job_run(event.run_id)
             return
         if event.kind == "run_finished":
             return
@@ -460,7 +471,7 @@ class TaskRecord(BaseModel):
 class FlowReport(BaseModel):
     flow: str
     run_id: int | str
-    status: str = "running"  # succeeded / failed / stopped
+    status: str = "running"  # succeeded / failed / stopped / interrupted
     dry_run: bool = False
     local_only: bool = False
     env: str | None = None
@@ -569,6 +580,9 @@ class FlowRunner:
             env=self.opts.env,
         )
         self._log_fh: Any = None
+        self.journal: Journal | None = None
+        self.run_dir: Path | None = None
+        self._report_at = 0.0
         self._var_types = {k: s.type for k, s in flow.vars.items()}
         self._throttle = ProgressThrottle()
 
@@ -582,7 +596,62 @@ class FlowRunner:
             self.on_event(msg)
 
     def emit(self, kind: str, node: str | None = None, **kw: Any) -> None:
-        self.control.emit(RunEvent(run_id=self.control.run_id, kind=kind, node=node, **kw))
+        ev = RunEvent(run_id=self.control.run_id, kind=kind, node=node, **kw)
+        self.control.emit(ev)
+        if self.journal is not None:
+            self.journal.event(ev)
+
+    def request_stop(self, reason: str) -> None:
+        """Stop at the next gate (as `d365 runs stop` does), e.g. on SIGTERM."""
+        self.log(f"stop requested ({reason}); stopping at the next task")
+        if self.journal is not None:
+            self.journal.note("stop_requested", reason=reason)
+        self.control.command("stop")
+
+    def folder(self) -> Path:
+        """The run folder: `<logs>/flows/<flow>/<run id>`."""
+        safe = re.sub(r"[^\w.-]+", "_", self.flow.flow)
+        root = (self.opts.log_root or Path("logs")).resolve()
+        return root / "flows" / safe / str(self.control.run_id)
+
+    def _tasks_progress(self) -> dict[str, Any]:
+        """The flow's part of progress.json: top-level task counts and what runs now."""
+        tasks = self.report.tasks
+        top = [t.name for t in order(self.flow.tasks)]
+        status = {n: tasks[n].status for n in top if n in tasks}
+        done = sum(1 for v in status.values() if v in ("succeeded", "done earlier"))
+        failed = sum(1 for v in status.values() if v == "failed")
+        skipped = sum(1 for v in status.values() if v in ("skipped", "disabled"))
+        return {
+            "kind": "flow",
+            "tasks": {
+                "total": len(top),
+                "done": done,
+                "failed": failed,
+                "skipped": skipped,
+                "pending": len(top)
+                - done
+                - failed
+                - skipped
+                - sum(1 for v in status.values() if v in ("running", "stopped")),
+                "running": [p for p, r in tasks.items() if r.status == "running"],
+            },
+        }
+
+    def write_report(self, force: bool = False) -> None:
+        """report.json as it stands (status "running" until the flow ends); between tasks of
+        a loop at most twice a second."""
+        if self.run_dir is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._report_at < 0.5:
+            return
+        self._report_at = now
+        self.report.vars = self.snapshot()
+        try:
+            atomic_write_text(self.run_dir / "report.json", self.report.model_dump_json(indent=2))
+        except (OSError, ValueError) as e:
+            self.log(f"warning: could not write report.json: {e}")
 
     def _iterations(self, node: str, i: int, total: int | None, *, last: bool = False) -> None:
         """Loop progress (iterations, not rows), at most a few per second."""
@@ -621,27 +690,44 @@ class FlowRunner:
 
     async def run(self) -> FlowReport:
         flow, rep = self.flow, self.report
-        safe = re.sub(r"[^\w.-]+", "_", flow.flow)
-        run_dir = (
-            (self.opts.log_root or Path("logs")).resolve()
-            / "flows"
-            / safe
-            / str(self.control.run_id)
-        )
+        run_dir = self.run_dir = self.folder()
         run_dir.mkdir(parents=True, exist_ok=True)
         rep.log_dir = str(run_dir)
         self._log_fh = (run_dir / "flow.log").open("a", encoding="utf-8")
+        self.journal = Journal(
+            run_dir,
+            self.control.run_id,  # type: ignore[arg-type]
+            job=flow.flow,
+            profile=self.opts.profile or flow.profile or "",
+            log=self.log,
+        )
+        self.journal.extra = self._tasks_progress
         try:
-            return await self._run()
+            with trace.use(self.journal):
+                return await self._run()
+        except Exception as e:
+            if rep.status == "running":
+                rep.status = "failed"
+            self.log(f"error: {type(e).__name__}: {e}")
+            self.journal.error("flow", e)
+            raise
+        except BaseException as e:
+            # Cancelled or the process is going down: leave the run resumable.
+            rep.status = "interrupted"
+            self.log(f"interrupted ({type(e).__name__})")
+            self.journal.note("interrupted", error=type(e).__name__)
+            raise
         finally:
             rep.finished_at = time.time()
-            rep.vars = self.snapshot()
             try:
-                atomic_write_text(run_dir / "report.json", rep.model_dump_json(indent=2))
+                self.write_report(force=True)
             finally:
+                journal, self.journal = self.journal, None
+                if journal is not None:
+                    journal.close(rep.status)
                 self._log_fh.close()
                 self._log_fh = None
-                await asyncio.to_thread(self.services.storage.close)
+                await finish(asyncio.to_thread(self.services.storage.close))
 
     async def _run(self) -> FlowReport:
         flow, rep = self.flow, self.report
@@ -667,6 +753,7 @@ class FlowRunner:
             + (" (local only: job tasks write only local files)" if self.opts.local_only else "")
             + (" (resumed)" if rep.resumed else "")
         )
+        self.write_report(force=True)
         status = "succeeded"
         try:
             ok = await self.run_list(flow.tasks, "", ckpt=True)
@@ -754,6 +841,7 @@ class FlowRunner:
                 rec.status, rec.message = "skipped", why
                 self.emit("node_skipped", node_of(path), message=f"precedence: {why}")
                 self.log(f"task {path}: skipped ({why})")
+                self.write_report(force="/" not in path)
                 continue
             st = await self.run_task(t, path, ckpt=ckpt)
             states[t.name] = st
@@ -767,18 +855,23 @@ class FlowRunner:
         if not t.enabled:
             rec.status = "disabled"
             self.emit("node_skipped", node, message="disabled")
+            self.write_report(force="/" not in path)
             return "disabled"
         cp = self.control.get_checkpoint(node) if ckpt else None
         if cp and cp.get("status") == "succeeded":
             self.restore(cp)
             rec.status = "done earlier"
             self.emit("node_skipped", node, message="done earlier")
+            self.write_report(force="/" not in path)
             return "succeeded"
+        if self.journal is not None:
+            self.journal.at(f"task:{generic(path)}")
         await self.control.gate(f"task:{generic(path)}")
         rec.started_at = time.time()
         rec.status = "running"
         self.emit("node_started", node, data={"type": t.type})
         self.log(f"task {path} ({t.type}) started")
+        self.write_report(force="/" not in path)
         attempts = t.retry.attempts if t.retry else 1
         delay = t.retry.delay if t.retry else 0.0
         error: str | None = None
@@ -796,20 +889,29 @@ class FlowRunner:
             except RunStopped:
                 rec.status = "stopped"
                 rec.finished_at = time.time()
+                self.write_report(force=True)
                 raise
             except _EndFlow:
                 ended, error = True, None
                 break
-            except TimeoutError:
+            except TimeoutError as e:
                 error = f"timed out after {t.timeout:g}s"
+                self._task_error(path, node, e)
             except (TaskFailed, FlowExpressionError, StorageError, OSError, ValueError) as e:
                 error = str(e) or type(e).__name__
+                self._task_error(path, node, e)
             except Exception as e:  # any task error fails the task, not the runner
                 error = f"{type(e).__name__}: {e}"
                 tb = "".join(traceback.format_exception(e)).rstrip()
                 self.log(f"task {path}: unexpected error\n{tb}")
+                self._task_error(path, node, e)
             if attempt < attempts:
-                self.emit("warning", node, message=f"attempt {attempt} failed: {error}")
+                self.emit(
+                    "warning",
+                    node,
+                    message=f"attempt {attempt} failed: {error}",
+                    data={"retry": attempt + 1, "attempts": attempts},
+                )
                 self.log(f"task {path}: attempt {attempt} failed ({error}); retry in {delay:g}s")
                 if delay:
                     await self._sleep(delay)
@@ -827,9 +929,15 @@ class FlowRunner:
         status = await self._task_handlers(t, path, status, error)
         if status == "succeeded" and ckpt:
             self.control.checkpoint(node, {"status": "succeeded", "vars": self.snapshot()})
+        self.write_report(force="/" not in path or status == "failed")
         if ended:
             raise _EndFlow(path)
         return status
+
+    def _task_error(self, path: str, node: str, e: BaseException) -> None:
+        """A failed attempt: its type, message and traceback in the journal."""
+        if self.journal is not None:
+            self.journal.error(f"task {path}", e, node)
 
     async def _task_handlers(self, t: TaskBase, path: str, status: str, error: str | None) -> str:
         if not (t.on_error or t.on_success or t.on_finish):
@@ -1065,7 +1173,9 @@ class FlowRunner:
         resume = None
         if prev and not dry and not prev.get("dry_run") and prev.get("run_id"):
             resume = int(prev["run_id"])
-        child = PrefixedControl(self.control, node + "/")
+        child = PrefixedControl(
+            self.control, node + "/", on_job_run=lambda rid: self._job_run(path, node, rid, dry)
+        )
         req = JobRequest(
             path=file,
             task=t,
@@ -1092,7 +1202,8 @@ class FlowRunner:
                 self.control.checkpoint(key, {"run_id": child.job_run_id, "dry_run": dry})
         rec = self.report.tasks[path]
         if res.run_id is not None:
-            rec.job_runs.append(res.run_id)
+            if res.run_id not in rec.job_runs:
+                rec.job_runs.append(res.run_id)
             self.control.checkpoint(key, {"run_id": res.run_id, "dry_run": dry})
         if res.status == "stopped" or self.stop_requested:
             raise RunStopped(node)
@@ -1109,6 +1220,15 @@ class FlowRunner:
         if not res.ok:
             detail = "; ".join(res.errors[:2])
             raise TaskFailed(f"job {t.job}: {res.status}" + (f": {detail}" if detail else ""))
+
+    def _job_run(self, path: str, node: str, run_id: int, dry: bool) -> None:
+        """A job task's job run has started: name it in the report and the journal."""
+        rec = self.report.tasks.get(path)
+        if rec is not None and run_id not in rec.job_runs:
+            rec.job_runs.append(run_id)
+        if self.journal is not None:
+            self.journal.note("job_run", node=node, job_run_id=run_id, dry_run=dry)
+        self.write_report(force=True)
 
     async def file(self, t: FileTask, path: str) -> None:
         src = self.text(t.path)
@@ -1596,6 +1716,8 @@ class FlowRun:
     on_event: Callable[[str], None] | None = None
     # Called with the run control as soon as the run has an id (the UI polls it).
     on_control: Callable[[RunControl], None] | None = None
+    # Called with the runner before it starts (e.g. to `request_stop` it on SIGTERM).
+    on_runner: Callable[[FlowRunner], None] | None = None
 
 
 def flow_lock(path: Path, profile_name: str | None, options: FlowOptions) -> FileLock:
@@ -1725,6 +1847,14 @@ async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> Flow
             services=run.services,
             on_event=run.on_event,
         )
+        if store is not None and isinstance(control.run_id, int):
+            # Where the run folder is, for `mark_interrupted` and the run page.
+            where = json.dumps({**detail, "log_dir": str(runner.folder())})
+            store.set_run_detail(control.run_id, where)
+            if cls is not None and isinstance(control, cls):
+                store.control_update(control.run_id, detail=where)
+        if run.on_runner:
+            run.on_runner(runner)
         try:
             rep = await runner.run()
         except BaseException:

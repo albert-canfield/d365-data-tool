@@ -467,7 +467,7 @@ TRACE_LAST = 100
 
 
 def run_folder(store: Store, run: dict[str, Any]) -> Path | None:
-    """A job run's folder (log_dir), if it has one."""
+    """A job or flow run's folder (log_dir), if it has one."""
     ctl = store.control_get(int(run["id"]))
     detail = {**_json(ctl["detail"] if ctl else None), **_json(run.get("detail"))}
     return Path(detail["log_dir"]) if detail.get("log_dir") else None

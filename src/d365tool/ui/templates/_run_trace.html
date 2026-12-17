@@ -1,5 +1,5 @@
 {% from "_ui.html" import icon %}
-{# A job run's incident trace: where it is (progress.json) and its latest journal lines
+{# A job or flow run's incident trace: where it is (progress.json) and its latest journal lines
    (events.jsonl), newest first. trace: runview.trace_context; pq: the profile query. #}
 {% set t = trace %}
 {% set p = t.progress %}
@@ -21,8 +21,12 @@
     {% if p.last_checkpoint %}{% set cp = p.last_checkpoint %}
     <div><dt>Last checkpoint</dt><dd><code>{{ cp.key }}</code> <small class="muted">{% for k, v in cp.items() if k not in ('key', 'ts') %}{{ k }} {{ v }}{{ ', ' if not loop.last }}{% endfor %} &middot; {{ cp.ts }}</small></dd></div>
     {% endif %}
+    {% if p.tasks %}{% set k = p.tasks %}
+    <div><dt>Tasks</dt><dd>{{ k.done }} of {{ k.total }} done, <span class="{{ 'err-text' if k.failed }}">{{ k.failed }} failed</span>, {{ k.skipped }} skipped, {{ k.pending }} not started{% if k.running %} <small class="muted">running: {% for r in k.running %}<code>{{ r }}</code>{{ ', ' if not loop.last }}{% endfor %}</small>{% endif %}</dd></div>
+    {% else %}
     <div><dt>Rows</dt><dd>{{ '{:,}'.format(p.rows_read or 0) }} read, {{ '{:,}'.format(p.rows_written or 0) }} written, <span class="{{ 'err-text' if p.rows_failed }}">{{ '{:,}'.format(p.rows_failed or 0) }} failed</span></dd></div>
     <div><dt>Retries</dt><dd>{{ p.retries or 0 }}{% if p.last_retry %} <small class="muted">last: {{ p.last_retry.what or '' }} {{ ('HTTP ' ~ p.last_retry.status) if p.last_retry.status }} at {{ p.last_retry.ts }}</small>{% endif %}</dd></div>
+    {% endif %}
     {% if p.last_error %}{% set e = p.last_error %}
     <div><dt>Last error</dt><dd class="err-text">{{ e.where or e.what or '' }}{{ ': ' if (e.where or e.what) }}{{ e.message }}{% if e.request_id %} <small class="muted">request id <code>{{ e.request_id }}</code></small>{% endif %}</dd></div>
     {% endif %}
