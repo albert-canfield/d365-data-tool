@@ -325,3 +325,69 @@ def test_save_dialog_path(tmp_path):
     d.window.create_file_dialog = lambda *a, **k: (str(tmp_path / "q.csv"),)
     sys.modules.setdefault("webview", types.SimpleNamespace(FileDialog=SimpleNamespace(SAVE=30)))
     assert d.ask_save_path("q.csv") == str(tmp_path / "q.csv")
+
+
+def _frozen_app(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(desktop_app.installer, "unsupported_reason", lambda *a, **k: None)
+    d = desktop_app.DesktopApp(jobs_dir=tmp_path)
+    d.window = FakeWindow("t", "u")
+    return d
+
+
+def test_launch_check_uses_the_hour_rule_then_daily(monkeypatch, tmp_path):
+    d = _frozen_app(monkeypatch, tmp_path)
+    seen = []
+    monkeypatch.setattr(
+        desktop_app.updates, "check", lambda st, **k: seen.append(k.get("interval")) or None
+    )
+    d._stop_checks.set()  # one launch check, no daily loop
+    d.update_checks()
+    assert seen == [desktop_app.updates.LAUNCH_INTERVAL]
+
+
+def test_a_store_used_by_a_newer_version_offers_the_update(monkeypatch, tmp_path):
+    from d365tool.store import notices
+
+    d = _frozen_app(monkeypatch, tmp_path)
+    monkeypatch.setattr(desktop_app.DesktopApp, "CATCH_UP_EVERY", 0)
+    answers = [None, None, desktop_app.updates.Release("99.0.0", "https://example.test/r")]
+    calls = []
+
+    def check(st, **k):
+        calls.append(k)
+        return answers.pop(0)
+
+    monkeypatch.setattr(desktop_app.updates, "check", check)
+    started = []
+    monkeypatch.setattr(
+        desktop_app.threading,
+        "Thread",
+        lambda target, args=(), **k: SimpleNamespace(start=lambda: started.append((target, args))),
+    )
+    d.on_notice(notices.Notice("other:x", "text"))
+    assert not started
+    d.on_notice(notices.Notice(f"{notices.NEWER_APP}99.0.0:/s.sqlite", "text"))
+    d.on_notice(notices.Notice(f"{notices.NEWER_APP}99.0.0:/t.sqlite", "text"))
+    assert len(started) == 1  # one catch-up at a time
+    target, args = started[0]
+    target(*args)  # not released yet twice, then out
+    assert [c.get("force") for c in calls] == [True, True, True]
+    assert "Version 99.0.0 is available" in d.update_view["message"]
+    assert "The local web app already uses it." in d.update_view["message"]
+    assert d._catching_up is None
+
+
+def test_catch_up_ignores_an_older_or_same_version(monkeypatch, tmp_path):
+    from d365tool.store import notices
+
+    d = _frozen_app(monkeypatch, tmp_path)
+    started = []
+    monkeypatch.setattr(
+        desktop_app.threading,
+        "Thread",
+        lambda target, args=(), **k: SimpleNamespace(start=lambda: started.append(target)),
+    )
+    d.on_notice(notices.Notice(f"{notices.NEWER_APP}{desktop_app.__version__}:/s", "t"))
+    d.on_notice(notices.Notice(f"{notices.NEWER_APP}0.0.1:/s", "t"))
+    assert started == []

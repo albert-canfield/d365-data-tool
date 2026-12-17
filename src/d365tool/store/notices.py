@@ -20,6 +20,9 @@ class Notice:
     level: str = "warn"  # info / warn / err, as the UI's toast kinds
 
 
+# Key prefix of "a newer app version used this store": `newer-app:<version>:<store path>`.
+NEWER_APP = "newer-app:"
+
 _lock = threading.Lock()
 _seen: set[str] = set()
 _pending: list[Notice] = []

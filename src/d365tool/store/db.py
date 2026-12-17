@@ -365,10 +365,10 @@ class Store:
             self.newer_app = newest
             text = (
                 f"{Path(self.path).name} was last used by version {newest} of the app; this is "
-                f"version {APP_VERSION}. It works, but install the latest version from "
-                f"{RELEASES_URL} to keep everything that version added."
+                f"version {APP_VERSION}. It works, but update the app (Check for Updates…, or "
+                f"{RELEASES_URL}) to keep everything that version added."
             )
-            if notices.add(f"newer-app:{self.path}", text, "warn"):
+            if notices.add(f"{notices.NEWER_APP}{newest}:{self.path}", text, "warn"):
                 log.warning("%s", text)
         if last == APP_VERSION and (self.newer_app or newest == APP_VERSION):
             return

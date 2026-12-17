@@ -13,6 +13,8 @@ from d365tool.desktop.state import Settings
 from d365tool.store.versions import version_key
 
 CHECK_INTERVAL = 24 * 3600
+# On launch: check when the last check is older than this.
+LAUNCH_INTERVAL = 3600
 __all__ = ["Asset", "Release", "check", "fetch_latest", "is_newer", "version_key"]
 
 
@@ -35,10 +37,10 @@ def is_newer(candidate: str, current: str = __version__) -> bool:
     return version_key(candidate) > version_key(current)
 
 
-def due(settings: Settings, now: float | None = None) -> bool:
-    """`check_updates` is the "check on start" switch; checks are at most a day apart."""
+def due(settings: Settings, now: float | None = None, interval: float = CHECK_INTERVAL) -> bool:
+    """`check_updates` is the "check on start" switch; checks are at least `interval` apart."""
     now = time.time() if now is None else now
-    return settings.check_updates and now - settings.last_update_check >= CHECK_INTERVAL
+    return settings.check_updates and now - settings.last_update_check >= interval
 
 
 def fetch_latest(url: str, timeout: float = 8.0) -> Release | None:
@@ -85,9 +87,15 @@ def _assets(raw: Any) -> list[Asset]:
     return out
 
 
-def check(settings: Settings, *, force: bool = False, current: str = __version__) -> Release | None:
+def check(
+    settings: Settings,
+    *,
+    force: bool = False,
+    current: str = __version__,
+    interval: float = CHECK_INTERVAL,
+) -> Release | None:
     """A newer release worth telling the user about, else None. Records the check time."""
-    if not force and not due(settings):
+    if not force and not due(settings, interval=interval):
         return None
     release = fetch_latest(settings.update_url)
     settings.last_update_check = time.time()

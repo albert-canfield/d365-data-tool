@@ -35,6 +35,7 @@ from d365tool.desktop import (
 from d365tool.desktop.bridge import PAGE_JS, Api, update_js, zoom_js
 from d365tool.desktop.server import ServerThread, http_get, running_jobs
 from d365tool.desktop.state import Settings, WindowState, next_zoom
+from d365tool.store import notices
 
 log = logging.getLogger("d365tool.desktop")
 POLL_SECONDS = 2.0
@@ -124,6 +125,9 @@ class DesktopApp:
         self.pending_release: updates.Release | None = None
         self.update_view: dict[str, Any] | None = None
         self._updating = False
+        # Set on shutdown: stops the background update checks.
+        self._stop_checks = threading.Event()
+        self._catching_up: str | None = None
         self.startup_problems: list[Exception] = []
         self._quitting = False
         self._closing_asked = False
@@ -219,7 +223,8 @@ class DesktopApp:
 
     def after_start(self) -> None:
         if is_frozen():
-            threading.Thread(target=self.check_updates, name="update-check", daemon=True).start()
+            notices.subscribe(self.on_notice)
+            threading.Thread(target=self.update_checks, name="update-check", daemon=True).start()
         self.start_watchdog()
         if self.startup_problems:
             threading.Thread(
@@ -236,6 +241,8 @@ class DesktopApp:
 
     def shutdown(self) -> None:
         self._quitting = True
+        self._stop_checks.set()
+        notices.unsubscribe(self.on_notice)
         if self.indicator is not None:
             self.indicator.hide()
         try:
@@ -486,23 +493,67 @@ class DesktopApp:
 
     # updates (packaged app only; never installs without the user's click)
 
-    def check_updates(self) -> None:
+    def check_updates(self, interval: float = updates.CHECK_INTERVAL) -> None:
         if not is_frozen():
             return
         try:
-            release = updates.check(self.settings)
+            release = updates.check(self.settings, interval=interval)
         except Exception:
             log.exception("update check failed")
             return
         if release is not None:
             self.show_update(release)
 
-    def show_update(self, release: updates.Release) -> None:
+    def update_checks(self) -> None:
+        """On launch when the last check is over an hour old, then once a day while open."""
+        self.check_updates(interval=updates.LAUNCH_INTERVAL)
+        while not self._stop_checks.wait(updates.CHECK_INTERVAL):
+            self.check_updates()
+
+    # A store last used by a newer version: the local web app is updated first, so the
+    # release is on its way. Check now, and every 10 minutes for 2 hours until it's out.
+    CATCH_UP_EVERY = 600
+    CATCH_UP_TRIES = 12
+
+    def on_notice(self, n: notices.Notice) -> None:
+        if not n.key.startswith(notices.NEWER_APP):
+            return
+        version = n.key[len(notices.NEWER_APP) :].split(":", 1)[0]
+        if not version or not updates.is_newer(version) or self._catching_up:
+            return
+        self._catching_up = version
+        threading.Thread(
+            target=self.catch_up, args=(version,), name="update-catch-up", daemon=True
+        ).start()
+
+    def catch_up(self, version: str) -> None:
+        try:
+            for i in range(self.CATCH_UP_TRIES):
+                if i and self._stop_checks.wait(self.CATCH_UP_EVERY):
+                    return
+                try:
+                    release = updates.check(self.settings, force=True)
+                except Exception:
+                    log.exception("update check failed")
+                    release = None
+                if release is not None:
+                    note = None
+                    if not updates.is_newer(version, release.version):
+                        note = "The local web app already uses it."
+                    self.show_update(release, note=note)
+                    return
+            log.info("version %s used the store, but no newer release was published", version)
+        finally:
+            self._catching_up = None
+
+    def show_update(self, release: updates.Release, note: str | None = None) -> None:
         if not is_frozen() or self._updating:
             return
         self.pending_release = release
         reason = installer.unsupported_reason()
         message = f"Version {release.version} is available (you have {__version__})."
+        if note:
+            message += f" {note}"
         if reason:
             message += f"\n{reason}"
         else:

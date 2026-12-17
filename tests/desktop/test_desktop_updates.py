@@ -79,3 +79,13 @@ def test_custom_url_and_disabled(home):
     st = Settings(update_url="https://example.test/latest")
     assert updates.check(st, force=True, current="0.1.0") is None  # drafts are ignored
     assert not updates.due(Settings(check_updates=False))
+
+
+def test_launch_checks_when_the_last_check_is_over_an_hour_old(home):
+    import time
+
+    st = Settings(last_update_check=time.time() - 2 * 3600)
+    assert updates.due(st, interval=updates.LAUNCH_INTERVAL)
+    assert not updates.due(st)  # the daily check isn't due yet
+    st.last_update_check = time.time() - 600
+    assert not updates.due(st, interval=updates.LAUNCH_INTERVAL)

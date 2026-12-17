@@ -328,6 +328,7 @@ def test_older_app_warns_but_opens_a_store_a_newer_app_used(tmp_path, monkeypatc
         assert s.kv_get(dbmod.KV_NEWEST_APP) == "0.5.0"
     got = notices.take()
     assert len(got) == 1 and "0.5.0" in got[0].text and "0.4.2" in got[0].text
+    assert got[0].key == f"{notices.NEWER_APP}0.5.0:{path}"
     with Store(path):  # once per process
         pass
     assert notices.take() == []
