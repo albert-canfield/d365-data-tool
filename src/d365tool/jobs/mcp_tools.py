@@ -122,6 +122,21 @@ def top_messages(messages: list[str], n: int = TOP_ERRORS) -> list[dict[str, Any
     return [{"message": m, "count": c} for m, c in ranked]
 
 
+def _guard_summary(d: dict[str, Any], detail: bool) -> dict[str, Any]:
+    """A destination's guard results (`jobs.guards`), when it has guards."""
+    if not d.get("guards"):
+        return {}
+    out = {
+        "held_by_guard": d.get("held_by_guard", 0),
+        "guard_clamped": d.get("guard_clamped", 0),
+        "guard_stop": bool(d.get("guard_stop")),
+        "guard_failures": sum(int(g.get("failed") or 0) for g in d["guards"]),
+    }
+    if detail:
+        out["guards"] = d["guards"]
+    return out
+
+
 def summarize_report(data: dict[str, Any], detail: bool) -> dict[str, Any]:
     """A run report (report.json) as a summary: per-destination counts, reconciliation and
     the top errors. `detail` adds sources, steps and every warning and error."""
@@ -140,6 +155,7 @@ def summarize_report(data: dict[str, Any], detail: bool) -> dict[str, Any]:
                 "warning_count": len(d.get("warnings") or []),
                 "error_count": len(d.get("errors") or []),
                 **({"warnings": d.get("warnings"), "errors": d.get("errors")} if detail else {}),
+                **_guard_summary(d, detail),
             }
             for d in dests
         ],

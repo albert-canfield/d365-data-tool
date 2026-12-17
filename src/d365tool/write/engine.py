@@ -656,10 +656,19 @@ def import_plan(
     return copy
 
 
-def retract_rows(store: Store, plan_id: str, issues: list[RowIssue]) -> dict[str, int]:
+def retract_rows(
+    store: Store,
+    plan_id: str,
+    issues: list[RowIssue],
+    *,
+    keep_as: str | None = None,
+    keep_rows: set[int] | None = None,
+) -> dict[str, int]:
     """Drop the records of rows (1-based in the plan's input) from an unexecuted plan,
     recording them as skipped with the given issues; returns the records dropped by
-    operation. Rows with no record (already invalid or skipped) are left as they are."""
+    operation. Rows with no record (already invalid or skipped) are left as they are.
+    `keep_as`: the dropped records of `keep_rows` (default: all) are kept, not sent, in the
+    plan data under that key (e.g. rows a guard held back, for the review)."""
     row = store.get_plan(plan_id)
     if row is None:
         raise WriteGuardError(f"No plan '{plan_id}'.")
@@ -679,6 +688,8 @@ def retract_rows(store: Store, plan_id: str, issues: list[RowIssue]) -> dict[str
         op = str(rec["op"])
         dropped[op] = dropped.get(op, 0) + 1
         hits.append(issue)
+        if keep_as is not None and (keep_rows is None or rec["row"] in keep_rows):
+            data.setdefault(keep_as, []).append(rec)
     if not hits:
         return {}
     data["records"] = kept

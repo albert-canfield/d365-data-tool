@@ -13,6 +13,9 @@ Each destination's rows go to `<folder>/<job> - <destination>.csv` (a dry run's 
 - with the before values (`compare`, dry runs): a `<column> (was)` column before each mapped
   column with the record's current value (`write.compare`), and `changed`, the columns
   whose value differs (rows where none does are noted `unchanged`);
+- `guard` (destinations with `guards`): what the guards found on the row (a rule it
+  failed, a value clamped, why change rules weren't checked); rows a guard held back for
+  review are listed with the note `held by guard`;
 - `note`: placeholder id, unchanged, ...;
 - a real run's file (`sent`) also has `result` (ok, failed, not_sent, skipped, unchanged,
   changed_since_review) and `error` for every row.
@@ -48,9 +51,21 @@ LABEL_SUFFIX = "_label"
 INPUT = " (input)"
 RESULT = "result"
 ERROR = "error"
+GUARD = "guard"
+HELD = "held_by_guard"
+HELD_NOTE = "held by guard"
 # Outcomes of a sent row that are not a success; anything else written is `ok`.
 NOT_OK = frozenset(
-    {"failed", "not_sent", "skipped", "unchanged", "invalid", "error", "changed_since_review"}
+    {
+        "failed",
+        "not_sent",
+        "skipped",
+        "unchanged",
+        "invalid",
+        "error",
+        "changed_since_review",
+        HELD,
+    }
 )
 _GUID = re.compile(r"\{?[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?")
 _KEY_PART = re.compile(r"([A-Za-z_][\w.]*)=('(?:[^']|'')*'|[^,)]+)")
@@ -151,9 +166,11 @@ class ChangeFile:
         sent: bool = False,
         compared: bool = False,
         context: list[str] | None = None,
+        guarded: bool = False,
     ) -> None:
         self.table = table
         self.sent = sent
+        self.guarded = guarded
         self.keys = list(dict.fromkeys(keys))
         # Input columns shown for context after the key (`review_columns`), not written:
         # (header, input column); a name the change file already uses gets " (input)".
@@ -165,6 +182,7 @@ class ChangeFile:
             taken.add(head.lower())
             self.context.append((head, low_in.get(c.lower(), c)))
         tail = [CHANGED] if compared else []
+        tail += [GUARD] if guarded else []
         tail += [NOTE, RESULT, ERROR] if sent else [NOTE]
         head = ["action", "table", *self.keys, *(h for h, _ in self.context)]
         self.changes = _Sheet(path, head, tail)
@@ -180,8 +198,9 @@ class ChangeFile:
         result: str | None = None,
         error: Any = None,
         source: dict[str, Any] | None = None,
+        guard: str | None = None,
     ) -> None:
-        """`source`: the input row, for the context columns."""
+        """`source`: the input row, for the context columns; `guard`: the guards' note."""
         notes = list(notes)
         if "placeholder id" not in notes and any(is_placeholder(v) for v in values.values()):
             notes.append("uses placeholder id")
@@ -189,6 +208,8 @@ class ChangeFile:
         if source is not None:
             for head, col in self.context:
                 row[head] = source.get(col)
+        if self.guarded:
+            row[GUARD] = guard or ""
         row[NOTE] = "; ".join(dict.fromkeys(n for n in notes if n))
         if self.sent:
             row[RESULT] = result
@@ -286,6 +307,7 @@ class DataverseChanges(ChangeFile):
         sets: dict[str, str] | None = None,
         primary_name: str | None = None,
         context: list[str] | None = None,
+        guarded: bool = False,
     ) -> None:
         self.primary_id = primary_id.lower()
         # Choice (option set, two-option) attributes: their input may be a label.
@@ -315,6 +337,7 @@ class DataverseChanges(ChangeFile):
             sent=sent,
             compared=compare is not None,
             context=context,
+            guarded=guarded,
         )
 
     def _source(self, row: dict[str, Any], attr: str) -> Any:
@@ -338,15 +361,22 @@ class DataverseChanges(ChangeFile):
         outcome: list[tuple[str, Any, Any, Any, Any]],
         records: list[dict[str, Any]],
         current: dict[int, Any] | None = None,
+        guards: dict[int, str] | None = None,
     ) -> None:
         """`current`: input row -> the record's current values (None: not found), for the
-        rows that were looked up."""
+        rows that were looked up; `guards`: input row -> the guards' note. `records` also
+        holds the records of rows a guard held back for review."""
         by_row: dict[int, dict[str, Any]] = {}
         for rec in records:
             by_row.setdefault(int(rec["row"]), rec)
+        guards = guards or {}
         for k, (res, rid, _, code, msg) in enumerate(outcome):
             row = rows[k] if k < len(rows) else {}
             rec = by_row.get(k + 1)
+            guard = guards.get(k + 1)
+            if res == HELD and rec is None:
+                # Held back silently (on_fail: skip): counted, not listed.
+                continue
             if res == "unchanged":
                 if self.compare is not None:
                     self.unchanged_rows += 1
@@ -391,11 +421,13 @@ class DataverseChanges(ChangeFile):
                 notes.insert(0, "placeholder id")
             if rec.get("also_ids"):
                 notes.append("also " + ", ".join(rec["also_ids"]))
+            if res == HELD:
+                notes.insert(0, HELD_NOTE)
             if not self.sent:
-                self.change(action, out, notes, source=row)
+                self.change(action, out, notes, source=row, guard=guard)
                 continue
-            error = f"{code}: {msg}" if code and msg else msg or code
-            self.change(action, out, notes, sent_result(res), error, source=row)
+            error = None if res == HELD else f"{code}: {msg}" if code and msg else msg or code
+            self.change(action, out, notes, sent_result(res), error, source=row, guard=guard)
 
     def _compare(
         self,
@@ -443,18 +475,45 @@ class ODataChanges(ChangeFile):
         super().__init__(*args, **kw)
         self.action = action
 
-    def add(self, rows: list[dict[str, Any]], results: list[Any]) -> None:
+    def add(
+        self,
+        rows: list[dict[str, Any]],
+        results: list[Any],
+        guards: list[str] | None = None,
+    ) -> None:
+        """`guards`: each row's guard note."""
         for k, (row, res) in enumerate(zip(rows, results, strict=True)):
             values = dict(getattr(res, "values", None) or {})
             values.pop("__create__", None)
+            guard = guards[k] if guards is not None and k < len(guards) else None
+            if res.result == HELD:
+                # Held back for review (listed) or silently (on_fail: skip, no values).
+                if values:
+                    self.change(
+                        self.action,
+                        values,
+                        [HELD_NOTE],
+                        HELD if self.sent else None,
+                        source=row,
+                        guard=guard,
+                    )
+                continue
             if res.result.startswith("would_") and not self.sent:
-                self.change(res.result.removeprefix("would_"), values, [], source=row)
+                self.change(res.result.removeprefix("would_"), values, [], source=row, guard=guard)
             elif res.result == "invalid" or (res.result == "failed" and not values):
                 self.reject(res.result, k + 1, row, None, res.error)
             elif self.sent and values:
                 notes = [f"key {res.key}"] if res.result == "created" and res.key else []
                 result = "not_sent" if res.result.startswith("would_") else res.result
-                self.change(self.action, values, notes, sent_result(result), res.error, source=row)
+                self.change(
+                    self.action,
+                    values,
+                    notes,
+                    sent_result(result),
+                    res.error,
+                    source=row,
+                    guard=guard,
+                )
 
 
 def _is_number(s: str) -> bool:

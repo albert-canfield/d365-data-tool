@@ -20,6 +20,7 @@ Other guards on a real run:
 
 - `--max-records N` refuses to write more than N records per destination.
 - `--strict` turns safety warnings (for example an upsert whose key column has empty values) into errors.
+- [Guards](#guards) on a destination check its numbers (bounds, change caps, rounding, totals) before anything is written, and hold back, clamp or stop on the rows that fail.
 - A job marked `enabled: false` will not run unless you pass `--force`.
 - Without `--yes`, a real run asks for confirmation. In the app a confirmation dialog appears first, every time: nothing is written until you press **Yes, run it** in it.
 - The confirmation names what will be written and where: one line per Dataverse, Finance & Operations or Business Central destination, with the planned counts by action and, for updates, upserts and deletes, how many of those rows change something and how many change nothing (from the dry run's [before and after](#review)), the environment's URL and profile (for a flow, which has no plan yet, each job task's destinations and their action), grouped by the environment written to:
@@ -97,6 +98,128 @@ In the app, a finished dry run shows **Run this reviewed plan for real**, under 
 job: contoso-price-raise
 write_if_unchanged: true   # normal runs check each record's version too
 apply_max_age: 8           # a dry run can be applied up to 8 hours after it finished
+```
+
+## Guards: numeric safety rules {#guards}
+
+A price list with a misplaced decimal point, a currency column read as the wrong one, or a formula that applies an increase twice can change thousands of records in one run. **Guards** catch that before anything is written: rules on a destination's numbers, checked after its rows are planned, against the new value and against the record's current ("was") value.
+
+```yaml
+destinations:
+- name: product_prices
+  entity: product
+  from: new_prices
+  action: update
+  match: {primary_key: productid}
+  columns: {productid: productid, price: price, cost: cost}
+  guards:
+  - field: price
+    min: 0.05            # no price below 5 cents...
+    max: 10000           # ...or above 10,000
+    on_fail: review
+  - field: price
+    max_change_pct: 10   # rises at most 10% over the current price
+    no_decrease: true    # and never falls
+    on_fail: review
+  - field: price
+    decimals: 2          # rounded to cents (half up)
+    on_fail: clamp
+  - expression: "new_price >= new_cost"
+    on_fail: warn
+  - total:
+      sum_change: {field: price, times: quantity, max: 5000}   # total uplift
+      share_changed_pct: {max: 90}
+    on_fail: stop
+```
+
+There are three kinds of guard; each has one of `field`, `expression` or `total`.
+
+**A field guard** checks one destination field (an attribute in `columns`) on every row:
+
+| Rule | The row fails when | Clamped to |
+|---|---|---|
+| `min: 0.05` | the new value is below 0.05 | 0.05 |
+| `max: 100` | the new value is above 100 | 100 |
+| `max_change_pct: 10` | it rises more than 10% over the current value (a negative number: it must fall at least that much) | current + 10% |
+| `min_change_pct: -5` | it falls more than 5% | current − 5% |
+| `max_change_abs: 2` | it rises more than 2 | current + 2 |
+| `min_change_abs: -2` | it falls more than 2 | current − 2 |
+| `no_decrease: true` | it is below the current value | the current value |
+| `no_increase: true` | it is above the current value | the current value |
+| `unchanged: true` | it differs from the current value | the current value |
+| `decimals: 2` | it has more than 2 decimals | rounded half up |
+| `multiple_of: 0.05` | it isn't a multiple of 0.05 | the nearest multiple (half up) |
+
+The change rules are signed: `max_change_pct` caps a rise, `min_change_pct` caps a fall; give both for "at most 10% either way". A change in % is measured against the current value (against its size, for a negative one); from a current value of 0, any rise fails a `max_change_pct`. A new value that is empty isn't checked; one that isn't a number fails.
+
+**An expression guard** is a [job expression](/help/jobs#steps) that must be true on every row. It sees each destination field as `new_<field>` (the value that would be written), `was_<field>` (the current value), `change_<field>` and `change_pct_<field>`, plus the destination's input columns and the job's `@vars`. A row where the expression is neither true nor false (it uses an empty value) isn't checked.
+
+```yaml
+  - expression: "new_total <= new_subtotal"   # fields of the same row
+    on_fail: review
+```
+
+**A total guard** checks the destination's planned rows together, after the row guards (rows held back don't count, clamped values do):
+
+| Total | What it measures |
+|---|---|
+| `sum_change: {field: price, times: quantity, min: 0, max: 5000}` | The sum of each row's change of `field` from its current value, multiplied by `times` (a field or input column) when given: the uplift in money. |
+| `avg_change: {field, times, min, max}` | The average change of the rows that have a current value. |
+| `max_change: {field, times, min, max}` | The largest change of one row, up or down. |
+| `changed_rows: {min, max}` | How many rows change something. |
+| `share_changed_pct: {min, max}` | Which share (0–100) of the destination's rows change something; rows planned as unchanged count. |
+| `outliers: {field, change_vs_median: 5}` | Rows whose change is more than 5 times the median change of the rows that change. |
+
+**`when`** limits a field or expression guard to the rows where a job expression is true. In it, `was`, `new` (or `will_be`), `change` and `change_pct` are the guard's own field; `was_<field>`, `new_<field>` and input columns work too.
+
+```yaml
+  - field: price
+    max_change_pct: 50   # nominal prices (below 25 cents) may move more...
+    when: "was < 0.25"
+    on_fail: review      # ...but are held for review past 50%
+```
+
+**What a failing row does (`on_fail`):**
+
+- `stop`: the destination fails before anything is written (a real run sends nothing). A dry run reports it, *a real run would stop*, on the run, in `dryrun.md` and in the review workbook, and **Run...** doesn't offer the real run. The default for a total.
+- `review`: the row is **held back**: not written, and listed in the change file (with the note `held by guard`) and the review workbook, with its current and new values. The default for field and expression guards.
+- `skip`: the row is held back silently: not listed, only counted.
+- `clamp`: the violated bound is written instead (see the table), and the change file's `guard` column says what was clamped from what. When even the clamped value breaks another rule of the guard (10% over 0.30 is 0.33, which rounds to 0.35 for `multiple_of: 0.05`) the row is held for review. Field guards only.
+- `warn`: the row is written and the failure reported.
+
+Guards run in the order given, and a later guard sees an earlier one's clamped value. Rows held back are their own outcome in the [reconciliation](#reconciliation), **held by guards**, and in the destination's output table (`_result` is `held_by_guard`).
+
+**Where the current values come from.** Dataverse dry runs read them anyway for the [review](#review); the guards use the same reads. A real run reads them while planning, before it writes anything. [Applying a reviewed dry run](#apply-reviewed) uses the values the dry run read and checks the guards again on the reviewed rows: they must give the same result. A row that would now be held back, clamped or stop the run refuses the destination (a change to the guards changes the job, so such an apply is refused before it starts). Finance & Operations and Business Central destinations read the current values of their updates and upserts by key, a few rows per request. A row without a current value (a create, an upsert of a new record, a record not found) isn't checked by the change rules, and its `guard` note says so; `min`, `max`, `decimals`, `multiple_of` and expressions over new values still apply.
+
+**File and database destinations** (CSV, Excel, Parquet, XML, SQL Server, PostgreSQL, MySQL, Oracle) take guards on the new values only (`min`, `max`, `decimals`, `multiple_of`, expressions over `new_<field>` and input columns); their fields are the destination's output columns. Held rows aren't written; a dry run's preview file shows what a real run would write.
+
+**Seeing the results.**
+
+- The change file has a `guard` column: what the guards found on each row.
+- The review workbook has a **Guards** sheet (one line per rule: guard, field, rule, rows checked, passed, failed, clamped, held, and examples), a `guards` column on each destination sheet, and the Summary counts guard failures, rows held by guards and rows clamped.
+- The run page, the task view, `d365 run` and `dryrun.md` list each rule's result; the write confirmation says *held by guards: N* for each destination with guards.
+
+**Checks before running.** `d365 validate` and the editor's Problems list mistakes in guards: a field that isn't one of the destination's, impossible bounds (`min` above `max`, `no_decrease` with a negative `max_change_pct`, no multiple of `multiple_of` between `min` and `max`), `clamp` on an expression or total, `review` or `skip` on a total other than outliers, change rules on a destination without current values, and expressions that don't compile. A real run with such a guard fails the destination before anything is written.
+
+**In the app**, a destination's panel has a **Guards** section: one row per guard (kind, field, the rules, direction, decimals, multiple of, expression, when, a total as YAML, and on fail), **+ Guard** to add one and **×** to remove one.
+
+### Examples for prices {#guards-examples}
+
+```yaml
+guards:
+# A price is never below 1 cent, never falls, and rises at most 10%.
+- {field: price, min: 0.01, on_fail: review}
+- {field: price, no_decrease: true, max_change_pct: 10, on_fail: review}
+# Nominal lines (current price below 25 cents) are always held for a look.
+- {field: price, unchanged: true, when: "was < 0.25", on_fail: review}
+# A negative line total is written as 0.
+- {field: linetotal, min: 0, on_fail: clamp}
+# The total uplift over the planned rows stays under 5,000.
+- total: {sum_change: {field: price, times: quantity, max: 5000}}
+  on_fail: stop
+# A price that moves 5 times more than the typical move waits for review.
+- total: {outliers: {field: price, change_vs_median: 5}}
+  on_fail: review
 ```
 
 ## Read-only environments run dry {#read-only-dry}

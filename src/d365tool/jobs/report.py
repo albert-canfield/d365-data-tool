@@ -76,6 +76,48 @@ def reached_text(e: dict[str, Any] | None) -> str:
     return text
 
 
+GUARD_HEAD = ("Destination", "Guard", "Rule", "On fail", "Checked", "Failed", "Clamped", "Held")
+
+
+def guard_rows(rep: JobReport) -> list[list[Any]]:
+    """One line per guard rule of every destination that has guards."""
+    out = []
+    for d in rep.destinations:
+        for g in d.guards:
+            total = g.get("kind") == "total"
+            out.append(
+                [
+                    d.label,
+                    g.get("guard"),
+                    g.get("rule")
+                    + (f" = {g['value']}" if total and g.get("value") is not None else ""),
+                    g.get("on_fail"),
+                    g.get("checked", 0),
+                    g.get("failed", 0),
+                    "" if total else g.get("clamped", 0),
+                    g.get("held", 0),
+                ]
+            )
+    return out
+
+
+def guard_line(rep: JobReport) -> str | None:
+    """ "Guards: 3 failed, 1 clamped, 2 held back" over the run, when a destination has
+    guards."""
+    dests = [d for d in rep.destinations if d.guards]
+    if not dests:
+        return None
+    failed = sum(int(g.get("failed") or 0) for d in dests for g in d.guards)
+    clamped = sum(d.guard_clamped for d in dests)
+    held = sum(d.held_by_guard for d in dests)
+    text = f"Guards: {failed} failed, {clamped} rows clamped, {held} rows held back"
+    stops = [d.label for d in dests if d.guard_stop]
+    if stops:
+        what = "a real run would stop" if rep.dry_run else "stopped"
+        text += f"; {what}: {', '.join(stops)}"
+    return text
+
+
 def acting_label(rep: JobReport) -> str:
     a = rep.acting_as or {}
     return f"{a.get('name') or a.get('id')} ({a.get('id')})"
@@ -119,6 +161,9 @@ def render_markdown(rep: JobReport) -> str:
     if rep.resumed:
         out += ["", f"Resumed; done earlier and skipped: {', '.join(rep.skipped_nodes) or 'none'}."]
     out += ["", reconciled_line(rep)]
+    gl = guard_line(rep)
+    if gl:
+        out += ["", gl + "."]
     if rep.errors:
         out += ["", "## Errors", ""] + [f"- {_cell(e)}" for e in rep.errors]
     if rep.warnings:
@@ -196,6 +241,20 @@ def render_markdown(rep: JobReport) -> str:
                 f"| {_cell(c.table or c.node)} | {_cell(c.check)} | {c.severity} | {mark} | "
                 f"{_cell(detail)} |"
             )
+    grows = guard_rows(rep)
+    if grows:
+        out += [
+            "",
+            "## Guards",
+            "",
+            "| " + " | ".join(GUARD_HEAD) + " |",
+            "|" + "---|" * len(GUARD_HEAD),
+        ]
+        out += ["| " + " | ".join(_cell(x) for x in r) + " |" for r in grows]
+        for d in rep.destinations:
+            for g in d.guards:
+                for ex in g.get("examples") or []:
+                    out.append(f"- {_cell(d.label)}, {_cell(g.get('guard'))}: {_cell(ex)}")
     out += profile_markdown(rep.profiles)
     recon = [d for d in rep.destinations if d.reconciliation]
     if recon:
@@ -204,13 +263,13 @@ def render_markdown(rep: JobReport) -> str:
             "## Reconciliation",
             "",
             "| Destination | Input | Filtered | Written | Unchanged | Skipped | Rejected "
-            "| Not sent | OK |",
-            "|" + "---|" * 9,
+            "| Not sent | Held by guards | OK |",
+            "|" + "---|" * 10,
         ]
         for d in recon:
             r = d.reconciliation
             vals = [r.get(k, 0) for k in ("input", "filtered", "written", "unchanged")]
-            vals += [r.get(k, 0) for k in ("skipped", "rejected", "not_sent")]
+            vals += [r.get(k, 0) for k in ("skipped", "rejected", "not_sent", "held_by_guard")]
             out.append(
                 f"| {_cell(d.label)} | "
                 + " | ".join(str(v) for v in vals)
@@ -407,6 +466,22 @@ def print_report(rep: JobReport, console: Console) -> None:
     for e in rep.errors:
         if not any(e.endswith(x) for d in rep.destinations for x in d.errors):
             console.print(f"[red]Error:[/red] {escape(e)}", soft_wrap=True)
+    grows = guard_rows(rep)
+    if grows:
+        gt = Table(title="Guards")
+        for c in GUARD_HEAD:
+            gt.add_column(
+                c, justify="right" if c in ("Checked", "Failed", "Clamped", "Held") else "left"
+            )
+        for r in grows:
+            cells = [escape(str(x)) for x in r]
+            if r[5]:
+                cells[5] = f"[red]{cells[5]}[/red]"
+            gt.add_row(*cells)
+        console.print(gt)
+        gl = guard_line(rep)
+        if gl:
+            console.print(escape(gl), soft_wrap=True)
     lines = change_file_lines(rep)
     if lines:
         console.print(f"Change files ({change_files_note(rep)}):", soft_wrap=True)

@@ -9,9 +9,12 @@ mode), so it costs little memory however many rows there are:
   used": per source, the rows read and how many reached an output (`jobs.rowusage`);
 - **one sheet per destination**, named after its table: `action`, the key column(s), its
   context columns (`review_columns`), then for every column `<column> (was)` and
-  `<column> (will be)` side by side, then `changed` and `note` (a real run's also
-  `result` and `error`). A value that changes is shaded.
+  `<column> (will be)` side by side, then `changed`, `guards` (what the destination's
+  guards found on the row, when it has guards) and `note` (a real run's also `result` and
+  `error`). A value that changes is shaded.
   Past `MAX_SHEET_ROWS` rows a destination continues on `<table> (2)` and so on;
+- **Guards**, when a destination has guards (`jobs.guards`): one line per rule, with the
+  rows it checked, passed, failed, clamped and held back, and examples;
 - **Rejected**: the rows that would not be sent, with the reason, when there are any.
 
 `review.json` next to the workbook keeps the summary and the first rows of each sheet for
@@ -33,6 +36,7 @@ from d365tool.write.changes import (
     CHANGED,
     CHANGES_DIR,
     ERROR,
+    GUARD,
     LABEL_SUFFIX,
     NAME_SUFFIX,
     NOTE,
@@ -51,7 +55,24 @@ MAX_WIDTH = 60
 SHEET_NAME_MAX = 31
 CHANGED_FILL = "FFF2CC"
 WILL_BE = " (will be)"
-_TAIL = (CHANGED, NOTE, RESULT, ERROR)
+GUARDS_HEAD = "guards"
+_TAIL = (CHANGED, GUARD, NOTE, RESULT, ERROR)
+GUARD_SHEET_HEAD = [
+    "Destination",
+    "Table",
+    "Guard",
+    "Field",
+    "Rule",
+    "On fail",
+    "Rows checked",
+    "Passed",
+    "Failed",
+    "Clamped",
+    "Held",
+    "Not checked",
+    "Value",
+    "Examples",
+]
 _BAD_NAME = re.compile(r"[\[\]:*?/\\]")
 
 
@@ -77,6 +98,11 @@ class Part:
     unchanged: int = 0
     compare_seconds: float | None = None
     sheets: list[str] = field(default_factory=list)
+    # Guard results (`DestinationReport.guards`), rows held back and clamped.
+    guards: list[dict[str, Any]] = field(default_factory=list)
+    held: int = 0
+    clamped: int = 0
+    guard_stop: bool = False
 
 
 @dataclass
@@ -146,6 +172,10 @@ def parts_of(report: dict[str, Any], task: str = "") -> list[Part]:
                 changed=int(d.get("changed_rows") or 0),
                 unchanged=int(d.get("unchanged_rows") or 0),
                 compare_seconds=d.get("compare_seconds"),
+                guards=list(d.get("guards") or []),
+                held=int(d.get("held_by_guard") or 0),
+                clamped=int(d.get("guard_clamped") or 0),
+                guard_stop=bool(d.get("guard_stop")),
             )
         )
     return out
@@ -191,7 +221,7 @@ class _Names:
     """Sheet names: unique (ignoring case), at most 31 characters, none Excel refuses."""
 
     def __init__(self) -> None:
-        self.taken = {"summary", "rejected"}
+        self.taken = {"summary", "rejected", "guards"}
 
     def make(self, base: str) -> str:
         base = _BAD_NAME.sub("_", base).strip("'").strip() or "Sheet"
@@ -292,6 +322,7 @@ class Review:
             p.sheets += [book.names.make(first) for _ in range(extra)]
         summary = self._summary(book)
         sheets = [self._part(book, p) for p in self.parts]
+        guards = self._guards(book)
         rejected = self._rejected(book)
         with atomic_output(path) as tmp:
             book.wb.save(str(tmp))
@@ -303,6 +334,7 @@ class Review:
             "dry_reason": self.run.dry_reason,
             "summary": summary,
             "sheets": sheets,
+            "guards": guards,
             "rejected": rejected,
         }
         atomic_write_text(
@@ -336,9 +368,11 @@ class Review:
             "Changed",
             "Unchanged",
             "Rejected",
-            "Change file",
-            "Rejected file",
         ]
+        guarded = any(p.guards for p in self.parts)
+        if guarded:
+            head += ["Guard failures", "Held by guards", "Clamped"]
+        head += ["Change file", "Rejected file"]
         rows = []
         for p in self.parts:
             row: list[Any] = [p.job] if self.flow else []
@@ -350,6 +384,12 @@ class Review:
                 p.changed if p.compared else None,
                 p.unchanged if p.compared else None,
                 p.rejected,
+            ]
+            if guarded:
+                failures = sum(int(g.get("failed") or 0) for g in p.guards)
+                row += [failures if p.guards else None, p.held if p.guards else None]
+                row += [p.clamped if p.guards else None]
+            row += [
                 p.change_file.name if p.change_file else "",
                 p.rejected_file.name if p.rejected_file else "",
             ]
@@ -381,6 +421,12 @@ class Review:
         ws.append(cells)
         for row in rows:
             ws.append(row)
+        stops = [p for p in self.parts if p.guard_stop]
+        for p in stops:
+            c = WriteOnlyCell(ws, value="GUARDS")
+            c.font = Font(bold=True, color="C00000")
+            what = "a real run stops here" if r.dry_run else "the run stopped here"
+            ws.append([c, f"{p.destination}: a guard with on_fail stop failed: {what}"])
         usage = usage_rows(r.row_usage)
         if usage:
             ws.append([])
@@ -442,7 +488,7 @@ class Review:
             columns = ["action", *keys]
             for f in fields:
                 columns += [f + WAS, f + WILL_BE]
-            columns += tail
+            columns += [GUARDS_HEAD if c == GUARD else c for c in tail]
             info["columns"] = columns
             first: list[list[str]] = []
             for raw in reader:
@@ -508,6 +554,55 @@ class Review:
         info["sheets"] = p.sheets
         info["total"] = total
         return info
+
+    def _guards(self, book: _Book) -> dict[str, Any]:
+        """The Guards sheet: one line per destination guard rule."""
+        parts = [p for p in self.parts if p.guards]
+        if not parts:
+            return {}
+        head = (["Job"] if self.flow else []) + GUARD_SHEET_HEAD
+        lines: list[list[Any]] = []
+        for p in parts:
+            for g in p.guards:
+                line: list[Any] = [p.job] if self.flow else []
+                total = g.get("kind") == "total"
+                line += [
+                    p.destination,
+                    p.table,
+                    g.get("guard"),
+                    g.get("field") or None,
+                    g.get("rule"),
+                    g.get("on_fail"),
+                    g.get("checked"),
+                    g.get("passed"),
+                    g.get("failed"),
+                    None if total else g.get("clamped"),
+                    g.get("held"),
+                    g.get("not_checked") or None,
+                    g.get("value"),
+                    "; ".join(g.get("examples") or []),
+                ]
+                lines.append(line)
+        widths = [_width([h, *(x[i] for x in lines)]) for i, h in enumerate(head)]
+        widths[-1] = max(widths[-1], 40)
+        ws = book.sheet("Guards", head, widths)
+        from openpyxl.cell import WriteOnlyCell
+        from openpyxl.styles import Font
+
+        failed_at = head.index("Failed")
+        for line in lines:
+            if line[failed_at]:
+                cells = []
+                for i, v in enumerate(line):
+                    c = WriteOnlyCell(ws, value=v)
+                    if i == failed_at:
+                        c.font = Font(bold=True, color="C00000")
+                    cells.append(c)
+                ws.append(cells)
+            else:
+                ws.append(line)
+        book.finish(ws, len(head), len(lines))
+        return {"columns": head, "rows": lines}
 
     def _rejected(self, book: _Book) -> int:
         parts = [p for p in self.parts if p.rejected_file is not None and p.rejected]

@@ -523,6 +523,17 @@ destination.columns:
   format: One output = input per line; empty writes every column.
   examples:
     - {Account number: accountnumber, Name: name, Email: emailaddress1}
+destination.guards:
+  text: Numeric safety rules checked after planning, before anything is written.
+  format: 'One guard per row: a field (min, max, max_change_pct, no_decrease, decimals, multiple_of, ...), an expression or a total; on_fail stop, review, skip, clamp or warn.'
+  examples:
+    - label: price bounds
+      value: '[{field: price, min: 0.05, max: 100, on_fail: review}]'
+    - label: change cap
+      value: '[{field: price, max_change_pct: 10, no_decrease: true}]'
+    - label: total uplift
+      value: '[{total: {sum_change: {field: price, times: quantity, max: 5000}}, on_fail: stop}]'
+  docs: /help/running-safely#guards
 destination.review_columns:
   text: Input columns shown beside the key in the change file and review workbook; not written.
   format: One input column name per line.

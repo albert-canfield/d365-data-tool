@@ -47,6 +47,12 @@ class WriteLine:
     # From the dry run's before -> after comparison: rows that change something / nothing.
     changed: int | None = None
     unchanged: int | None = None
+    # Rows the destination's guards held back (not written), when it has guards.
+    held: int | None = None
+
+    @property
+    def held_text(self) -> str:
+        return "" if self.held is None else f"held by guards: {self.held:,}"
 
     @property
     def split(self) -> str:
@@ -60,6 +66,8 @@ class WriteLine:
         out = f"{self.table}: {self.what}"
         if self.split:
             out += f" ({self.split})"
+        if self.held_text:
+            out += f", {self.held_text}"
         if self.task:
             out += f" (task {self.task})"
         return out + (f" — {self.where}" if self.where else "")
@@ -276,7 +284,16 @@ def plan_summary(
         )
         if getattr(d, "compared", False) and any(k != "create" for k in counts):
             line.changed, line.unchanged = d.changed_rows, d.unchanged_rows
+        if getattr(d, "guards", None):
+            line.held = d.held_by_guard
         out._add(line, prof)
+        if getattr(d, "guard_stop", False):
+            msg = (
+                f"{d.label}: a guard with on_fail: stop failed in the dry run; a real run "
+                "stops before writing (see the review's Guards sheet)"
+            )
+            out.problems.append(msg)
+            out.blocking.append(msg)
     out.add_environments(
         job,
         profile_name,

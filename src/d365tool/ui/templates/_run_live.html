@@ -77,6 +77,13 @@
 </div>
 {% endif %}
 
+{% if guard_dests %}
+<div class="card">
+  <h2 class="flush">Guards <small class="muted">numeric safety rules checked before writing</small></h2>
+  {% with gdests = guard_dests, gdry = rv.dry_run %}{% include "_guards_result.html" %}{% endwith %}
+</div>
+{% endif %}
+
 {% if row_usage %}
 <div class="card">
   <h2 class="flush">Rows not used <small class="muted">{% if unused_flagged %}{{ unused_flagged }} source{{ '' if unused_flagged == 1 else 's' }} flagged{% else %}rows of each source that reached a destination's input{% endif %}</small></h2>

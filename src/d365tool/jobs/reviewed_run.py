@@ -315,6 +315,9 @@ class ReviewedRun:
                 "warnings",
                 "null_keys",
                 "value_stats",
+                "guards",
+                "held_by_guard",
+                "guard_clamped",
             ):
                 setattr(dr, f, getattr(saved, f))
         else:
@@ -600,6 +603,8 @@ class ReviewedRun:
             "sources": rep.sources,
             "steps": rep.steps,
             "compare": self.job.compare,
+            # Destinations a guard with on_fail: stop failed on (a real run stops there).
+            "guard_stops": [d.label for d in rep.destinations if d.guard_stop],
         }
         try:
             w.finish(json.loads(json.dumps(info, default=str)))
