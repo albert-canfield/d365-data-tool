@@ -279,7 +279,7 @@ async def test_resume_skips_completed_batches(store, client, metadata, profile, 
 
 
 @respx.mock
-async def test_match_fields_prelookup(store, client, metadata, profile):
+async def test_match_fields_prelookup(store, client, metadata, profile, tmp_path):
     found = "33333333-3333-3333-3333-333333333333"
     lookup = respx.get(BASE + "contacts").respond(
         json={"value": [{"contactid": found, "emailaddress1": "A@X.com"}]}
@@ -298,7 +298,12 @@ async def test_match_fields_prelookup(store, client, metadata, profile):
         assert params["$filter"] == "(emailaddress1 eq 'a@x.com') or (emailaddress1 eq 'b@x.com')"
         assert params["$select"] == "contactid,emailaddress1"
         result = await execute_plan(
-            p.id, client=client, store=store, profile_name="dev", profile=profile
+            p.id,
+            client=client,
+            store=store,
+            profile_name="dev",
+            profile=profile,
+            log_root=tmp_path,
         )
         upd = WriteSpec(entity="contact", action="update", match={"fields": ["emailaddress1"]})
         p2 = await plan(store, client, metadata, data, upd)

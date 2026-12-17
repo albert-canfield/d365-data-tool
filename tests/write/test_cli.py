@@ -226,7 +226,20 @@ def test_spec_file_drives_actions_and_errors_ignore(tmp_path):
         "columns: {id: contactid}\n"
         "params: {principal: owner, principal_type: systemuser}\n"
     )
-    r = runner.invoke(app, ["load", str(f), "--spec", str(spec), "--errors", "ignore", "-y"])
+    r = runner.invoke(
+        app,
+        [
+            "load",
+            str(f),
+            "--spec",
+            str(spec),
+            "--errors",
+            "ignore",
+            "-y",
+            "--logs",
+            str(tmp_path / "logs"),
+        ],
+    )
     assert r.exit_code == 0, r.output
     assert "Assigned" in r.output
     assert batch.call_count == 1

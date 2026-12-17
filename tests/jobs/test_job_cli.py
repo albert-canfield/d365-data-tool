@@ -69,9 +69,9 @@ def test_run_dry_run(job_file, tmp_path, dv):
     assert r.exit_code == 1 and "--strict" in r.output
 
 
-def test_real_run_on_a_read_only_profile_runs_dry(job_file, dv):
+def test_real_run_on_a_read_only_profile_runs_dry(job_file, tmp_path, dv):
     add_profile(writes=False)
-    r = runner.invoke(app, ["run", str(job_file), "--yes"])
+    r = runner.invoke(app, ["run", str(job_file), "--yes", "--logs", str(tmp_path / "logs")])
     assert r.exit_code == 0, r.output
     assert "is read-only, so this ran as a dry run. Nothing was written." in " ".join(
         r.output.split()
