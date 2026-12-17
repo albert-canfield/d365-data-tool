@@ -60,6 +60,45 @@ compare: false   # dry runs don't read the current values
 
 A real run of a job with `change_files: true` writes what was sent and a `<job> - review.xlsx` with each row's `result` and `error` (see [Change files on every run](#change-files)). It doesn't read the records again: review the dry run's workbook before you confirm.
 
+## Apply exactly what you reviewed {#apply-reviewed}
+
+A normal real run reads its sources and runs its steps again, so what it writes can differ from the dry run you reviewed: the data moved on in between. Worse, a job that computes new values from current ones (a new price is the current price plus an increase) applies the change twice when it runs again after a partial or finished run. **Applying a reviewed dry run** avoids both: it writes exactly the rows that dry run planned, once, and only to records that haven't changed since.
+
+```sh
+d365 run price-raise.yaml --dry-run                 # review the workbook it prints
+d365 run price-raise.yaml --apply-dry-run 123       # write exactly what dry run 123 planned
+d365 run price-raise.yaml --apply-dry-run 123 --max-age 48
+d365 run price-raise.yaml --retry-failed 124        # the rows run 124 failed or didn't send
+d365 flow run nightly.yaml --env uat --apply-dry-run 130
+```
+
+In the app, a finished dry run shows **Run this reviewed plan for real**, under the dry run in the job designer and on its page in **Runs**; a flow's dry run shows it in the flow designer. It opens the usual confirmation (what will be written where, the environments read and written, the dry run's review workbook) and writes nothing until you answer **Yes, write the reviewed plan**. On a read-only environment, or when the dry run planned nothing, it says why it isn't available instead. The **Dry run before writing** confirmation of **Run...** offers it next to **Yes, run it**, which reads the sources again.
+
+**What is applied.** Every dry run keeps its reviewed plan in its run folder (`reviewed-plan.sqlite`): each Dataverse destination's planned records as they were reviewed, each update, upsert and delete with the version (its ETag) its record had when the dry run read its current values, plus the job's hash, the profile and environment, and when it finished. The run that applies it starts from a copy of the dry run's staging database (`job.sqlite`): the sources and the steps before the destinations are not read or run again (the run log and the Runs page say *as reviewed in dry run N*), and each Dataverse destination writes exactly its planned records. Steps that read a destination's output run again on what was written. File, database, HTTP and email destinations and file actions are produced from the dry run's staged tables, the same rows the dry run previewed, and sent for real; they have no change check.
+
+**The change check.** Each update, upsert of an existing record and delete is sent in a `$batch` request with `If-Match: <version>`; an upsert whose record didn't exist at the review is sent with `If-None-Match: *`, so it doesn't overwrite a record made since. Dataverse refuses a record that changed since the dry run read it (412 Precondition Failed). Such a row is not written and is never sent again on its own: it is counted as **changed since review** (the run ends *completed with errors*), and listed in `changes/<job> - <destination> - changed since review.csv` in the run folder, with each column's reviewed, current and new value, the columns that changed and the reason. Download it from the run in the app. A refused record that already holds exactly the planned values was written by an earlier attempt of the same batch (a lost reply, or a run stopped mid-batch), and counts as written.
+
+**When it is refused.** Before anything is read or written:
+
+- the job (its definition or vars) changed since the dry run: do a new dry run;
+- it runs on another profile, or the profile now points at another environment, or an environment it writes to is read-only;
+- the dry run is older than `apply_max_age` hours (default 24; `--max-age` on the command line);
+- the dry run didn't finish successfully, found environment mismatches, planned no writes, or couldn't read every record's version (a job with `compare: false`, or reads that failed): do a new dry run;
+- a destination's rows use ids of records an earlier destination creates (the dry run only had placeholders for those): run the job instead;
+- the dry run was already applied: *already applied in run N*.
+
+**Once only, and retries.** A dry run is applied once. Run history links the two (*applied from dry run N* on the run, *applied in run M* on the dry run). When the run that applied it ended with failed rows, **Write the failed rows again** (`--retry-failed M`) writes only the rows that failed or were never sent, with the versions reviewed and the same ids for creates, so rows already written are never written again; rows changed since the review are not retried. Only the latest run of the chain can be retried or resumed. A retry doesn't repeat the file, database, HTTP or email destinations and file actions the retried run completed.
+
+**Resume.** A run that applies a dry run is resumed like any run (`--resume`, **Resume** on the Runs page): it keeps applying the same reviewed plan, committed batches aren't sent again, and a batch that was in flight is sent again with its versions (see above for records it already wrote).
+
+**For normal runs.** `write_if_unchanged: true` on a job gives every real run the same change check: while planning, it reads the version of each record it will update, upsert or delete, and writes it only if it is unchanged by then. It is off by default for normal runs; applying a reviewed dry run always checks.
+
+```yaml
+job: contoso-price-raise
+write_if_unchanged: true   # normal runs check each record's version too
+apply_max_age: 8           # a dry run can be applied up to 8 hours after it finished
+```
+
 ## Read-only environments run dry {#read-only-dry}
 
 When a job writes to an environment that is read-only (its own profile, a destination's `profile:`, or a Finance & Operations or Business Central profile), **Run** does a dry run instead and says so:

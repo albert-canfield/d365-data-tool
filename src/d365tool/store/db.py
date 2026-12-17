@@ -713,7 +713,7 @@ class Store:
         Each op is (row_index, action, match_key, record_id, result, http_status, message).
         A None batch_index records pre-validation outcomes without a checkpoint.
         """
-        succeeded = sum(1 for o in ops if o[4] not in ("failed",))
+        succeeded = sum(1 for o in ops if o[4] not in ("failed", "changed_since_review"))
         with self.tx() as c:
             c.executemany(
                 "INSERT OR REPLACE INTO write_ops(run_id, row_index, batch_index, action,"

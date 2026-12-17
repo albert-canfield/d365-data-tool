@@ -33,6 +33,11 @@ A real run whose job writes to a read-only environment (its own profile, a desti
 `profile:`, an F&O or Business Central profile) runs as a dry run instead (`dry_reason`
 "read_only"): nothing is written and the report says so.
 
+Every dry run also keeps its reviewed plan in its run folder; a real run with
+`RunOptions.apply_dry_run` writes exactly that plan instead of reading the sources again,
+each record only if unchanged since the dry run read it (`jobs.reviewed`,
+`jobs.reviewed_run`). `write_if_unchanged` gives normal real runs the same check.
+
 A local-only run (`Job.local_only`, `RunOptions.local_only`) never changes data in
 Dataverse, F&O or Business Central: its clients refuse every write whatever the profile
 allows, their destinations are planned like a dry run (placeholder ids included) and each
@@ -172,6 +177,7 @@ from d365tool.jobs.models import (
     SqlServerSource,
     XmlDestination,
 )
+from d365tool.jobs.reviewed_run import ReviewedRun
 from d365tool.jobs.runstats import ProgressThrottle
 from d365tool.jobs.script import ScriptControl, ScriptPaused, ScriptStopped
 from d365tool.jobs.sqlfuncs import connect, set_run_info
@@ -210,7 +216,7 @@ from d365tool.write.engine import (
     resume_run,
     retract_rows,
 )
-from d365tool.write.executor import RESULT, WRITTEN_RESULTS
+from d365tool.write.executor import CHANGED, RESULT, WRITTEN_RESULTS
 from d365tool.write.inputkeys import InputKeys
 from d365tool.write.lookups import LookupCache
 from d365tool.write.prepare import STATE_ATTRS, WriteSpecError, stats_warnings
@@ -339,6 +345,13 @@ class RunOptions:
     # Why a run asked for as a real one is a dry run ("read_only": an environment it
     # writes to doesn't allow writes).
     dry_reason: str | None = None
+    # Write exactly what this dry run reviewed (`jobs.reviewed`), with the change check,
+    # instead of reading the sources again.
+    apply_dry_run: int | None = None
+    # Write again the failed and unsent rows of this run that applied a dry run.
+    retry_failed: int | None = None
+    # Hours a dry run can be applied after it finished (None: the job's `apply_max_age`).
+    apply_max_age: float | None = None
 
 
 class DestinationReport(BaseModel):
@@ -400,6 +413,10 @@ class DestinationReport(BaseModel):
     # run folder (`output_preview`).
     output_file: str | None = None
     output_preview: bool = False
+    # Change check (`write_if_unchanged`, applied dry runs): rows not written because their
+    # record changed since it was read, and the file listing them.
+    changed_since_review: int = 0
+    changed_file: str | None = None
 
 
 class JobReport(BaseModel):
@@ -445,6 +462,14 @@ class JobReport(BaseModel):
     review_copy: str | None = None
     # Source -> how many of its rows reached a destination's input (`jobs.rowusage`).
     row_usage: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # The dry run whose reviewed plan this run wrote (`jobs.reviewed`), and the run whose
+    # failed rows it wrote again (--retry-failed).
+    applied_from: int | None = None
+    retry_of: int | None = None
+
+    @property
+    def changed_since_review(self) -> int:
+        return sum(d.changed_since_review for d in self.destinations)
 
     @property
     def ok(self) -> bool:
@@ -620,7 +645,7 @@ def _split_code(message: str | None) -> tuple[str | None, str | None]:
     return None, message
 
 
-class JobRunner:
+class JobRunner(ReviewedRun):
     def __init__(
         self,
         job: Job,
@@ -697,6 +722,7 @@ class JobRunner:
         self._retry_prev: list[tuple[Any, Any]] = []
         self._made_control = False
         self._cursors: list[Iterator[Any]] = []
+        self._init_review()
         self._guard(client)
 
     def _changes_mode(self) -> None:
@@ -983,6 +1009,11 @@ class JobRunner:
                 raise JobRefused(
                     f"profile '{ro[0]}' is read-only; a run that writes to it can't be resumed"
                 )
+            if self.opts.apply_dry_run is not None or self.opts.retry_failed is not None:
+                raise JobRefused(
+                    f"profile '{ro[0]}' is read-only; a reviewed plan is applied only where "
+                    "writes are allowed"
+                )
             self._run_dry(ro)
 
     def _var(self, v: Any) -> Any:
@@ -1017,6 +1048,7 @@ class JobRunner:
                 self.db.close()
             except sqlite3.Error:
                 pass
+        self._drop_review()
         if self._log_fh:
             self._log_fh.close()
             self._log_fh = None
@@ -1218,6 +1250,8 @@ class JobRunner:
         self._steps_low = {s.name.lower(): s for s in job.steps}
         self._take_lock()
         mark_interrupted(self.store)
+        self._check_apply()
+        opts = self.opts
         safe = safe_name(job.job, default="job", strict=True, max_len=60)
         if self.resume_from is not None:
             if opts.dry_run:
@@ -1254,6 +1288,7 @@ class JobRunner:
             detail["local_only"] = True
         if self.profile.impersonate is not None:
             detail["acting_as"] = runas.acting_as(self.profile)
+        detail.update(self._apply_detail())
         if self.resume_from is not None:
             peek: RunControl | None = self.control
             if self._own_control:
@@ -1278,6 +1313,7 @@ class JobRunner:
             self.store.control_update(run_id, detail=json.dumps(detail))
         if self.resume_from is not None:
             self.store.reopen_run(run_id)
+        self._start_review(run_id, db_path)
         self.db = connect(str(db_path))
         _tune(self.db)
         set_run_info(self.db, run_id=run_id, job=job.job, profile=self.profile_name)
@@ -1303,6 +1339,8 @@ class JobRunner:
             dry_reason=opts.dry_reason,
             read_only=list(self.read_only),
             environment_url=self.profile.url or None,
+            applied_from=self.opts.apply_dry_run,
+            retry_of=self.opts.retry_failed,
         )
         self._pending_checks = list(job.checks)
         kind = "run_resumed" if self.resume_from is not None else "run_started"
@@ -1361,6 +1399,7 @@ class JobRunner:
             self.log(f"warning: {w}")
         if self._resuming:
             self._restore_vars()
+        self._apply_vars()
         self._write_report()
         where = ""
         node_id: str | None = None
@@ -1370,6 +1409,8 @@ class JobRunner:
         try:
             for node in order:
                 node_id = self._node_id(node)
+                if self._from_review(node, order):
+                    continue
                 if node.startswith("dest["):
                     where = destination_label(job, int(node[5:-1]))
                     await self._destination(int(node[5:-1]))
@@ -1556,6 +1597,7 @@ class JobRunner:
         else:
             rep.status = "ok"
         self.log(f"finished: {rep.status}" + _reconciled_line(rep))
+        self._finish_review(rep)
         try:
             self._write_outputs(rep)
         except BaseException as e:
@@ -1646,6 +1688,7 @@ class JobRunner:
                     **({"acting_as": rep.acting_as} if rep.acting_as else {}),
                     "errors": rep.errors[:5],
                     "reconciled": rep.reconciled,
+                    **self._apply_detail(),
                 }
             ),
         )
@@ -2885,6 +2928,8 @@ class JobRunner:
                 self._change_names.add(Path(prev.change_file).stem.lower())
             self._skipped(low, done)
             return
+        if self._done_in_retried(i):
+            return
         self._redone.add(low)
         await self.gate(nid)
         self._ev("node_started", nid, data={"file": True} if isinstance(d, FileDestination) else {})
@@ -3021,7 +3066,11 @@ class JobRunner:
             )
         elif not_sent:
             problems.append(f"{not_sent} rows were never sent")
-        if extra and extra.get("stored_outcomes", accounted) != extra.get("expected_outcomes"):
+        if (
+            extra
+            and "expected_outcomes" in extra
+            and extra.get("stored_outcomes", accounted) != extra["expected_outcomes"]
+        ):
             problems.append(
                 f"{extra.get('stored_outcomes')} outcomes stored for "
                 f"{extra.get('expected_outcomes')} rows sent to the write engine"
@@ -3108,6 +3157,21 @@ class JobRunner:
             ):
                 setattr(dr, f, getattr(saved, f))
             self.log(f"{dr.label}: reusing the {len(plans)} chunk plan(s) of the earlier attempt")
+        elif self._applying:
+            # The reviewed dry run's plans, as they were reviewed (or a retry's failed rows).
+            try:
+                plans = self._reviewed_plans(i, d, dr, conn, nid)
+            except _Stop:
+                self._outputs(d, input_cols, [], [])
+                raise
+            self._checkpoint(
+                f"{nid}/plan",
+                {
+                    "chunks": plans,
+                    "report": dr.model_dump(mode="json"),
+                    "hash": self._node_hash(low),
+                },
+            )
         else:
             offset = 0
             # Duplicate input rows are found across chunks with a key table in the job
@@ -3206,6 +3270,8 @@ class JobRunner:
                     stop=not self.opts.dry_run,
                 )
                 return
+            if not dry and self.job.write_if_unchanged:
+                await self._stamp_versions(d, dr, conn, wm, plans, input_cols)
             if not dry:
                 self._checkpoint(
                     f"{nid}/plan",
@@ -3258,6 +3324,7 @@ class JobRunner:
                 )
             tallies = await self._dv_outputs_changes(d, dr, conn, wm, plans, input_cols, None)
             self._reconcile_dv(dr, tallies, plans, {})
+            self._review_dest(i, dr, conn)
             return
         max_errors = wm.spec.errors.max_errors
         refuse = None
@@ -3277,6 +3344,7 @@ class JobRunner:
         folder = self.run_dir / (wm.spec.job or "dataverse")
         self.log(f"{dr.label}: {self._pace(conn, wm.spec.options)}")
         results: dict[int, RunResult] = {}
+        self._register_recheck(d, dr, conn, wm, nid)
         async with self._logic_off(d, dr, conn):
             stop_why = await self._write_chunks(
                 d, dr, conn, nid, plans, folder, total, input_cols, results
@@ -3318,6 +3386,7 @@ class JobRunner:
             self._failed_rows += dr.failed
             if dr.failed and dr.status == "ok":
                 dr.status = "completed_with_errors"
+        await self._changed_rows(d, dr, conn, wm, plans, results, tallies)
         self.log(f"{dr.label}: {dr.status}; written {dr.written}, failed {dr.failed}")
         self._reconcile_dv(dr, tallies, plans, results)
         if d.verify is not None and not stop_why:
@@ -3523,6 +3592,7 @@ class JobRunner:
                 gate=gate,
                 on_progress=progress,
                 failed_before=failed_before,
+                recheck=self._rechecks.get(nid),
             )
         wr = conn.store.get_run(wr_id)
         if wr is not None and wr["status"] in ("ok", "completed_with_errors", "failed"):
@@ -3540,6 +3610,7 @@ class JobRunner:
             gate=gate,
             on_progress=progress,
             failed_before=failed_before,
+            recheck=self._rechecks.get(nid),
         )
 
     def _reconcile_dv(
@@ -3555,10 +3626,14 @@ class JobRunner:
         else:
             written = sum(tallies.get(k, 0) for k in WRITTEN_RESULTS)
         rejected = tallies.get("failed", 0) + tallies.get("invalid", 0) + tallies.get("error", 0)
+        # Not written because the record changed since it was read (counted with rejected).
+        rejected += tallies.get(CHANGED, 0)
         extra: dict[str, int] = {}
+        if tallies.get(CHANGED):
+            extra[CHANGED] = tallies[CHANGED]
         complete = [n for n, r in results.items() if r.status in ("ok", "completed_with_errors")]
         if complete:
-            extra = {
+            extra |= {
                 "expected_outcomes": sum(plans[n]["rows"] for n in complete),
                 "stored_outcomes": sum(sum(results[n].counts.values()) for n in complete),
             }
@@ -3675,9 +3750,16 @@ class JobRunner:
         return out
 
     def _current_reader(
-        self, d: DataverseDestination, dr: DestinationReport, conn: Conn, wm: Any
+        self,
+        d: DataverseDestination,
+        dr: DestinationReport,
+        conn: Conn,
+        wm: Any,
+        *,
+        progress: bool = True,
     ) -> CurrentValues:
-        """Reads the current values of the records a destination's chunks change."""
+        """Reads the current values (and versions, for the change check) of the records a
+        destination's chunks change."""
         meta = self.metadata.get_entity(d.entity) if self.metadata is not None else None
         if meta is None and conn.cache is not None:
             meta = conn.cache.provider().get_entity(d.entity)
@@ -3700,7 +3782,7 @@ class JobRunner:
 
         nid = self._node_id(f"dest[{dr.index}]")
 
-        def progress(done: int, total: int) -> None:
+        def report(done: int, total: int) -> None:
             self._progress(nid, done, total, phase="compare", force=done >= total)
 
         concurrency = conn.profile.pacing.max_parallel if conn.profile.pacing else None
@@ -3710,7 +3792,8 @@ class JobRunner:
             fetch,
             key_attrs=list(match.alternate_key or []) if not match.fields else [],
             concurrency=min(READ_CONCURRENCY, concurrency or READ_CONCURRENCY),
-            on_progress=progress,
+            on_progress=report if progress else None,
+            versions=True,
         )
 
     def _changes_done(
@@ -3800,7 +3883,7 @@ class JobRunner:
                     k = op["row_index"] - 1
                     r = op["result"]
                     code, msg = (None, None)
-                    if r == "failed":
+                    if r in ("failed", CHANGED):
                         code, msg = _split_code(op["message"])
                         code = code or (f"HTTP{op['http_status']}" if op["http_status"] else None)
                     outcome[k] = (
@@ -3833,6 +3916,8 @@ class JobRunner:
                 took += time.monotonic() - t0
             if changes is not None:
                 changes.add(rows, outcome, data["records"], current)
+            if dry:
+                self._review_chunk(dr.index, n, ch, conn, data, current)
             del current
             if not dry:
                 outcome = [("failed", *o[1:]) if o[0] == "invalid" else o for o in outcome]
@@ -4882,6 +4967,8 @@ class JobRunner:
 
         rep = self.report
         assert rep is not None
+        if self._post_done_before():
+            return
         for i, a in enumerate(self.job.post):
             node = f"post:{i}"
             done = self._cp(node)

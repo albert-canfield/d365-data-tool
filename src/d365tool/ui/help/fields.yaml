@@ -83,7 +83,7 @@ job.changes_folder:
     - ../shared/changes
 job.compare:
   text: On (the default), dry runs show each record's current values beside the new ones.
-  format: true or false. false skips reading the current records, for speed on big loads.
+  format: true or false. false skips reading the current records, for speed on big loads; such a dry run can't be applied as reviewed.
 job.unused_rows:
   text: Sources whose rows reached no output give a warning, an error or nothing.
   format: warn (the default), error (the run fails, so a dry run doesn't go on) or ignore (not checked).
@@ -94,6 +94,14 @@ job.unused_rows_share:
   examples:
     - 1
     - 0.5
+job.write_if_unchanged:
+  text: On, real runs write each record only if it is unchanged since they read it.
+  format: true or false (default false). A record changed in between isn't written; it is listed in a "changed since review" file. Applying a reviewed dry run always checks.
+  docs: /help/running-safely#apply-reviewed
+job.apply_max_age:
+  text: Hours after a dry run finished that its reviewed plan can still be applied.
+  format: A number of hours (default 24). The command line's --max-age overrides it.
+  docs: /help/running-safely#apply-reviewed
 job.checks:
   text: Checks on any table, run as soon as the table exists.
   format: A YAML list like a table's checks, with `table:` naming the table checked.

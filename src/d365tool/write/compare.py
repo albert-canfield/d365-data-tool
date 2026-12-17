@@ -65,6 +65,22 @@ def is_compared(rec: dict[str, Any]) -> bool:
     return str(rec.get("op")) in COMPARED_OPS or bool(rec.get("state"))
 
 
+ETAG = "@odata.etag"
+VERSION = "versionnumber"
+
+
+def version_of(cur: dict[str, Any] | None) -> str | None:
+    """A read record's version as an `If-Match` value: its `@odata.etag`, else one made
+    from its `versionnumber` (the row version the etag carries)."""
+    if not cur:
+        return None
+    tag = cur.get(ETAG)
+    if tag:
+        return str(tag)
+    v = cur.get(VERSION)
+    return f'W/"{v}"' if v not in (None, "") else None
+
+
 class CurrentValues:
     """Reads the current values of the records planned chunks change."""
 
@@ -79,12 +95,17 @@ class CurrentValues:
         concurrency: int = READ_CONCURRENCY,
         url_budget: int = URL_BUDGET,
         on_progress: Callable[[int, int], None] | None = None,
+        versions: bool = False,
     ) -> None:
         self.entity = entity
         self.pk = entity.primary_id_attribute.lower()
         names = {self.pk, *(a.logical_name.lower() for a in attrs)}
         if entity.primary_name_attribute:
             names.add(entity.primary_name_attribute.lower())
+        if versions:
+            # Each record's version for the change check (`version_of`); responses also
+            # carry `@odata.etag`.
+            names.add(VERSION)
         self.attrs = [a for n in sorted(names) if (a := entity.attribute(n)) is not None]
         self.key_attrs = [k.lower() for k in key_attrs or []]
         self.fetch = fetch

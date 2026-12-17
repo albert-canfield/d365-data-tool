@@ -71,7 +71,15 @@ WRITTEN_RESULTS = tuple(RESULT.values())
 # Error codes Dataverse answers a create of an id that already exists with.
 DUPLICATE_CODES = frozenset({"0x80040237", "0x80040333", "0x80060891"})
 ALREADY_CREATED = "already created by an earlier attempt (verified by id)"
+# A change-checked write refused because the record changed since it was read (412, or 404
+# when it was deleted). Never sent again on its own.
+CHANGED = "changed_since_review"
+CHANGED_CODE = "CHANGED_SINCE_REVIEW"
+ALREADY_WRITTEN = "already holds the planned values (an earlier attempt wrote them)"
 EXISTS_CHUNK = 50
+# Records refused as changed -> the rows among them that already hold the values planned
+# for them (written by an earlier attempt of the same batch).
+Recheck = Callable[[list[Record]], Awaitable[set[int]]]
 # A duplicate detection rule refused the write (MSCRM.SuppressDuplicateDetection: false).
 DUPLICATE_DETECTED = "0x80040333"
 DUPLICATE_CODE = "DUPLICATE_RECORD"
@@ -184,9 +192,11 @@ class Executor:
         log: Callable[[str], None] = lambda m: None,
         caller: Caller | None = None,
         elastic: bool = False,
+        recheck: Recheck | None = None,
     ):
         self.caller = caller
         self.elastic = elastic
+        self.recheck = recheck
         self.client = client
         self.target = target
         self.aimd = aimd
@@ -247,6 +257,7 @@ class Executor:
         }
         if todo:
             got = await self._send(todo)
+            await self._recheck(got)
             ks = [k for k in range(len(sent)) if k not in outs_by_k]
             outs_by_k.update(zip(ks, got, strict=True))
         outs = [outs_by_k[k] for k in range(len(sent))]
@@ -268,6 +279,23 @@ class Executor:
                 )
             folded.append(o)
         return folded
+
+    async def _recheck(self, outs: list[Outcome]) -> None:
+        """Writes refused as changed whose record already holds the planned values were made
+        by an earlier attempt of the same batch (its reply was lost, or the run stopped
+        before the batch was checkpointed): they count as written."""
+        changed = [o for o in outs if o.result == CHANGED]
+        if not changed or self.recheck is None:
+            return
+        try:
+            done = await self.recheck([o.rec for o in changed])
+        except Exception as e:  # noqa: BLE001 - the rows stay "changed since review"
+            self.log(f"could not re-read the records refused as changed: {e}")
+            return
+        for o in changed:
+            if o.rec.row in done:
+                o.result, o.status, o.code = RESULT[o.rec.op], 200, None
+                o.message = ALREADY_WRITTEN
 
     async def _explain(self, outs: list[Outcome]) -> None:
         """Clearer messages: access errors while impersonating, and duplicates found by a
@@ -321,7 +349,9 @@ class Executor:
 
     async def _send(self, recs: list[Record]) -> list[Outcome]:
         op = recs[0].op
-        if op == Action.DELETE and self.elastic and op not in self.use_batch:
+        # Change-checked deletes are batch_only: If-Match goes on each `$batch` request.
+        multiple = not recs[0].batch_only
+        if op == Action.DELETE and self.elastic and op not in self.use_batch and multiple:
             try:
                 return await self._send_multiple(op, recs)
             except _NotSupported:
@@ -666,6 +696,16 @@ class Executor:
             rid = r.record_id or (entity_id(p.headers) if r.op != Action.DELETE else None)
             return Outcome(r, RESULT[r.op], rid, p.status, None, "", retries, ms)
         code, message = p.error()
+        if r.checked and r.request is None and p.status in (404, 412):
+            if r.op != Action.DELETE or p.status == 412:
+                why = (
+                    "the record was deleted since it was read"
+                    if p.status == 404
+                    else "the record was created since it was read"
+                    if r.if_none_match and not r.etag
+                    else "the record changed since it was read"
+                )
+                return Outcome(r, CHANGED, r.record_id, p.status, CHANGED_CODE, why, retries, ms)
         if r.op == Action.DELETE and p.status == 404:
             return Outcome(
                 r,

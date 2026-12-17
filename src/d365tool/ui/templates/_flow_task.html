@@ -23,6 +23,19 @@
       {% endfor %}</tbody>
     </table></div>
     {% if review %}{% include "_review.html" %}{% endif %}
+    {% if t.dry_run and rep.status == 'succeeded' and not rep.local_only %}
+      {% if t.reason == 'read_only' or rep.dry_reason == 'read_only' %}
+      <p class="muted applyoffer">{{ icon('lock') }} Run this reviewed plan for real isn't available: an environment this flow writes to is read-only.</p>
+      {% elif t.run_id is number and t.profile %}
+      <form class="applyoffer" hx-post="/flows/run?flow={{ t.ref | urlencode }}&profile={{ t.profile | urlencode }}" hx-target="#out" hx-swap="beforeend">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="dry" value="0">
+        <input type="hidden" name="apply" value="{{ t.run_id }}"><input type="hidden" name="env" value="{{ t.env or '' }}">
+        <button type="submit" class="danger">{{ icon('play') }} Run this reviewed plan for real</button>
+        <small class="muted">Each job task writes exactly what its dry run planned, each record only if unchanged since; asks first.</small>
+      </form>
+      {% endif %}
+    {% endif %}
+    {% if rep.applied_from %}<p class="muted">Written from flow dry run <a href="/runs/{{ rep.applied_from }}{{ '?profile=' ~ (t.profile | urlencode) if t.profile }}">{{ rep.applied_from }}</a>; the job tasks didn't read their sources again.</p>{% endif %}
   {% else %}
   <details class="runlog" aria-live="off"{% if t.done %} open{% endif %}><summary>Log <small class="muted">last {{ events | length }} lines</small></summary>
   <pre class="events"{% if not t.done %} hx-get="/flows/task/{{ t.id }}/log" hx-trigger="every 2s [this.closest('details').open]" hx-swap="innerHTML"{% endif %}>{% include "_run_log.html" %}</pre></details>

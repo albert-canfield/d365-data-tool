@@ -1758,7 +1758,20 @@ class Job(_Model):
     compare: bool = Field(
         True,
         description="Dry runs show each record's current values beside the new ones; "
-        "`false` skips those reads.",
+        "`false` skips those reads (and such a dry run can't be applied, see apply_max_age).",
+    )
+    write_if_unchanged: bool = Field(
+        False,
+        description="Real runs read the version of every record they update, upsert or "
+        "delete while planning, and write it only if it is unchanged then (If-Match); a "
+        "record changed in between is not written and is listed in a 'changed since review' "
+        "file. A run that applies a reviewed dry run always does this.",
+    )
+    apply_max_age: float = Field(
+        24.0,
+        gt=0,
+        description="Hours after it finished that a dry run's reviewed plan can be applied "
+        "(`d365 run JOB --apply-dry-run RUN_ID`, Run this reviewed plan for real).",
     )
     resilience: Resilience = Field(
         default_factory=Resilience,

@@ -224,6 +224,9 @@ def run_view(
         "dry_run": dry,
         "dry_reason": detail.get("dry_reason"),
         "local_only": local,
+        # A run that wrote a dry run's reviewed plan, and the run whose failed rows it wrote.
+        "applied_from": detail.get("applied_from"),
+        "retry_of": detail.get("retry_of"),
     }
 
 
@@ -362,10 +365,12 @@ def review_context(folder: str | Path | None) -> dict[str, Any] | None:
     return preview_view(data) if data is not None else None
 
 
-def change_file(store: Store, run_id: int, index: int, rejected: bool) -> Path | None:
+def change_file(
+    store: Store, run_id: int, index: int, rejected: bool, changed: bool = False
+) -> Path | None:
     """A job run's change file (or rejected-rows file) of destination `index`, as its report
     names it: the copy in the run folder (`changes/`), which later runs leave alone, else
-    the file itself."""
+    the file itself. `changed`: the rows the change check refused (in the run folder)."""
     run = store.get_run(run_id)
     if run is None or run["kind"] != "job":
         return None
@@ -373,6 +378,15 @@ def change_file(store: Store, run_id: int, index: int, rejected: bool) -> Path |
     detail = {**_json(ctl["detail"] if ctl else None), **_json(run.get("detail"))}
     log_dir = detail.get("log_dir")
     report = _report(log_dir)
+    if changed:
+        d = next(
+            (x for x in (report or {}).get("destinations") or [] if x.get("index") == index), None
+        )
+        name = (d or {}).get("changed_file")
+        path = Path(name) if name else None
+        if path is None or not log_dir or path.parent != Path(log_dir) / CHANGES_DIR:
+            return None
+        return path if path.is_file() else None
     if not report or not report.get("change_files"):
         return None
     d = next((x for x in report.get("destinations") or [] if x.get("index") == index), None)
@@ -482,6 +496,7 @@ def detail_context(
     detail = {**_json(ctl["detail"] if ctl else None), **_json(run.get("detail"))}
     report = _report(detail.get("log_dir")) if run["kind"] in ("job", "flow") else None
     ctx: dict[str, Any] = {"rv": view, "rdetail": detail, "report": report}
+    ctx["offer"] = apply_offer(store, run, profile, detail, view)
     if run["kind"] in ("job", "flow") and report is not None and report.get("review_file"):
         ctx["review"] = review_context(detail.get("log_dir"))
     ctx.update(events_page(store, run_id, ev_page))
@@ -519,6 +534,49 @@ def detail_context(
         checks_failed=sum(1 for c in checks if not c.get("passed")),
     )
     return ctx
+
+
+def apply_offer(
+    store: Store, run: dict[str, Any], profile: str, detail: dict[str, Any], view: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The run page's part of "Run this reviewed plan for real": for a job dry run whether
+    it can be applied (or why not, or the runs that applied it); for a run that applied
+    one, the dry run, and whether its failed rows can be written again."""
+    from d365tool.config import get_profile
+    from d365tool.jobs import reviewed
+
+    if run["kind"] not in ("job", "flow"):
+        return None
+    run_id = int(run["id"])
+    out: dict[str, Any] = {
+        "applied_from": detail.get("applied_from"),
+        "retry_of": detail.get("retry_of"),
+        "applied_in": [],
+    }
+    if detail.get("dry_run"):
+        out["applied_in"] = reviewed.applied_runs(store, run_id)
+        if run["kind"] == "job" and run["status"] == "planned" and not detail.get("local_only"):
+            why = reviewed.can_apply(store, run, reviewed.DEFAULT_MAX_AGE_HOURS)
+            if why is None:
+                try:
+                    writes = get_profile(profile)[1].allow_writes
+                except Exception:  # noqa: BLE001 - offered; the confirmation checks
+                    writes = True
+                if not writes:
+                    why = f"{profile} doesn't allow writes (read-only)"
+            out["dry"] = True
+            out["why"] = why
+    elif out["applied_from"] is not None and run["kind"] == "job" and not view.get("live"):
+        chain = reviewed.applied_runs(store, int(out["applied_from"]))
+        out["can_retry"] = (
+            bool(chain)
+            and chain[-1] == run_id
+            and run["status"] in ("completed_with_errors", "failed")
+            and bool(run.get("rows_failed"))
+        )
+    if not any(v for v in out.values()):
+        return None
+    return out
 
 
 TRACE_FILES = (journal.EVENTS, journal.PROGRESS)
