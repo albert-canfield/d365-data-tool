@@ -9,6 +9,7 @@
 {% block body %}
 <script>document.documentElement.classList.add("nav-collapsed");</script>
 <script src="{{ asset('scripteditor.js') }}" defer></script>
+<link rel="stylesheet" href="{{ asset('scriptfiles.css') }}">
 <script src="{{ asset('codeview.js') }}" defer></script>
 <div class="msgs">{% if saved %}<div class="msg ok" role="status">Saved as {{ ref }}. Run it when the dry run looks right.</div>{% endif %}{% if profile_error %}<div class="msg warn">{{ profile_error }}</div>{% endif %}</div>
 
@@ -53,6 +54,7 @@
   {% endif %}
   <span class="sep" aria-hidden="true"></span>
   {% if not draft %}<button type="button" class="ghost small" data-dialog-open="#hist-dlg" data-dialog-load="/jobs/history?{{ jq }}" data-dialog-target="#hist-body" title="Saved versions: compare, restore, tag">{{ icon('history') }}<span class="lbl"> History</span></button>{% endif %}
+  {% if not draft %}<a class="btn ghost small" href="/scripts?job={{ ref | urlencode }}" title="The project's script files and the jobs that use each one">{{ icon('braces') }}<span class="lbl"> Scripts</span></a>{% endif %}
   <a class="btn ghost small" href="/jobs/download?{{ jq }}" title="Download YAML">{{ icon('download') }}<span class="lbl"> Download</span></a>
 </div>
 {% if not draft %}{% with q = jq %}{% include "_history_dialog.html" %}{% endwith %}{% endif %}

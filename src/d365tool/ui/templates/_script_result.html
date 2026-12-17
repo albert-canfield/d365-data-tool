@@ -1,9 +1,11 @@
-{# Compile result for a script editor: a list of diagnostics, and the same as JSON for line markers. #}
+{# Compile or check result for a script editor: a list of diagnostics, and the same as JSON for line markers. #}
 <div class="script-result" data-diags='{{ diags_json }}'>
-  {% if ok and not diags %}<div class="msg ok" role="status">{{ what }}: compiles, no warnings.</div>
+  {% if heading is defined and heading %}<div class="msg {{ 'warn' if note else ('ok' if ok else 'err') }}" role="{{ 'status' if ok else 'alert' }}">{{ heading }}</div>
+  {% elif ok and not diags %}<div class="msg ok" role="status">{{ what }}: compiles, no warnings.</div>
   {% elif ok %}<div class="msg ok" role="status">{{ what }}: compiles, {{ diags | length }} warning{{ '' if diags | length == 1 else 's' }}.</div>
   {% else %}<div class="msg err" role="alert">{{ what }}: does not compile.</div>{% endif %}
+  {% if note %}<p class="muted small">{{ note }}</p>{% endif %}
   {% if diags %}<ul class="script-diags">
-    {% for d in diags %}<li class="{{ d.severity }}"><button type="button" class="link" data-goto-line="{{ d.line }}" data-goto-col="{{ d.column }}">{% if d.line %}line {{ d.line }}{% if d.column %}:{{ d.column }}{% endif %}{% else %}script{% endif %}</button> <code>{{ d.id }}</code> {{ d.message }}</li>{% endfor %}
+    {% for d in diags %}<li class="{{ d.severity }}"><button type="button" class="link" data-goto-line="{{ d.line }}" data-goto-col="{{ d.column }}">{% if d.line %}line {{ d.line }}{% if d.column %}:{{ d.column }}{% endif %}{% else %}script{% endif %}</button> <span class="badge {{ 'bad' if d.severity == 'error' else 'warn' }}">{{ d.severity }}</span> {{ d.message }}{% if d.id and d.id not in ('script', 'process', 'columns', 'mode', 'empty', 'setup', 'finish', 'create_rows') %} <code>{{ d.id }}</code>{% endif %}</li>{% endfor %}
   </ul>{% endif %}
 </div>

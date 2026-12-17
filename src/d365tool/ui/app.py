@@ -697,6 +697,7 @@ def create_app(
     from d365tool.ui.querytools import QueryTools
     from d365tool.ui.runview import RunActions
     from d365tool.ui.schedules import Schedules
+    from d365tool.ui.scriptfiles import ScriptsPage
     from d365tool.ui.solutions import SolutionsPage
     from d365tool.ui.ssisimport import SsisImport
 
@@ -752,6 +753,7 @@ def create_app(
         *ProjectsPage(ui, designer).routes(),
         *designer.routes(),
         *flows.routes(),
+        *ScriptsPage(designer).routes(),
         *Debugger(ui).routes(),
         *QueryTools(ui, designer.ws).routes(),
         *Schedules(ui, designer).routes(),

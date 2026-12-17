@@ -833,6 +833,8 @@ class Designer:
         raw: dict[str, Any] | None = None,
         errors: list[str] | None = None,
         message: str | None = None,
+        script_draft: dict[str, Any] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         kind, key, data = self.node_parts(op, node)
         data = raw if raw is not None else data
@@ -874,7 +876,10 @@ class Designer:
             ctx["types"] = list(SOURCE_MODELS)
         elif kind == "step":
             ctx["title"] = f"Step {data.get('name') or int(key) + 1}"
+            if script_draft is not None:
+                ctx["script_draft"] = script_draft
             await self.step_ctx(request, op, data, ctx)
+            ctx.pop("script_draft", None)
         else:
             ctx["types"] = list(DEST_TYPES)
             ctx["title"] = str(
@@ -889,6 +894,8 @@ class Designer:
                     ctx["meta"] = await self.entity_meta(pname, prof, entity)
                 except Exception as e:
                     ctx["meta_error"] = describe_error(e)
+        if extra:
+            ctx.update(extra)
         return ctx
 
     # transform and script steps
@@ -950,9 +957,20 @@ class Designer:
         ctx["outputs"] = [name]
         if isinstance(sc, dict):
             ctx["step_kind"] = "script"
-            from d365tool.ui import scriptpanel
+            from d365tool.ui import scriptfiles, scriptpanel
 
-            ctx["script_fields"] = describe(ScriptStep, sc, prefix="f.script.", skip={"path_map"})
+            draft = ctx.pop("script_draft", None)
+            fc = await off_loop(scriptfiles.file_ctx, self, op, sc, draft)
+            ctx["script_file"] = fc
+            shown = dict(sc)
+            if fc is not None and fc["code"] is not None and fc["editable"]:
+                shown["code"] = fc["code"]
+            elif fc is None and draft and draft.get("code") is not None:
+                shown["code"] = draft["code"]
+            ctx["script_has_code"] = bool(str(sc.get("code") or "").strip())
+            ctx["script_fields"] = describe(
+                ScriptStep, shown, prefix="f.script.", skip={"path_map"}
+            )
             ctx["paths"] = scriptpanel.paths_ctx(self, op, sc)
             ctx["script_lang"] = str(sc.get("language") or "python")
             orig = sc.get("original")
@@ -1034,6 +1052,10 @@ class Designer:
         else:
             target = doc.doc["steps" if kind == "step" else "destinations"][key]
         new_node = node
+        from d365tool.ui import scriptfiles
+
+        pending: scriptfiles.PendingWrite | None = None
+        vals: dict[str, Any] = {}
         try:
             vals, managed = parse(model, form, raw_plain, prefix="f.", skip=skip)
             checkforms.apply(form, vals, managed)
@@ -1042,6 +1064,9 @@ class Designer:
                 vals["transform"] = stepforms.parse_transform(typ, form)
             elif kind == "step" and isinstance(raw_plain.get("script"), dict):
                 vals["script"] = self.parse_script(form, op, raw_plain["script"])
+                pending = scriptfiles.prepare_save(
+                    self, op, form, raw_plain["script"], vals["script"]
+                )
             aliases = {i.alias or a for a, i in model.model_fields.items()}
             if kind == "source":
                 vals = {"type": t, **vals}
@@ -1057,6 +1082,20 @@ class Designer:
                     rename_key(doc.doc["sources"], key, new_name)
                     new_node = dag.source_id(new_name)
             doc.save()
+        except scriptfiles.Blocked as b:
+            return await self.panel(
+                request,
+                op,
+                node,
+                raw={**raw_plain, **vals},
+                errors=[b.message],
+                oob=False,
+                script_draft={"code": b.draft, "base": b.base},
+                extra={
+                    "script_check": scriptfiles.check_ctx(b.check) if b.check else None,
+                    "script_force": b.check is not None,
+                },
+            )
         except FormErrors as e:
             return await self.panel(request, op, node, typ=t, errors=e.errors, oob=False)
         except (ValidationError, ValueError) as e:
@@ -1065,7 +1104,22 @@ class Designer:
             return await self.panel(
                 request, op2, node, typ=t, raw=plain, errors=validation_messages(e), oob=False
             )
-        resp = await self.panel(request, self.open(ref), new_node, message="Saved.")
+        message, extra, errs = "Saved.", {}, []
+        sc_vals = vals.get("script") if isinstance(vals.get("script"), dict) else None
+        if sc_vals is not None:
+            code = str(sc_vals.get("code") or "")
+            if pending is not None:
+                code = pending.code
+                try:
+                    message = scriptfiles.saved_message(pending, await off_loop(pending.run))
+                except (OSError, ValueError) as e:
+                    message, errs = None, [f"The job is saved, but {pending.rel} was not: {e}"]
+            check = scriptfiles.after_save_check(code, sc_vals)
+            if check is not None:
+                extra["script_check"] = scriptfiles.check_ctx(check)
+        resp = await self.panel(
+            request, self.open(ref), new_node, message=message, errors=errs, extra=extra
+        )
         if new_node != node:
             params = {"job": ref, "node": new_node}
             if request.query_params.get("profile"):
@@ -2004,7 +2058,7 @@ class Designer:
         return self.redirect(request, self.url("/jobs/edit", job=new_ref, saved="1"))
 
     async def script_action(self, request: Request) -> Response:
-        from d365tool.ui import scriptpanel
+        from d365tool.ui import scriptfiles, scriptpanel
 
         action = request.url.path.rsplit("/", 1)[-1]
         handler = {
@@ -2012,6 +2066,9 @@ class Designer:
             "convert": scriptpanel.convert,
             "revert": scriptpanel.revert,
             "compare": scriptpanel.compare,
+            "test": scriptfiles.test_step,
+            "confirm-move": scriptfiles.confirm_move,
+            "move": scriptfiles.move_step,
         }[action]
         return await handler(self, request)
 
@@ -2049,6 +2106,9 @@ class Designer:
             Route("/jobs/script/convert", self.script_action, methods=["POST"]),
             Route("/jobs/script/revert", self.script_action, methods=["POST"]),
             Route("/jobs/script/compare", self.script_action, methods=["POST"]),
+            Route("/jobs/script/test", self.script_action, methods=["POST"]),
+            Route("/jobs/script/confirm-move", self.script_action),
+            Route("/jobs/script/move", self.script_action, methods=["POST"]),
             Route("/jobs/validate", self.validate, methods=["POST"]),
             Route("/jobs/dryrun", self.dryrun, methods=["POST"]),
             Route("/jobs/run", self.run, methods=["POST"]),

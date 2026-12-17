@@ -1,0 +1,12 @@
+{% from "_ui.html" import icon %}
+<form class="msg confirm script-move" role="alertdialog" aria-labelledby="sm-title" hx-post="/jobs/script/move?{{ nq }}" hx-include="#node-form" hx-target="#panel">
+  <p id="sm-title"><strong>Move the code to a file</strong></p>
+  <p class="small">The code in the editor is written to a new file in the project, and the step uses <code>file:</code> instead of <code>code:</code>. Other jobs can then use the same file; editing it here or on the Scripts page changes it for all of them.</p>
+  <label>File (in the project folder)
+    <input name="to" value="{{ to }}" required spellcheck="false" autocomplete="off" pattern="[A-Za-z0-9_][A-Za-z0-9 ._\-/]*">
+    <small class="help">For example <code>scripts/build_rows.py</code>; a name without a folder goes in <code>scripts/</code>. Unsaved changes to the step's other settings are not kept: save them first.</small></label>
+  <div class="row">
+    <button type="submit">{{ icon('file') }} Move</button>
+    <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
+  </div>
+</form>

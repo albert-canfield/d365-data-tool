@@ -1,0 +1,50 @@
+/* Script files: the file header in the step editor, Test results, the Scripts page and its
+   editor. Neutral borders; status colour only in badges, icons and text. */
+.script-file { border: 1px solid var(--line); border-radius: var(--r); padding: 6px 10px; margin: 0 0 var(--s3); background: var(--surface-2); }
+.script-file-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.script-file-head .spacer { flex: 1 1 auto; }
+.script-file-head svg.i { color: var(--muted); }
+.script-file-name { overflow-wrap: anywhere; font-weight: 600; min-width: 0; }
+.script-file p { margin: 4px 0 0; }
+.script-file .script-readonly pre { max-height: 20rem; overflow: auto; }
+.script-users { display: inline-block; min-width: 0; }
+.script-users > summary { cursor: pointer; color: var(--fg-2); }
+.script-users ul, .script-users-list { margin: 4px 0; padding-left: 1.2em; }
+.script-users-list li { margin: 2px 0; overflow-wrap: anywhere; }
+
+.script-test { margin: 8px 0; }
+.script-test > summary { cursor: pointer; font-weight: 600; font-size: 13px; display: flex; gap: 6px; align-items: center; }
+.script-test-body { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.script-test-body label { margin: 0; }
+.script-test-nums { display: flex; flex-wrap: wrap; gap: 8px; }
+.script-test-nums label { flex: 1 1 7rem; }
+.script-test-src { display: flex; flex-direction: column; gap: 2px; }
+.script-test-src legend { font-size: 12px; font-weight: 600; color: var(--fg-2); margin-bottom: 2px; }
+.script-test-out:empty { display: none; }
+.script-test-rows { max-height: 22rem; margin: 6px 0; }
+.script-test-rows th, .script-test-rows td { white-space: nowrap; max-width: 24rem; overflow: hidden; text-overflow: ellipsis; }
+.script-test-rows td.num, .script-test-rows th.num { text-align: right; width: 1%; }
+.script-test-result pre.log { max-height: 14rem; overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
+.script-test-result details > summary { cursor: pointer; font-size: 12.5px; color: var(--fg-2); }
+.script-move, .script-rename { display: flex; flex-direction: column; gap: 6px; }
+.script-move p, .script-rename p { margin: 0; }
+
+.script-page .cv-editor .script-form { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
+.script-page .cv-editor .script-form > textarea { flex: 1 1 auto; border: 0; font: 13px/1.5 var(--mono); padding: 10px; resize: none; min-height: 12rem; }
+.script-page .script-cm { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
+.script-page .script-cm .CodeMirror { flex: 1 1 0; height: auto; max-height: none; min-height: 12rem; border: 0; border-radius: 0; }
+.script-page .script-cm .CodeMirror-scroll { max-height: none; min-height: 0; }
+.script-page .script-tools { display: none; }
+.script-msgs:empty { display: none; }
+.script-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 40ch; }
+.scripts-folder { margin: 0 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scripts-table td { vertical-align: top; }
+.scripts-table td code { overflow-wrap: anywhere; }
+.scripts-table td.actions { width: 1%; }
+.scripts-table td.actions .row { flex-wrap: nowrap; justify-content: flex-end; gap: 4px; }
+.scripts-table td.actions .confirm { white-space: normal; min-width: min(22rem, 80vw); text-align: left; }
+@media (max-width: 720px) {
+  .scripts-table .hide-narrow, .script-summary { display: none; }
+  .script-name { max-width: 22ch; }
+  .scripts-table td.actions .row { flex-wrap: wrap; }
+}

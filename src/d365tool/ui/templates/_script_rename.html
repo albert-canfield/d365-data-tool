@@ -1,0 +1,20 @@
+{% from "_ui.html" import icon %}
+<form class="msg confirm script-rename" role="alertdialog" aria-labelledby="sr-title" hx-post="/scripts/rename?{{ q }}" hx-target="find .sr-out">
+  <p id="sr-title"><strong>Rename {{ rel }}</strong></p>
+  <label>New name
+    <input name="to" value="{{ rel }}" required spellcheck="false" autocomplete="off" pattern="[A-Za-z0-9_][A-Za-z0-9 ._\-/]*">
+    <small class="help">A path in the project folder, keeping the file type; a name without a folder stays in the same folder.</small></label>
+  {% if uses %}
+  <label class="check"><input type="checkbox" name="update" value="1" checked> Update the {{ files_count }} file{{ '' if files_count == 1 else 's' }} that use{{ 's' if files_count == 1 else '' }} it ({{ uses | length }} reference{{ '' if uses | length == 1 else 's' }}):</label>
+  <ul class="script-users-list">{% for u in uses %}<li>{{ u.label }} <span class="muted small">{{ u.kind }} &middot; <code>{{ u.ref }}</code>{% if u.role == 'original' %} &middot; original code{% endif %}</span></li>{% endfor %}</ul>
+  <p class="muted small">Each changed job or flow keeps its previous content in the file history. Without updating them, those steps can't find the file until you change their <code>file:</code>.</p>
+  {% else %}
+  <input type="hidden" name="update" value="1">
+  <p class="muted small">No job or flow in the project uses this file.</p>
+  {% endif %}
+  <div class="row">
+    <button type="submit">{{ icon('pencil') }} Rename</button>
+    <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
+  </div>
+  <div class="sr-out" aria-live="polite"></div>
+</form>

@@ -4,7 +4,8 @@ Protocol, one JSON value per line, UTF-8:
 
 - stdin: a header object (mode, code, filename, columns, out_columns, vars, tables,
   on_error, path_map, connections, outputs; `row_offset` and `resumed` when continuing an
-  earlier attempt), then one JSON array per input row (values in `columns` order). In rows
+  earlier attempt; `sandbox`, a folder that files written through ctx go to in a test run),
+  then one JSON array per input row (values in `columns` order). In rows
   mode a {"sync": n} line may come between rows.
 - stdout: {"r": [...]} per output row (values in `out_columns` order; {"o": name, "r": [...]}
   for another output), {"log": text}, {"skip": {...}} for a skipped row, {"vars": {...}} for
@@ -69,6 +70,7 @@ class Context:
         emit: Any,
         path_map: list[list[str]] | None = None,
         connections: dict[str, str] | None = None,
+        sandbox: str | None = None,
     ):
         self.vars = vars
         self.tables = tables
@@ -78,6 +80,28 @@ class Context:
         self.row_number = 0
         self.errors: list[str] = []
         self.pending: list[tuple[str | None, dict[str, Any]]] = []
+        # A test run: files the script writes through ctx go to this folder instead.
+        self._sandbox = sandbox
+        self._redirected: set[str] = set()
+
+    def _redirect(self, target: str) -> str:
+        """Where a test run writes `target`: the same relative path under the sandbox (an
+        absolute path outside the job's folder goes under `_abs/`)."""
+        assert self._sandbox is not None
+        full = os.path.abspath(target)
+        here = os.path.abspath(os.getcwd())
+        try:
+            rel = os.path.relpath(full, here)
+        except ValueError:
+            rel = os.pardir
+        if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+            drive, tail = os.path.splitdrive(full)
+            rel = os.path.join("_abs", drive.replace(":", "").strip("\\/"), tail.lstrip("\\/"))
+        out = os.path.join(self._sandbox, rel)
+        if full not in self._redirected:
+            self._redirected.add(full)
+            self._emit({"log": f"test run: {target} is written to a temporary folder instead"})
+        return out
 
     def log(self, *parts: Any) -> None:
         self._emit({"log": " ".join(str(p) for p in parts)})
@@ -117,6 +141,14 @@ class Context:
     def open_file(self, p: str, mode: str = "w", encoding: str = "utf-8") -> Any:
         """Open a file for the script (folders are created for writing)."""
         target = self.path(p)
+        if self._sandbox is not None:
+            if any(m in mode for m in "wax+"):
+                copy = self._redirect(target)
+                if "a" in mode or "+" in mode:
+                    self._seed(target, copy)
+                target = copy
+            elif os.path.abspath(target) in self._redirected:
+                target = self._redirect(target)
         if any(m in mode for m in "wax"):
             folder = os.path.dirname(target)
             if folder:
@@ -131,8 +163,19 @@ class Context:
             f.write(text)
 
     def read_file(self, p: str, encoding: str = "utf-8-sig") -> str:
-        with open(self.path(p), encoding=encoding) as f:
+        with self.open_file(p, "r", encoding=encoding) as f:
             return f.read()
+
+    @staticmethod
+    def _seed(original: str, copy: str) -> None:
+        """Start a test run's copy of a file it appends to or updates from the original."""
+        import shutil
+
+        folder = os.path.dirname(copy)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        if not os.path.exists(copy) and os.path.isfile(original):
+            shutil.copyfile(original, copy)
 
 
 def _value(v: Any) -> Any:
@@ -242,7 +285,14 @@ def main() -> int:
         for name, t in (header.get("tables") or {}).items()
     }
     vars0 = dict(header.get("vars") or {})
-    ctx = Context(dict(vars0), tables, emit, header.get("path_map"), header.get("connections"))
+    ctx = Context(
+        dict(vars0),
+        tables,
+        emit,
+        header.get("path_map"),
+        header.get("connections"),
+        sandbox=header.get("sandbox") or None,
+    )
     extra = {o: list(cols) for o, cols in (header.get("outputs") or {}).items()}
     conv = _typed(columns, header.get("column_types") or {})
     ns: dict[str, Any] = {"__name__": "d365_script", "__file__": header.get("filename")}

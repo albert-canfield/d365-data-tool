@@ -1,0 +1,35 @@
+{# Result of a script test run: counts, output rows, ctx log lines, the error mapped to the script's lines. #}
+{% from "_ui.html" import icon %}
+<div class="script-result script-test-result" data-diags='{{ diags_json }}'>
+  {% if o.ok %}
+  <div class="msg ok" role="status">{{ icon('check-circle') }} {{ o.rows_in }} row{{ '' if o.rows_in == 1 else 's' }} in, {{ o.rows_out }} row{{ '' if o.rows_out == 1 else 's' }} out in {{ '%.1f' | format(o.seconds) }} s.</div>
+  {% else %}
+  <div class="msg err" role="alert">
+    <strong>{{ 'Timed out' if o.timed_out else 'The script failed' }}{% if o.error_row %} on row {{ o.error_row }}{% endif %}.</strong>
+    {{ o.error }}
+    {% if o.frames %}<ul class="script-diags">{% for f in o.frames %}<li class="error"><button type="button" class="link" data-goto-line="{{ f.line }}" data-goto-col="1">line {{ f.line }}</button>{% if f.where and f.where != '<module>' %} in <code>{{ f.where }}</code>{% endif %}{% if f.text %}: <code>{{ f.text }}</code>{% endif %}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  {% if o.rows_in or o.rows_out %}<p class="muted small">{{ o.rows_in }} row{{ '' if o.rows_in == 1 else 's' }} in, {{ o.rows_out }} row{{ '' if o.rows_out == 1 else 's' }} out before it stopped.</p>{% endif %}
+  {% endif %}
+  <p class="muted small">Sample: {{ o.source }}.</p>
+  {% for n in o.notes %}<p class="muted small">{{ icon('info') }} {{ n }}</p>{% endfor %}
+  {% if o.outputs %}<p class="muted small">Other outputs: {% for k, v in o.outputs.items() %}{{ k }} {{ v }} row{{ '' if v == 1 else 's' }}{{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+  {% if o.vars %}<p class="muted small">Vars the script changed: {% for k, v in o.vars.items() %}<code>{{ k }} = {{ v }}</code>{{ ', ' if not loop.last }}{% endfor %} (not kept).</p>{% endif %}
+  {% if o.rows %}
+  <div class="tablewrap script-test-rows"><table class="grid">
+    <caption class="sr-only">Output rows</caption>
+    <thead><tr><th scope="col" class="num">#</th>{% for c in o.columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for r in o.rows %}<tr><td class="num muted">{{ loop.index }}</td>{% for v in r %}<td>{% if v is none %}<span class="muted">null</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+  {% if o.rows_out > o.rows | length %}<p class="muted small">Showing the first {{ o.rows | length }} of {{ o.rows_out }} rows.</p>{% endif %}
+  {% elif o.ok %}<p class="muted">No output rows.</p>{% endif %}
+  {% if o.logs %}
+  <details class="script-test-log" open><summary>Log ({{ o.logs | length }} line{{ '' if o.logs | length == 1 else 's' }})</summary>
+    <pre class="log" tabindex="0">{% for line in o.logs %}{{ line }}
+{% endfor %}</pre>
+  </details>
+  {% endif %}
+  {% if o.traceback %}<details class="script-test-tb"><summary>Traceback</summary><pre class="log" tabindex="0">{{ o.traceback }}</pre></details>{% endif %}
+  {% if o.files %}<p class="muted small">{{ icon('file') }} Written to a temporary folder (removed): {% for f, size in o.files %}<code>{{ f }}</code> ({{ size }} bytes){{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+  <p class="muted small">{{ note }}</p>
+</div>
