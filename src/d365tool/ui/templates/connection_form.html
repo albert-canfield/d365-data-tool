@@ -100,11 +100,12 @@
     </div>
   </fieldset>
 
-  <details class="fsec" {{ 'open' if v.get('multiplex') }}>
-    <summary><span><span class="fsec-title">Advanced</span><span class="fsec-desc">Run history and sharing load across identities.</span></span>{{ icon('chevron-down', 'chev') }}</summary>
+  <details class="fsec" {{ 'open' if v.get('multiplex') or pacing_form.is_set(v) }}>
+    <summary><span><span class="fsec-title">Advanced</span><span class="fsec-desc">Run history, throttling and retries, and sharing load across identities.</span></span>{{ icon('chevron-down', 'chev') }}</summary>
     <div class="grid">
       <label>Keep run history for (days)<input type="number" min="1" name="retention_days" value="{{ v.get('retention_days', 90) }}"></label>
     </div>
+    {% include "_pacing.html" %}
     {% if others %}
     <fieldset class="sub" data-when="kind=dataverse fo bc">
       <legend>Share load across identities (multiplex)</legend>

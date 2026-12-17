@@ -45,7 +45,7 @@ from d365tool.query_runner import (
 )
 from d365tool.sql import SqlTranslationError
 from d365tool.store import open_store
-from d365tool.ui import cloud, errors, fieldhelp, shell
+from d365tool.ui import cloud, errors, fieldhelp, pacingform, shell
 from d365tool.ui.limits import QUERY_SECONDS, page_deadline, remote
 from d365tool.ui.querytasks import QueryTask, QueryTasks
 from d365tool.ui.runview import (
@@ -125,6 +125,7 @@ class UI:
         self.templates.env.globals["mark_titles"] = MARK_TITLES
         self.templates.env.globals["asset"] = asset_url
         self.templates.env.globals["help_entry"] = fieldhelp.help_for
+        self.templates.env.globals["pacing_form"] = pacingform
         self.templates.env.globals["cloud_provider"] = cloud.PROVIDER
         self.running_tasks: Callable[[], int] = lambda: 0
         self.query_tasks = QueryTasks()

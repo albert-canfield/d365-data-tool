@@ -65,7 +65,7 @@
   <input type="hidden" name="kind" value="{{ kind }}">
   {% if editing %}<input type="hidden" name="editing" value="{{ editing }}"><input type="hidden" name="name" value="{{ editing }}">{% endif %}
   {% for s in sections %}
-  {% if s.advanced %}<details class="fsec"><summary><span><span class="fsec-title">{{ s.title }}</span>{% if s.desc %}<span class="fsec-desc">{{ s.desc }}</span>{% endif %}</span>{{ icon('chevron-down', 'chev') }}</summary>
+  {% if s.advanced %}<details class="fsec"{{ ' open' if pacing_form.is_set(v) }}><summary><span><span class="fsec-title">{{ s.title }}</span>{% if s.desc %}<span class="fsec-desc">{{ s.desc }}</span>{% endif %}</span>{{ icon('chevron-down', 'chev') }}</summary>
   {% else %}<fieldset class="fsec"><legend><span class="fsec-title">{{ s.title }}</span>{% if s.desc %}<span class="fsec-desc">{{ s.desc }}</span>{% endif %}</legend>{% endif %}
     <div class="grid">
       {% if loop.first %}
@@ -76,6 +76,7 @@
       {% for f in s.fields %}{{ render(f) }}{% endfor %}
       {% if loop.first %}<div class="fld"><label>Description<input name="description" value="{{ v.get('description', '') }}" placeholder="optional"></label></div>{% endif %}
     </div>
+    {% if s.advanced %}{% with pacing_kind = kind %}{% include "_pacing.html" %}{% endwith %}{% endif %}
   {% if s.advanced %}</details>{% else %}</fieldset>{% endif %}
   {% endfor %}
   <details class="fsec">

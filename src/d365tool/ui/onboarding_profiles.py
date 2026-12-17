@@ -18,6 +18,7 @@ from d365tool.config import (
     store_secret,
 )
 from d365tool.store import open_store
+from d365tool.ui import pacingform
 
 LAST_TEST_KEY = "ui.last_test"
 WRITES_LOG_KEY = "ui.writes_log"
@@ -91,6 +92,7 @@ def profile_from_form(
         raise ValueError("Keep run history for: enter a number of days.") from None
     if data["retention_days"] < 1:
         raise ValueError("Keep run history for: at least 1 day.")
+    data["pacing"] = pacingform.from_form(form, kind.value)
     data["allow_writes"] = existing.allow_writes if existing else False
     # Run as is set on its own (System Administrators only) and belongs to one environment.
     if (
@@ -153,6 +155,7 @@ def profile_form_values(p: Profile) -> dict[str, Any]:
         "retention_days": p.retention_days,
         "secret_stored": bool(p.secret_ref),
         "cert_password_stored": bool(p.cert_password_ref),
+        **pacingform.form_values(p.pacing),
     }
 
 
