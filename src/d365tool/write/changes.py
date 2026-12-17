@@ -1,6 +1,7 @@
-"""Change files: what a local-only run would have sent to Dataverse, F&O or Business Central.
+"""Change files: what a run would send (or sent) to Dataverse, F&O or Business Central.
 
-Each destination's planned rows go to `<folder>/<job> - <destination>.csv`:
+Each destination's rows go to `<folder>/<job> - <destination>.csv` (a dry run's to
+`<job> - <destination> (dry run).csv`):
 
 - `action`: create, update, upsert, delete, ... (`none` for rows ignore_unchanged left out);
 - `table`: the target table (entity);
@@ -8,7 +9,9 @@ Each destination's planned rows go to `<folder>/<job> - <destination>.csv`:
   destinations can refer to it) and alternate-key / match-field values;
 - every mapped column with the value that would be sent, after coercion: lookups as
   `entityset(id)`, choices as their value plus `<column>_label` when the input held a label;
-- `note`: placeholder id, unchanged, ...
+- `note`: placeholder id, unchanged, ...;
+- a real run's file (`sent`) also has `result` (ok, failed, not_sent, skipped, unchanged)
+  and `error` for every row.
 
 Rows that would not be sent (invalid, skipped) go to `<job> - <destination> - rejected.csv`
 with the reason. Files are written whole (atomically); the change file has a header even
@@ -29,19 +32,35 @@ from d365tool.oscompat import atomic_output, safe_name
 
 PLACEHOLDER_PREFIX = "00000000-0000-0000-dddd-"
 REJECTED_SUFFIX = " - rejected"
+DRY_RUN_SUFFIX = " (dry run)"
+# The folder in a run's log folder that keeps a copy of each of its change files.
+CHANGES_DIR = "changes"
 NOTE = "note"
+RESULT = "result"
+ERROR = "error"
+# Outcomes of a sent row that are not a success; anything else written is `ok`.
+NOT_OK = frozenset({"failed", "not_sent", "skipped", "unchanged", "invalid", "error"})
 _KEY_PART = re.compile(r"([A-Za-z_][\w.]*)=('(?:[^']|'')*'|[^,)]+)")
 
 
-def change_paths(folder: Path, job: str, destination: str, taken: set[str]) -> tuple[Path, Path]:
-    """(change file, rejected file) for a destination; names unique within a run."""
+def change_paths(
+    folder: Path, job: str, destination: str, taken: set[str], suffix: str = ""
+) -> tuple[Path, Path]:
+    """(change file, rejected file) for a destination; names unique within a run. `suffix`
+    (e.g. DRY_RUN_SUFFIX) ends the name."""
     stem = f"{safe_name(job, default='job')} - {safe_name(destination, default='destination')}"
     base, n = stem, 2
-    while stem.lower() in taken:
+    while (stem + suffix).lower() in taken:
         stem = f"{base} ({n})"
         n += 1
+    stem += suffix
     taken.add(stem.lower())
     return folder / f"{stem}.csv", folder / f"{stem}{REJECTED_SUFFIX}.csv"
+
+
+def sent_result(result: str) -> str:
+    """A written row's outcome as a change file's `result`."""
+    return result if result in NOT_OK else "ok"
 
 
 def cell(v: Any) -> Any:
@@ -116,20 +135,33 @@ class ChangeFile:
         keys: list[str],
         columns: list[str],
         input_columns: list[str],
+        sent: bool = False,
     ) -> None:
         self.table = table
+        self.sent = sent
         self.keys = list(dict.fromkeys(keys))
-        self.changes = _Sheet(path, ["action", "table", *self.keys], [NOTE])
+        tail = [NOTE, RESULT, ERROR] if sent else [NOTE]
+        self.changes = _Sheet(path, ["action", "table", *self.keys], tail)
         self.changes.expect([c for c in columns if c not in self.keys])
         self.rejected = _Sheet(rejected, ["action", "table", "row"], ["code", "reason"])
         self.rejected.expect([c for c in input_columns if c not in ("code", "reason")])
 
-    def change(self, action: str, values: dict[str, Any], notes: list[str]) -> None:
+    def change(
+        self,
+        action: str,
+        values: dict[str, Any],
+        notes: list[str],
+        result: str | None = None,
+        error: Any = None,
+    ) -> None:
         notes = list(notes)
         if "placeholder id" not in notes and any(is_placeholder(v) for v in values.values()):
             notes.append("uses placeholder id")
         row = {"action": action, "table": self.table, **values}
         row[NOTE] = "; ".join(dict.fromkeys(n for n in notes if n))
+        if self.sent:
+            row[RESULT] = result
+            row[ERROR] = error
         self.changes.add(row)
 
     def reject(self, action: str, row_no: int, row: dict[str, Any], code: Any, reason: Any) -> None:
@@ -214,6 +246,7 @@ class DataverseChanges(ChangeFile):
         mapping: dict[str, str],
         input_columns: list[str],
         choices: set[str] | None = None,
+        sent: bool = False,
     ) -> None:
         self.primary_id = primary_id.lower()
         # Choice (option set, two-option) attributes: their input may be a label.
@@ -229,6 +262,7 @@ class DataverseChanges(ChangeFile):
             keys=[self.primary_id, *self.match_keys],
             columns=mapped,
             input_columns=input_columns,
+            sent=sent,
         )
 
     def _source(self, row: dict[str, Any], attr: str) -> Any:
@@ -249,13 +283,13 @@ class DataverseChanges(ChangeFile):
             by_row.setdefault(int(rec["row"]), rec)
         for k, (res, rid, _, code, msg) in enumerate(outcome):
             row = rows[k] if k < len(rows) else {}
+            rec = by_row.get(k + 1)
             if res == "unchanged":
-                self.change("none", {self.primary_id: rid}, ["unchanged"])
+                self.change("none", {self.primary_id: rid}, ["unchanged"], "unchanged")
                 continue
-            if res in ("invalid", "skipped", "error", "failed"):
+            if res in ("invalid", "skipped", "error", "failed") and not (self.sent and rec):
                 self.reject(res, k + 1, row, code, msg)
                 continue
-            rec = by_row.get(k + 1)
             if rec is None:
                 continue
             action = str(rec.get("op") or res.removeprefix("would_"))
@@ -281,20 +315,33 @@ class DataverseChanges(ChangeFile):
                 notes.append("placeholder id")
             if rec.get("also_ids"):
                 notes.append("also " + ", ".join(rec["also_ids"]))
-            self.change(action, out, notes)
+            if not self.sent:
+                self.change(action, out, notes)
+                continue
+            error = f"{code}: {msg}" if code and msg else msg or code
+            self.change(action, out, notes, sent_result(res), error)
 
 
 class ODataChanges(ChangeFile):
-    """Change rows of a Finance & Operations / Business Central destination."""
+    """Change rows of a Finance & Operations / Business Central destination. A real run's
+    (`sent`) rows carry the destination's `action`."""
+
+    def __init__(self, *args: Any, action: str = "", **kw: Any) -> None:
+        super().__init__(*args, **kw)
+        self.action = action
 
     def add(self, rows: list[dict[str, Any]], results: list[Any]) -> None:
         for k, (row, res) in enumerate(zip(rows, results, strict=True)):
-            if res.result.startswith("would_"):
-                values = dict(getattr(res, "values", None) or {})
-                values.pop("__create__", None)
+            values = dict(getattr(res, "values", None) or {})
+            values.pop("__create__", None)
+            if res.result.startswith("would_") and not self.sent:
                 self.change(res.result.removeprefix("would_"), values, [])
-            elif res.result in ("invalid", "failed"):
+            elif res.result == "invalid" or (res.result == "failed" and not values):
                 self.reject(res.result, k + 1, row, None, res.error)
+            elif self.sent and values:
+                notes = [f"key {res.key}"] if res.result == "created" and res.key else []
+                result = "not_sent" if res.result.startswith("would_") else res.result
+                self.change(self.action, values, notes, sent_result(result), res.error)
 
 
 def _is_number(s: str) -> bool:

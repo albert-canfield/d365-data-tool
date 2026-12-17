@@ -1080,6 +1080,10 @@ class FlowDesigner:
         if environment and environment.profile and not request.query_params.get("profile"):
             prof = environment.profile
         if not dry and not confirmed:
+            from d365tool.jobs.writesummary import flow_summary
+
+            shown = op.flow
+            writes = await off_loop(lambda: flow_summary(shown, base, prof or shown.profile))
             return self.ui.render(
                 request,
                 "_flow_confirm.html",
@@ -1089,6 +1093,7 @@ class FlowDesigner:
                 flow_name=op.flow.flow,
                 breakpoints=",".join(bps),
                 jobs=sum(1 for _ in _job_tasks(op.flow)),
+                writes=writes,
             )
         flow = op.flow
         opts = FlowOptions(

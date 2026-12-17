@@ -1670,10 +1670,18 @@ class Job(_Model):
         "their destinations are planned like a dry run and written as change files (CSV) "
         "in `changes_folder`; file destinations and file actions run for real.",
     )
+    change_files: bool = Field(
+        False,
+        description="Every run writes a change file (CSV) per Dataverse, Finance & "
+        "Operations and Business Central destination in `changes_folder`: a dry run the "
+        "proposed changes (`<job> - <destination> (dry run).csv`), a real run what was sent "
+        "with each row's `result` and `error` (`<job> - <destination>.csv`). The run's log "
+        "folder keeps a copy of each. Local-only runs always write change files.",
+    )
     changes_folder: str | None = Field(
         None,
-        description="Folder for the change files of a local-only run, relative to the job "
-        f"file (default {DEFAULT_CHANGES_FOLDER}).",
+        description="Folder for change files (local-only runs, `change_files`), relative to "
+        f"the job file (default {DEFAULT_CHANGES_FOLDER}).",
     )
 
     @model_validator(mode="before")

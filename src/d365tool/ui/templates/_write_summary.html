@@ -1,0 +1,19 @@
+{%- if writes -%}
+<div class="writesum">
+  <p><strong>{{ writes.headline() }}</strong></p>
+  {%- if writes.lines %}
+  <ul class="writes">
+  {%- for w in writes.lines %}
+    {%- if w.writes %}
+    <li><code>{{ w.table }}</code>: {{ w.what }}{% if w.task %} <span class="muted">(task {{ w.task }})</span>{% endif %} &mdash; {{ w.where }}</li>
+    {%- else %}
+    <li class="muted">task {{ w.task }}: {{ w.what }}</li>
+    {%- endif %}
+  {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- for p in writes.problems %}
+  <p><span class="badge bad">can't write</span> {{ p }}</p>
+  {%- endfor %}
+</div>
+{%- endif -%}

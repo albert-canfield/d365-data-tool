@@ -51,7 +51,7 @@ class RowResult:
     error: str | None = None
     retries: int = 0
     duration_ms: int = 0
-    # Planned rows (dry run): the coerced values the row would send, keys included.
+    # The coerced values the row would send (dry run) or was to send, keys included.
     values: dict[str, Any] | None = None
 
 
@@ -296,6 +296,16 @@ class ODataWriter:
         return "DELETE", None, headers
 
     async def run(self, ops: list[_Op], results: list[RowResult]) -> WriteOutcome:
+        """Send the ops; every result of a row that was to be sent carries its `values`."""
+        planned = {o.row: {**o.keys, **o.body} for o in ops}
+        try:
+            return await self._run(ops, results)
+        finally:
+            for row, values in planned.items():
+                if results[row].result != "invalid" and results[row].values is None:
+                    results[row].values = values
+
+    async def _run(self, ops: list[_Op], results: list[RowResult]) -> WriteOutcome:
         out = WriteOutcome(results)
         keyset = {k.lower() for k in self.entity.keys}
         self.direct = bool(ops) and {k.lower() for k in ops[0].keys} == keyset

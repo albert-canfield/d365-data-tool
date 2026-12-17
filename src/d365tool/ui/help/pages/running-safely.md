@@ -14,12 +14,23 @@ d365 load contacts.csv --entity contact --action upsert --match-fields emailaddr
 
 In the app, the job designer's **Dry run** does the same, and the result is saved as a run you can open. **Run...** does a dry run first and then asks before writing; on a read-only environment only **Dry run** is offered. The run folder holds `dryrun.md`, a readable report. A dry run works on a read-only environment, and quality checks run in it (they report and carry on, rather than stopping).
 
+A dry run can't write, whatever the environment allows: for as long as it runs, every connection it uses (the job's own, any destination's `profile:`, Finance & Operations and Business Central) refuses anything that changes data, and plug-in steps, workflows and auditing are never switched off. Reads still work, including `$batch` requests made only of reads.
+
 Other guards on a real run:
 
 - `--max-records N` refuses to write more than N records per destination.
 - `--strict` turns safety warnings (for example an upsert whose key column has empty values) into errors.
 - A job marked `enabled: false` will not run unless you pass `--force`.
 - Without `--yes`, a real run asks for confirmation. In the app a confirmation dialog appears first.
+- The confirmation names what will be written and where: one line per Dataverse, Finance & Operations or Business Central destination, with the planned counts by action (for a flow, which has no plan yet, each job task's destinations and their action), grouped by the environment written to:
+
+  ```text
+  This run will write to Dataverse:
+   • account: 1,234 updates, 5 creates — environment contoso-uat.crm.dynamics.com, profile uat
+   • contact: 12 creates — environment contoso-test.crm.dynamics.com, profile test
+  ```
+
+  A flow's job task whose job writes only local files is listed as **local files only**. When a profile written to is read-only, the confirmation says which one needs writes switched on and doesn't offer to run.
 - `d365 validate job.yaml` checks a job against live metadata (read-only); `--offline` checks structure only.
 
 ## Local files only {#local-only}
@@ -58,6 +69,21 @@ upsert,x_line,aaaaaaaa-0000-0000-0000-000000000001,,1.6,,,
 Rows that would not be sent go to `<job> - <destination> - rejected.csv` with the input values, a `code` and the `reason`; invalid rows count as failed rows, so the run ends **completed with errors** (unless the destination has `errors: ignore`). A destination with nothing to do still writes a change file with just the header, so you can see it ran.
 
 The run report says **local only**, the run log lists every change file written, reconciliation works as usual, and the run folder holds `localonly.md`, a readable summary like a dry run's `dryrun.md`. In the app the job shows a **Local files only** badge, **Run (local files only)** runs straight away (there is nothing to confirm), and the run lists its change files to download. A flow shows the badge on the job tasks whose job is local only.
+
+## Change files on every run {#change-files}
+
+`change_files: true` keeps a change file for every run of a job, not only local-only ones. Each Dataverse, Finance & Operations and Business Central destination writes one to `changes_folder`:
+
+```yaml
+job: contoso-price-fix
+change_files: true
+changes_folder: ./output/changes   # the default; relative to the job file
+```
+
+- **A dry run** writes the proposed changes to `<job> - <destination> (dry run).csv`, in the same layout as a local-only run's change file (rows that would not be sent go to `<job> - <destination> (dry run) - rejected.csv`). Nothing is written to the environment.
+- **A real run** writes what was sent to `<job> - <destination>.csv`: the same columns plus `result` (`ok`, `failed`, `not_sent`, `skipped`, `unchanged`) and `error` for each row. A create's primary key is the id of the record made.
+
+The next run overwrites the files in `changes_folder`, so the run folder keeps a copy of each in `changes/`: the run detail page and the job designer list a run's change files to download (**Proposed changes** for a dry run, **Changes sent** for a real one), from that copy. A resumed run keeps the files of the destinations finished before it stopped. A local-only run always writes change files, with or without `change_files`.
 
 ## Quality checks {#checks}
 

@@ -23,6 +23,7 @@ from d365tool.jobs.control import ACTIVE, StoreRunControl, mark_interrupted
 from d365tool.oscompat import is_dataless, request_download
 from d365tool.store import Store, open_store
 from d365tool.ui.cloud import off_loop
+from d365tool.write.changes import CHANGES_DIR
 
 if TYPE_CHECKING:
     from d365tool.ui.app import UI
@@ -289,22 +290,27 @@ def _report(log_dir: str | None) -> dict[str, Any] | None:
 
 
 def change_file(store: Store, run_id: int, index: int, rejected: bool) -> Path | None:
-    """A local-only job run's change file (or rejected-rows file) of destination `index`,
-    as its report names it."""
+    """A job run's change file (or rejected-rows file) of destination `index`, as its report
+    names it: the copy in the run folder (`changes/`), which later runs leave alone, else
+    the file itself."""
     run = store.get_run(run_id)
     if run is None or run["kind"] != "job":
         return None
     ctl = store.control_get(run_id)
     detail = {**_json(ctl["detail"] if ctl else None), **_json(run.get("detail"))}
-    report = _report(detail.get("log_dir"))
-    if not report or not report.get("local_only"):
+    log_dir = detail.get("log_dir")
+    report = _report(log_dir)
+    if not report or not report.get("change_files"):
         return None
     d = next((x for x in report.get("destinations") or [] if x.get("index") == index), None)
     name = (d or {}).get("rejected_file" if rejected else "change_file")
-    if not name:
+    if not name or Path(name).suffix.lower() != ".csv":
         return None
-    path = Path(name)
-    return path if path.suffix.lower() == ".csv" and path.is_file() else None
+    kept = Path(log_dir) / CHANGES_DIR / Path(name).name
+    for path in (kept, Path(name)):
+        if path.is_file():
+            return path
+    return None
 
 
 ACCOUNT_COLS = ("input", "filtered", "written", "unchanged", "skipped", "rejected", "not_sent")

@@ -16,7 +16,7 @@
   {% if rep %}
   {% for e in rep.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
   {% for w in rep.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
-  {% if rep.local_only and not rep.dry_run %}{% include "_change_files.html" %}{% endif %}
+  {% if rep.change_files %}{% include "_change_files.html" %}{% endif %}
   <p>{% if rep.dry_run %}Nothing was written.{% elif rep.local_only %}Nothing was written to {{ t.profile }}.{% endif %}
     Totals: {% for k, v in sums.totals.items() %}<strong>{{ k }} {{ v }}</strong>{{ ', ' if not loop.last }}{% else %}nothing to do{% endfor %}
     {% if sums.invalid %} &middot; <span class="badge bad">{{ sums.invalid }} invalid rows</span>{% endif %}
@@ -51,11 +51,19 @@
   {% if t.kind == 'plan' and t.status == 'done' %}
     {% if rep.ok and sums.totals %}
     <div class="msg warn confirm" role="alertdialog">
-      <p>Write these changes to Dataverse for real on profile <strong>{{ t.profile }}</strong>?</p>
+      {% include "_write_summary.html" %}
+      {% if writes and writes.problems %}
+      <p>Nothing can be written until then.</p>
+      <div class="row">
+        <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Close</button>
+      </div>
+      {% else %}
+      <p>Run job <strong>{{ t.job_name }}</strong> for real on profile <strong>{{ t.profile }}</strong>?</p>
       <div class="row">
         <button class="danger" hx-post="/jobs/run/confirm?job={{ ref | urlencode }}&profile={{ t.profile | urlencode }}&task={{ t.id }}" hx-target="#out">Yes, run it</button>
         <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
       </div>
+      {% endif %}
     </div>
     {% elif rep.ok %}<p class="muted">The dry run planned no writes, so there is nothing to run.</p>
     {% else %}<div class="msg err">The dry run found errors; nothing was written. Fix them and try again.</div>{% endif %}

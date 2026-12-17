@@ -224,6 +224,31 @@ async def test_dry_run_plans_without_writes(fake_fo, store, workdir, tmp_path):
     ]
 
 
+async def test_change_files_of_a_dry_run_and_a_real_run(fake_fo, store, workdir, tmp_path):
+    job = UPSERT_JOB.replace("job: customers_to_fo\n", "job: customers_to_fo\nchange_files: true\n")
+    erp = fo_profile(company="usmf", allow_writes=True)
+    folder = workdir / "output" / "changes"
+    plan = await go(job, store, workdir, tmp_path, {"erp": erp}, dry_run=True)
+    assert plan.status == "planned" and not fake_fo.batches
+    proposed = folder / "customers_to_fo - written (dry run).csv"
+    rows = list(csv.DictReader(proposed.open(encoding="utf-8")))
+    assert [r["action"] for r in rows] == ["upsert", "upsert"]
+    assert "result" not in rows[0]
+    assert plan.destinations[0].rejected_rows == 1
+
+    rep = await go(job, store, workdir, tmp_path, {"erp": erp})
+    d = rep.destinations[0]
+    assert d.change_file == str(folder / "customers_to_fo - written.csv")
+    rows = list(csv.DictReader(Path(d.change_file).open(encoding="utf-8")))
+    assert [(r["action"], r["CustomerAccount"], r["result"]) for r in rows] == [
+        ("upsert", "C1", "ok"),
+        ("upsert", "C3", "ok"),
+    ]
+    assert rows[0]["OrganizationName"] == "Contoso" and rows[0]["error"] == ""
+    assert d.rejected_rows == 1 and d.status == "completed_with_errors"
+    assert (Path(rep.log_dir) / "changes" / "customers_to_fo - written.csv").exists()
+
+
 async def test_read_only_profile_is_refused(fake_fo, store, workdir, tmp_path):
     with pytest.raises(JobRefused, match="read-only"):
         await go(UPSERT_JOB, store, workdir, tmp_path, {"erp": fo_profile(company="usmf")})

@@ -44,7 +44,7 @@ def _kind(rep: JobReport) -> str:
 
 
 def change_file_lines(rep: JobReport) -> list[str]:
-    """`label: path (N rows)` for each change file a local-only run wrote."""
+    """`label: path (N rows)` for each change file the run wrote."""
     out = []
     for d in rep.destinations:
         if d.change_file:
@@ -52,6 +52,14 @@ def change_file_lines(rep: JobReport) -> list[str]:
         if d.rejected_file:
             out.append(f"{d.label}: {d.rejected_file} ({d.rejected_rows} rejected rows)")
     return out
+
+
+def change_files_note(rep: JobReport) -> str:
+    if rep.dry_run:
+        return "proposed changes, nothing was written"
+    if rep.local_only:
+        return "nothing was sent to the environment"
+    return "changes sent"
 
 
 def render_markdown(rep: JobReport) -> str:
@@ -80,7 +88,8 @@ def render_markdown(rep: JobReport) -> str:
         ]
     lines = change_file_lines(rep)
     if lines:
-        out += ["", "## Change files", ""] + [f"- {_cell(x)}" for x in lines]
+        out += ["", "## Change files", "", f"{change_files_note(rep).capitalize()}.", ""]
+        out += [f"- {_cell(x)}" for x in lines]
     if rep.vars:
         out += ["", "Vars: " + ", ".join(f"`{k}={v}`" for k, v in rep.vars.items())]
     if rep.resumed:
@@ -352,7 +361,7 @@ def print_report(rep: JobReport, console: Console) -> None:
             console.print(f"[red]Error:[/red] {escape(e)}", soft_wrap=True)
     lines = change_file_lines(rep)
     if lines:
-        console.print("Change files (nothing was sent to the environment):", soft_wrap=True)
+        console.print(f"Change files ({change_files_note(rep)}):", soft_wrap=True)
         for x in lines:
             console.print(f"  {escape(x)}", soft_wrap=True)
     line = reconciled_line(rep)
