@@ -20,7 +20,7 @@
   {% for e in rep.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
   {% for w in rep.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
   {% if review %}{% include "_review.html" %}{% endif %}
-  {% if rep.change_files %}{% include "_change_files.html" %}{% endif %}
+  {% if rep.change_files or rep.review_file or rep.destinations | selectattr('output_file') | list %}{% with profile = t.profile %}{% include "_change_files.html" %}{% endwith %}{% endif %}
   <p>{% if rep.dry_run %}Nothing was written.{% elif rep.local_only %}Nothing was written to {{ t.profile }}.{% endif %}
     Totals: {% for k, v in sums.totals.items() %}<strong>{{ k }} {{ v }}</strong>{{ ', ' if not loop.last }}{% else %}nothing to do{% endfor %}
     {% if sums.invalid %} &middot; <span class="badge bad">{{ sums.invalid }} invalid rows</span>{% endif %}

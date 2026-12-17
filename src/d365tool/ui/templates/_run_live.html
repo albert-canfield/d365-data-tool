@@ -63,7 +63,7 @@
 {% if review %}
 <div class="card">{% with review_url = '/runs/' ~ run.id ~ '/review?profile=' ~ (profile | urlencode) %}{% include "_review.html" %}{% endwith %}</div>
 {% endif %}
-{% if report and report.change_files %}
+{% if report and (report.change_files or report.review_file or report.destinations | selectattr('output_file') | list) %}
 <div class="card">{% with rep = report %}{% include "_change_files.html" %}{% endwith %}</div>
 {% endif %}
 

@@ -1,23 +1,52 @@
 {% from "_ui.html" import icon %}
+{# The files a job run left, with download links: the review workbook, the change files (and
+   rejected rows) of its Dataverse / F&O / BC destinations, and what its file destinations
+   wrote (a dry run's: previews in the run folder). Needs rep and profile. #}
 {% set cq = 'profile=' ~ (profile | urlencode) %}
 {% set cdests = rep.destinations | selectattr('change_file') | list %}
+{% set fdests = rep.destinations | selectattr('output_file') | list %}
+{% set review_path = rep.review_copy or rep.review_file %}
 {% if rep.dry_run %}{% set chead, cnote, cbadge = 'Proposed changes', 'proposed changes, nothing was written', 'dry' %}
 {% elif rep.local_only %}{% set chead, cnote, cbadge = 'Change files', 'what would have been sent; nothing reached the environment', 'local' %}
 {% else %}{% set chead, cnote, cbadge = 'Changes sent', 'changes sent, with each row’s result', 'ok' %}{% endif %}
+{% macro reveal(path) -%}
+<button type="button" class="btn ghost small" data-reveal="{{ path }}" data-desktop-only hidden title="Show the file in Finder or Explorer">{{ icon('external') }} Show</button>
+{%- endmacro %}
 <div class="changefiles">
+  {% if cdests or review_path or not fdests %}
   <h3>{{ chead }} <small class="muted">{{ cnote }}</small></h3>
-  {% if cdests %}
+  {% if cdests or review_path %}
   <ul class="postlist">
+  {% if review_path %}
+    <li><span class="badge {{ cbadge }}">workbook</span>
+      <a href="/runs/{{ rep.run_id }}/review?{{ cq }}" download title="Download">{{ icon('download') }} Review workbook</a>
+      <small class="muted">was and will be, side by side</small>
+      <code>{{ review_path }}</code> {{ reveal(review_path) }}</li>
+  {% endif %}
   {% for d in cdests %}
     <li><span class="badge {{ cbadge }}">{{ d.change_rows }} row{{ '' if d.change_rows == 1 else 's' }}</span>
       <a href="/runs/{{ rep.run_id }}/changes/{{ d.index }}?{{ cq }}" download title="Download">{{ icon('download') }} {{ d.label }}</a>
-      <code>{{ d.change_file }}</code></li>
+      <code>{{ d.change_file }}</code> {{ reveal(d.change_file) }}</li>
     {% if d.rejected_file %}
     <li><span class="badge bad">{{ d.rejected_rows }} rejected</span>
       <a href="/runs/{{ rep.run_id }}/changes/{{ d.index }}?kind=rejected&amp;{{ cq }}" download title="Download">{{ icon('download') }} {{ d.label }}</a>
-      <code>{{ d.rejected_file }}</code></li>
+      <code>{{ d.rejected_file }}</code> {{ reveal(d.rejected_file) }}</li>
     {% endif %}
   {% endfor %}
   </ul>
   {% else %}<p class="muted">No Dataverse, Finance &amp; Operations or Business Central destination ran.</p>{% endif %}
+  {% endif %}
+  {% if fdests %}
+  {% set preview = fdests | selectattr('output_preview') | list | length == fdests | length %}
+  <h3>{{ 'File previews' if preview else 'Files written' }} <small class="muted">{{ 'the rows each file would get; the files themselves were not written' if preview else 'by the file destinations' }}</small></h3>
+  <ul class="postlist">
+  {% for d in fdests %}
+    {% set n = d.counts.values() | sum if d.output_preview else d.written %}
+    <li><span class="badge{{ ' dry' if d.output_preview else '' }}">{{ n }} row{{ '' if n == 1 else 's' }}</span>
+      <a href="/runs/{{ rep.run_id }}/output/{{ d.index }}?{{ cq }}" download title="Download">{{ icon('download') }} {{ d.label }}</a>
+      {% if d.output_preview %}<small class="muted">preview of <code>{{ d.target }}</code></small>{% endif %}
+      <code>{{ d.output_file }}</code> {{ reveal(d.output_file) }}</li>
+  {% endfor %}
+  </ul>
+  {% endif %}
 </div>

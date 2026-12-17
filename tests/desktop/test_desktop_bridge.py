@@ -112,3 +112,31 @@ def test_reveal_only_listed_project_folders(tmp_path):
     assert api.reveal(str(listed / ".." / "other")) is False
     assert api.reveal(str(tmp_path / "missing")) is False
     assert opened == [listed.resolve(), jobs.resolve()]
+
+
+def test_reveal_files_and_folders_inside_jobs_or_a_project(tmp_path):
+    from d365tool import projects
+
+    opened = []
+    jobs = tmp_path / "jobs"
+    (jobs / "Contoso" / "output" / "Changes").mkdir(parents=True)
+    review = jobs / "Contoso" / "output" / "Changes" / "load - review (dry run).xlsx"
+    review.write_bytes(b"x")
+    listed = tmp_path / "Fabrikam"
+    (listed / "out").mkdir(parents=True)
+    (listed / "out" / "a.csv").write_text("a\n1\n")
+    projects.Registry().add(listed)
+    outside = tmp_path / "secret.csv"
+    outside.write_text("x")
+    api = Api(ask_save_path=lambda n: None, jobs_dir=jobs, open_folder=opened.append)
+    assert api.reveal(str(review)) is True
+    assert api.reveal(str(jobs / "Contoso" / "output")) is True
+    assert api.reveal(str(listed / "out" / "a.csv")) is True
+    assert api.reveal(str(outside)) is False
+    assert api.reveal(str(jobs / ".." / "secret.csv")) is False
+    assert api.reveal(str(jobs / "Contoso" / "nope.csv")) is False
+    assert opened == [
+        review.resolve(),
+        (jobs / "Contoso" / "output").resolve(),
+        (listed / "out" / "a.csv").resolve(),
+    ]
