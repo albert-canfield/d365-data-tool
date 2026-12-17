@@ -16,13 +16,13 @@ from urllib.parse import quote
 
 import httpx
 
-from d365tool import writeguard
-from d365tool.client import DataverseError
+from d365tool import trace, writeguard
+from d365tool.client import DataverseError, RetryPolicy
 from d365tool.config import ConfigError, Profile, ProfileKind
 from d365tool.write.multipart import parse_batch
 
 RETRY_STATUS = {429, 503}
-TRANSIENT_STATUS = {500, 502, 504}
+TRANSIENT_STATUS = {408, 500, 502, 504}
 MAX_RETRY_AFTER = 300.0
 Sleep = Callable[[float], Awaitable[None]]
 
@@ -151,6 +151,7 @@ class ODataClient:
         self.base_url = base_url if base_url.endswith("/") else base_url + "/"
         self._tokens = token_provider or build_token_provider(profile)
         self._max_retries = max_retries
+        self.retry = RetryPolicy(max_retries=max_retries)
         self.page_size = page_size
         self._sleep = sleep
         self.default_params = default_params or {}
@@ -225,6 +226,7 @@ class ODataClient:
             raise ODataError(403, writeguard.CODE, why, path)
         attempt = 0
         refreshed = False
+        what = f"{method} {trace.short_path(path)}"
         while True:
             hdrs = {"Authorization": f"Bearer {await self._tokens.get_token()}", **(headers or {})}
             if json_body is not None:
@@ -232,14 +234,27 @@ class ODataClient:
                 content = json.dumps(json_body, default=str).encode("utf-8")
             self.requests += 1
             try:
-                resp = await self._http.request(
-                    method, path, params=params or None, content=content, headers=hdrs
-                )
+                with trace.waiting(what):
+                    resp = await self._http.request(
+                        method, path, params=params or None, content=content, headers=hdrs
+                    )
             except (httpx.TransportError, httpx.TimeoutException) as e:
+                why = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
                 if attempt >= self._max_retries:
+                    trace.record(
+                        "request_failed", what=what, attempts=attempt + 1, status=0, message=why
+                    )
                     raise ODataError(0, "TransportError", str(e) or type(e).__name__) from e
-                await self._wait(0, min(2.0**attempt, 30.0))
                 attempt += 1
+                trace.record(
+                    "retry",
+                    what=what,
+                    status=0,
+                    attempt=attempt,
+                    max=self._max_retries,
+                    message=why[:300],
+                )
+                await self._wait(0, self.retry.backoff(attempt - 1))
                 continue
             if resp.status_code < 400:
                 return resp
@@ -252,12 +267,32 @@ class ODataClient:
             retryable = resp.status_code in RETRY_STATUS or resp.status_code in TRANSIENT_STATUS
             if retryable and attempt < self._max_retries:
                 delay = retry_after(resp)
-                await self._wait(
-                    resp.status_code, min(2.0**attempt, 30.0) if delay is None else delay
-                )
+                if delay is None:
+                    delay = self.retry.backoff(attempt)
                 attempt += 1
+                trace.record(
+                    "retry",
+                    what=what,
+                    status=resp.status_code,
+                    attempt=attempt,
+                    max=self._max_retries,
+                    delay_s=delay,
+                    request_id=trace.request_id(resp),
+                )
+                await self._wait(resp.status_code, delay)
                 continue
-            raise self.error_from(resp)
+            err = self.error_from(resp)
+            if attempt or err.status >= 500 or err.status in (401, 403):
+                trace.record(
+                    "request_failed",
+                    what=what,
+                    attempts=attempt + 1,
+                    status=err.status,
+                    code=err.code,
+                    message=err.message[:500],
+                    request_id=trace.request_id(resp),
+                )
+            raise err
 
     def error_from(self, resp: httpx.Response) -> ODataError:
         """The exception for an error response (Business Central adds a fix hint)."""

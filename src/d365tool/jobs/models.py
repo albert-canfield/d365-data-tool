@@ -1645,6 +1645,35 @@ class Origin(_Model):
 DEFAULT_CHANGES_FOLDER = "./output/changes"
 
 
+class Resilience(_Model):
+    """How a run rides out an unreliable service. Every request is retried on 429 (after
+    its Retry-After), 5xx, 408, timeouts and dropped connections; a source page or a write
+    batch that still fails because the service can't be reached is tried again for up to
+    `outage_wait` seconds before the run stops (resumable with --resume)."""
+
+    max_retries: int = Field(
+        5, ge=0, description="Retries of a request after a 5xx, 408, timeout or dropped connection."
+    )
+    max_throttle_retries: int = Field(
+        10, ge=0, description="Retries of a request throttled by service protection (429)."
+    )
+    max_backoff: float = Field(
+        30.0, gt=0, description="Longest wait (seconds) between two retries of a request."
+    )
+    outage_wait: float = Field(
+        600.0,
+        ge=0,
+        description="Seconds to retry a page or batch while the service is "
+        "unreachable (0: stop at once).",
+    )
+    stall_warning: float = Field(
+        600.0,
+        ge=0,
+        description="Warn, naming what the run waits on, after this many seconds without "
+        "progress (0: off).",
+    )
+
+
 class Job(_Model):
     job: str
     description: str | None = None
@@ -1682,6 +1711,10 @@ class Job(_Model):
         None,
         description="Folder for change files (local-only runs, `change_files`), relative to "
         f"the job file (default {DEFAULT_CHANGES_FOLDER}).",
+    )
+    resilience: Resilience = Field(
+        default_factory=Resilience,
+        description="Retries, outage waits and the stall warning of a run; see Resilience.",
     )
 
     @model_validator(mode="before")

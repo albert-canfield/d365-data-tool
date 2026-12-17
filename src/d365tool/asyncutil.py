@@ -1,9 +1,16 @@
-"""Helpers for clean-up work that must finish even when the task running it is cancelled."""
+"""Helpers for clean-up work that must finish even when the task running it is cancelled,
+and for stopping a run gracefully on SIGTERM."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+import signal
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+# Seconds a run gets to stop at its next gate after SIGTERM before it is cancelled.
+STOP_GRACE_S = 60.0
 
 
 async def finish[T](aw: Awaitable[T]) -> T:
@@ -27,3 +34,50 @@ async def finish[T](aw: Awaitable[T]) -> T:
     if cancelled:
         raise asyncio.CancelledError
     return result
+
+
+@contextmanager
+def stop_on_terminate(
+    request_stop: Callable[[str], None], grace: float = STOP_GRACE_S
+) -> Iterator[None]:
+    """Inside a running task: SIGTERM asks for a graceful stop (`request_stop`, which stops
+    the run at its next gate) and cancels the task if it is still running `grace` seconds
+    later; a second SIGTERM cancels it at once. A cancelled run ends interrupted (resumable)
+    with its logs closed and business logic switched back on."""
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    count = 0
+    timer: asyncio.TimerHandle | None = None
+
+    def on_term() -> None:
+        nonlocal count, timer
+        count += 1
+        if count == 1:
+            request_stop("SIGTERM")
+            if task is not None:
+                timer = loop.call_later(grace, task.cancel)
+        elif task is not None:
+            task.cancel()
+
+    if not hasattr(signal, "SIGTERM"):
+        yield
+        return
+    prev: Any = None
+    native = True
+    try:
+        loop.add_signal_handler(signal.SIGTERM, on_term)
+    except (NotImplementedError, RuntimeError, ValueError):
+        native = False
+        try:
+            prev = signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(on_term))
+        except ValueError:  # not the main thread
+            prev = False
+    try:
+        yield
+    finally:
+        if timer is not None:
+            timer.cancel()
+        if native:
+            loop.remove_signal_handler(signal.SIGTERM)
+        elif prev is not False:
+            signal.signal(signal.SIGTERM, prev)

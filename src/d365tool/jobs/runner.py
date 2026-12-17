@@ -1,11 +1,18 @@
 """Run a job: sources into a per-run SQLite database, SQL steps, then destinations.
 
 Each run gets a log folder `<logs>/<job>/<run id>/` holding `job.sqlite` (every source,
-step and destination table, for inspection), `run.log`, `destinations.csv`,
-`report.json`, `dryrun.md` for dry runs, and one sub-folder of write logs per Dataverse
-destination. A named destination's written rows become a table that later steps read
-(`SavedRecordId`, `IsNew`, `_result`, `_error` added), and its failed rows land in
-`<name>_errors`.
+step and destination table, for inspection), `run.log` (each line names the node it was
+written at), `destinations.csv`, `report.json` (status "running" until the end, rewritten
+after each node), the incident trace `events.jsonl` and `progress.json` (`jobs.journal`),
+`dryrun.md` for dry runs, and one sub-folder of write logs per Dataverse destination.
+A named destination's written rows become a table that later steps read (`SavedRecordId`,
+`IsNew`, `_result`, `_error` added), and its failed rows land in `<name>_errors`.
+
+Resilience (`Job.resilience`): the clients retry 429 / 5xx / 408 / dropped connections
+(`client.RetryPolicy`); a Dataverse source page that still fails because the service is
+unavailable is asked for again (same paging cookie) for up to `outage_wait` seconds, as is
+a write batch (`write.engine`). A stall watchdog warns when nothing progressed for
+`stall_warning` seconds, naming the request the run waits on.
 
 A dry run reads Dataverse for real but only plans writes: for its duration every client
 it uses refuses writes (as in a local-only run), and business logic is never switched off.
@@ -74,6 +81,7 @@ import socket
 import sqlite3
 import threading
 import time
+import traceback
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
@@ -85,14 +93,16 @@ from xml.etree import ElementTree as ET
 
 from pydantic import BaseModel, Field
 
-from d365tool import fetchpaging, runas
+from d365tool import fetchpaging, runas, trace
 from d365tool.asyncutil import finish
 from d365tool.client import (
     MORE_RECORDS_KEY,
     PAGING_COOKIE_KEY,
     DataverseClient,
     DataverseError,
+    RetryPolicy,
     _extract_cookie,
+    is_transient,
 )
 from d365tool.config import ConfigError, Profile, ProfileKind
 from d365tool.connectors import dataverse as dvconn
@@ -122,6 +132,7 @@ from d365tool.jobs.files import (
     write_csv_batches,
     write_xlsx_batches,
 )
+from d365tool.jobs.journal import Journal, exception_fields
 from d365tool.jobs.mapping import MappingError, build_write_mapping, option_warnings
 from d365tool.jobs.models import (
     AUDIT_OPERATIONS,
@@ -614,6 +625,12 @@ class JobRunner:
         # Clients made read-only for the run, with what to restore.
         self._guarded: list[tuple[Any, bool]] = []
         self._throttle = ProgressThrottle()
+        # The run's incident trace (events.jsonl, progress.json) and the last gate passed.
+        self.journal: Journal | None = None
+        self._node: str | None = None
+        self._retry_prev: list[tuple[Any, Any]] = []
+        self._made_control = False
+        self._cursors: list[Iterator[Any]] = []
         self._guard(client)
 
     @property
@@ -632,6 +649,24 @@ class JobRunner:
         for client, was in reversed(self._guarded):
             client.read_only = was
         self._guarded = []
+        for client, was in reversed(self._retry_prev):
+            client.set_retry(was)
+        self._retry_prev = []
+
+    def _set_retry(self, client: Any) -> None:
+        """Give a Dataverse client the job's `resilience` settings (when the job has them)."""
+        if "resilience" not in self.job.model_fields_set or not hasattr(client, "set_retry"):
+            return
+        r = self.job.resilience
+        self._retry_prev.append((client, client.retry))
+        client.set_retry(
+            RetryPolicy(
+                max_retries=r.max_retries,
+                max_throttle_retries=r.max_throttle_retries,
+                max_delay=r.max_backoff,
+                outage_wait=r.outage_wait,
+            )
+        )
 
     def plan_only(self, d: Any) -> bool:
         """Whether a destination is only planned: in a dry run, and in a local-only run for
@@ -664,10 +699,27 @@ class JobRunner:
 
     def log(self, msg: str) -> None:
         if self._log_fh:
-            self._log_fh.write(f"{datetime.now().isoformat(timespec='seconds')} {msg}\n")
-            self._log_fh.flush()
+            where = f"[{self._node}] " if self._node else ""
+            stamp = datetime.now().isoformat(timespec="seconds")
+            try:
+                self._log_fh.write(f"{stamp} {where}{msg}\n")
+                self._log_fh.flush()
+            except (OSError, ValueError):
+                pass
         if self.on_event:
             self.on_event(msg)
+
+    def _log_error(self, where: str, e: BaseException, node: str | None) -> None:
+        """An unexpected exception: its traceback in run.log and the journal."""
+        if self._log_fh:
+            tb = "".join(traceback.format_exception(e)).rstrip()
+            try:
+                self._log_fh.write(tb + "\n")
+                self._log_fh.flush()
+            except (OSError, ValueError):
+                pass
+        if self.journal is not None:
+            self.journal.error(where, e, node)
 
     def _table(self, name: str, cols: list[str], rows: list[dict[str, Any]]) -> None:
         self._create(name, cols)
@@ -724,6 +776,7 @@ class JobRunner:
                 raise JobRefused(f"profile '{name}': {e}") from None
             cache = MetadataCache(client, store) if self.metadata is None else None
             self._guard(client)
+            self._set_retry(client)
             self._conns[key] = Conn(name, prof, client, store, cache, LookupCache(), owned=True)
         return self._conns[key]
 
@@ -828,7 +881,8 @@ class JobRunner:
 
     async def run(self) -> JobReport:
         try:
-            return await self._run()
+            with trace.use(_Sink(self)):
+                return await self._run()
         finally:
             try:
                 await self._close_conns()
@@ -850,6 +904,13 @@ class JobRunner:
         if self._log_fh:
             self._log_fh.close()
             self._log_fh = None
+        if self.journal is not None:
+            self.journal.close("interrupted")
+            self.journal = None
+        if self._made_control:
+            # Ended before `_finish` (an error setting the run up): the control is left
+            # interrupted, not running (a no-op when `_finish` closed it).
+            self._close_control(None)
 
     def _take_lock(self) -> None:
         """One real run at a time of a job (with the same vars) on a profile: another one,
@@ -885,7 +946,15 @@ class JobRunner:
 
     def _ev(self, kind: str, node: str | None = None, **kw: Any) -> None:
         rid = self.report.run_id if self.report is not None else self.control.run_id
-        self.control.emit(RunEvent(run_id=rid, kind=kind, node=node, **kw))  # type: ignore[arg-type]
+        ev = RunEvent(run_id=rid, kind=kind, node=node, **kw)  # type: ignore[arg-type]
+        self.control.emit(ev)
+        if self.journal is not None:
+            self.journal.event(ev)
+
+    def _checkpoint(self, key: str, data: dict[str, Any]) -> None:
+        self.control.checkpoint(key, data)
+        if self.journal is not None:
+            self.journal.checkpoint(key, data)
 
     def _progress(
         self,
@@ -901,9 +970,29 @@ class JobRunner:
         last = total is not None and rows >= total and not data.get("estimate")
         if self._throttle.due(node, data.get("phase"), force=force or last):
             self._ev("node_progress", node, rows=rows, total=total, data=data)
+        elif self.journal is not None:
+            # Not worth an event, but progress.json counts it.
+            rid = self.report.run_id if self.report is not None else self.control.run_id
+            self.journal.stats.feed(
+                RunEvent(
+                    run_id=rid, kind="node_progress", node=node, rows=rows, total=total, data=data
+                )
+            )
 
     async def gate(self, node: str) -> None:
+        self._node = node
+        if self.journal is not None:
+            self.journal.at(node)
+        # Let the loop run signal handlers and the watchdog even when no request waits.
+        await asyncio.sleep(0)
         await self.control.gate(node)
+
+    def request_stop(self, reason: str) -> None:
+        """Stop at the next gate (as `d365 runs stop` does), e.g. on SIGTERM."""
+        self.log(f"stop requested ({reason}); stopping at the next page, batch or step")
+        if self.journal is not None:
+            self.journal.note("stop_requested", reason=reason)
+        self.control.command("stop")
 
     def _cp(self, key: str) -> dict[str, Any] | None:
         return self.control.get_checkpoint(key) if self._resuming else None
@@ -1065,6 +1154,7 @@ class JobRunner:
             # Dry runs read Dataverse too (sometimes for minutes), so they are pausable and
             # stoppable from another process like real runs.
             self.control = StoreRunControl(self.store, run_id, detail=detail)
+            self._made_control = True
         elif isinstance(self.control, StoreRunControl) and self.control.owner:
             self.store.control_update(run_id, detail=json.dumps(detail))
         if self.resume_from is not None:
@@ -1073,6 +1163,11 @@ class JobRunner:
         _tune(self.db)
         set_run_info(self.db, run_id=run_id, job=job.job, profile=self.profile_name)
         self._log_fh = (run_dir / "run.log").open("a", encoding="utf-8")
+        self.journal = Journal(
+            run_dir, run_id, job=job.job, profile=self.profile_name, log=self.log
+        )
+        for c in list(self._conns.values()):
+            self._set_retry(c.client)
         rep = self.report = JobReport(
             job=job.job,
             profile=self.profile_name,
@@ -1125,9 +1220,12 @@ class JobRunner:
             self.log(f"warning: {w}")
         if self._resuming:
             self._restore_vars()
+        self._write_report()
         where = ""
         node_id: str | None = None
         cancelled = False
+        stall = job.resilience.stall_warning
+        watchdog = asyncio.create_task(self._watchdog(stall)) if stall > 0 else None
         try:
             for node in order:
                 node_id = self._node_id(node)
@@ -1141,6 +1239,7 @@ class JobRunner:
                     where = f"step {node}"
                     await self._step(self._steps_low[node])
                 self._run_due_checks()
+                self._write_report()
             node_id = None
             self._run_due_checks(final=True)
             if not rep.errors:
@@ -1153,23 +1252,81 @@ class JobRunner:
             self._stopped = True
             self.log(f"stopped at {e}")
         except Exception as e:
-            msg = f"{where}: {e}" if str(e) else f"{where}: {type(e).__name__}"
+            msg = _error_line(where, e)
             rep.errors.append(msg)
             self.log(f"error: {msg}")
+            self._log_error(where, e, self._node or node_id)
             if node_id:
-                self._ev("node_failed", node_id, message=msg)
-        except BaseException:
+                self._ev("node_failed", node_id, message=msg, data=_error_data(e))
+        except BaseException as e:
             # Cancelled or the process is going down: leave the run resumable.
             cancelled = True
+            self.log(f"interrupted ({type(e).__name__}) at {self._node or node_id or 'start'}")
+            if self.journal is not None:
+                self.journal.note("interrupted", error=type(e).__name__, where=where)
             raise
         finally:
+            if watchdog is not None:
+                watchdog.cancel()
             rep.warnings += [w for w in self.storage.warnings if w not in rep.warnings]
             if cancelled:
                 rep.status = "interrupted"
             else:
-                self._save_tokens()
+                try:
+                    self._save_tokens()
+                except Exception as e:  # noqa: BLE001 - the run must still be finished
+                    rep.errors.append(_error_line("saving the delta tokens", e))
+                    self._log_error("saving the delta tokens", e, None)
             self._finish(interrupted=cancelled)
         return rep
+
+    def _write_report(self) -> None:
+        """report.json as it stands (status "running" until the run ends)."""
+        assert self.report is not None
+        try:
+            atomic_write_text(self.run_dir / "report.json", self.report.model_dump_json(indent=2))
+        except OSError as e:
+            self.log(f"warning: could not write report.json: {e}")
+
+    async def _watchdog(self, after: float) -> None:
+        """Warn (run.log, journal) when nothing progressed for `after` seconds, naming the
+        request or wait the run is held by."""
+        every = max(0.05, min(30.0, after / 4))
+        while True:
+            await asyncio.sleep(every)
+            j = self.journal
+            msg = j.stalled(after) if j is not None else None
+            if msg:
+                self.log(f"warning: {msg}")
+                self._ev("warning", self._node, message=msg)
+
+    async def _outage_retry(self, client: Any, what: str, fn: Callable[[], Any]) -> Any:
+        """`fn()` (a read), tried again while the service is unavailable, for up to the
+        client's `retry.outage_wait` seconds in all (the same request: same page, same
+        paging cookie). Pause and stop still work in between."""
+        policy = getattr(client, "retry", None)
+        waits = policy.outage_delays() if policy is not None else []
+        n = 0
+        while True:
+            try:
+                return await fn()
+            except DataverseError as e:
+                if not is_transient(e) or n >= len(waits):
+                    raise
+                delay = waits[n]
+                n += 1
+                trace.record(
+                    "outage_wait",
+                    what=what,
+                    attempt=n,
+                    max=len(waits),
+                    delay_s=delay,
+                    reason=str(e)[:300],
+                    request_id=e.request_id,
+                )
+                with trace.waiting(f"{what}: service unavailable, trying again in {delay:.0f}s"):
+                    await client.pause(delay)
+                await self.control.gate(f"{self._node or what}/retry")
 
     def _restore_vars(self) -> None:
         """Vars set by row-count steps done in the earlier attempt."""
@@ -1228,21 +1385,40 @@ class JobRunner:
         self.log(f"finished: {rep.status}" + _reconciled_line(rep))
         try:
             self._write_outputs(rep)
+        except BaseException as e:
+            # The run history couldn't be updated: leave the run interrupted (resumable),
+            # not running.
+            interrupted = True
+            self.log(f"error: could not record the end of the run: {type(e).__name__}: {e}")
+            self._log_error("finishing the run", e, None)
+            raise
         finally:
+            for it in self._cursors:
+                getattr(it, "close", lambda: None)()
+            self._cursors = []
             # Closed even when writing the report fails: on Windows an open staging database
             # or log keeps the run folder from being moved or deleted.
             self.db.close()
             if self._log_fh:
                 self._log_fh.close()
                 self._log_fh = None
-        self._ev(
-            "run_finished",
-            data={"status": rep.status, "reconciled": rep.reconciled, "errors": rep.errors[:5]},
-        )
-        if interrupted:
-            self._close_control(None)
-        else:
-            self._close_control(FINAL_STATE.get(rep.status, RunState.FAILED))
+            try:
+                self._ev(
+                    "run_finished",
+                    data={
+                        "status": rep.status,
+                        "reconciled": rep.reconciled,
+                        "errors": rep.errors[:5],
+                    },
+                )
+            finally:
+                journal, self.journal = self.journal, None
+                if journal is not None:
+                    journal.close(rep.status)
+                if interrupted:
+                    self._close_control(None)
+                else:
+                    self._close_control(FINAL_STATE.get(rep.status, RunState.FAILED))
 
     def _write_outputs(self, rep: JobReport) -> None:
         atomic_write_text(self.run_dir / "report.json", rep.model_dump_json(indent=2))
@@ -1337,7 +1513,7 @@ class JobRunner:
         }
         if name in self._tokens:
             cp["token"] = list(self._tokens[name])
-        self.control.checkpoint(node, cp)
+        self._checkpoint(node, cp)
         self._ev("node_finished", node, rows=staged)
         self._run_checks(node, name, src.checks)
 
@@ -1698,7 +1874,7 @@ class JobRunner:
                 }
                 if position is not None:
                     cp.update(position())
-                self.control.checkpoint(node, cp)
+                self._checkpoint(node, cp)
                 guess = estimate(staged) if estimate is not None and total is None else None
                 if guess is not None:
                     self._progress(node, staged, guess, phase="read", estimate=True)
@@ -2072,7 +2248,11 @@ class JobRunner:
             while True:
                 await self.gate(node if pages == 0 else f"{node}/page:{pages + 1}")
                 params = _page_params(tree, page, cookie)
-                data = await conn.client.get(meta.entity_set_name, params, headers)
+                data = await self._outage_retry(
+                    conn.client,
+                    f"{node} page {page}",
+                    lambda params=params: conn.client.get(meta.entity_set_name, params, headers),
+                )
                 pages += 1
                 recs = data.get("value", [])
                 if total is None and len(texts) == 1:
@@ -2117,7 +2297,7 @@ class JobRunner:
                     )
                 if more:
                     cookie = _extract_cookie(data.get(PAGING_COOKIE_KEY))
-                self.control.checkpoint(
+                self._checkpoint(
                     node,
                     {
                         "done": False,
@@ -2199,7 +2379,7 @@ class JobRunner:
         """Commit a paused or stopped script's output so far and record where it got to."""
         assert self.db is not None
         self.db.commit()
-        self.control.checkpoint(
+        self._checkpoint(
             key,
             {
                 **position,
@@ -2294,7 +2474,7 @@ class JobRunner:
                 self.log(f"error in step {step.name}: {e}")
                 raise _Stop from None
         if step.script is not None and self.control.get_checkpoint(script_key):
-            self.control.checkpoint(script_key, {"done": True})
+            self._checkpoint(script_key, {"done": True})
         self.db.commit()
         quality.after_step(
             self.db,
@@ -2314,7 +2494,7 @@ class JobRunner:
                 else f"step {step.name}: {n} rows"
             )
         changed = {k: v for k, v in self.vars.items() if self._vars0.get(k) != v}
-        self.control.checkpoint(
+        self._checkpoint(
             node,
             {
                 "done": True,
@@ -2441,7 +2621,10 @@ class JobRunner:
             finally:
                 cur.close()
 
-        return names, total, gen()
+        it = gen()
+        # Closed by `_finish` before the staging database if a failure left it open.
+        self._cursors.append(it)
+        return names, total, it
 
     # destinations
 
@@ -2537,7 +2720,7 @@ class JobRunner:
     def _dest_done(self, low: str, dr: DestinationReport, failed_rows: int) -> None:
         nid = self._node_id(low)
         d = self.job.destinations[int(low[5:-1])]
-        self.control.checkpoint(
+        self._checkpoint(
             nid,
             {
                 "done": True,
@@ -2786,7 +2969,7 @@ class JobRunner:
                 )
                 return
             if not dry:
-                self.control.checkpoint(
+                self._checkpoint(
                     f"{nid}/plan",
                     {
                         "chunks": plans,
@@ -2944,7 +3127,7 @@ class JobRunner:
                     await self._dv_outputs(d, dr, conn, plans, input_cols, results)
                     self._fail(dr, str(e), stop=True)
                     return None
-                self.control.checkpoint(
+                self._checkpoint(
                     key,
                     {
                         "done": True,
@@ -4358,8 +4541,55 @@ class JobRunner:
             for line in lines:
                 rep.post.append(line)
                 self.log(f"post: {line}")
-            self.control.checkpoint(node, {"done": True, "lines": lines})
+            self._checkpoint(node, {"done": True, "lines": lines})
             self._ev("node_finished", node)
+
+
+class _Sink:
+    """The run's `trace.Sink`: forwards to its journal while it is open."""
+
+    def __init__(self, runner: JobRunner):
+        self.runner = runner
+
+    def record(self, kind: str, **fields: Any) -> None:
+        j = self.runner.journal
+        if j is not None:
+            j.record(kind, **fields)
+
+    def wait_begin(self, what: str) -> int:
+        j = self.runner.journal
+        return j.wait_begin(what) if j is not None else 0
+
+    def wait_end(self, token: int) -> None:
+        j = self.runner.journal
+        if j is not None:
+            j.wait_end(token)
+
+
+# Exceptions that point at a defect rather than at bad input or an unavailable service.
+_UNEXPECTED = (
+    KeyError,
+    TypeError,
+    AttributeError,
+    AssertionError,
+    IndexError,
+    NameError,
+    ZeroDivisionError,
+    NotImplementedError,
+    RecursionError,
+)
+
+
+def _error_line(where: str, e: BaseException) -> str:
+    """The report's one-line message for an exception that ended the run."""
+    if isinstance(e, _UNEXPECTED):
+        return f"{where}: unexpected {type(e).__name__}: {e} (traceback in run.log)"
+    return f"{where}: {e}" if str(e) else f"{where}: {type(e).__name__}"
+
+
+def _error_data(e: BaseException) -> dict[str, Any]:
+    f = exception_fields(e)
+    return {k: f[k] for k in ("error", "status", "code", "request_id") if k in f}
 
 
 class _Relist(Exception):
@@ -4646,6 +4876,7 @@ async def run_job(
     odata_connect: ODataConnectFn | None = None,
     control: RunControl | None = None,
     resume_from: int | None = None,
+    on_runner: Callable[[JobRunner], None] | None = None,
 ) -> JobReport:
     """Run (or dry-run) a job. Raises JobRefused before starting when it must not run.
 
@@ -4667,8 +4898,10 @@ async def run_job(
     work already done, unless `options.force`.
 
     The returned report's `status` is ok, completed_with_errors, failed, planned (dry run)
-    or stopped (resumable)."""
-    return await JobRunner(
+    or stopped (resumable).
+
+    `on_runner` gets the runner before it starts (e.g. to `request_stop` it on SIGTERM)."""
+    runner = JobRunner(
         job,
         profile_name=profile_name,
         profile=profile,
@@ -4681,4 +4914,7 @@ async def run_job(
         odata_connect=odata_connect,
         control=control,
         resume_from=resume_from,
-    ).run()
+    )
+    if on_runner is not None:
+        on_runner(runner)
+    return await runner.run()

@@ -14,6 +14,7 @@ from rich.table import Table
 from typer.core import TyperGroup
 
 from d365tool.cli._common import ProfileOpt, console, fail, load_profile
+from d365tool.jobs import journal
 from d365tool.jobs.control import STALE_S, StoreRunControl, mark_interrupted, read_events
 from d365tool.jobs.execution import RunState
 from d365tool.oscompat import remove_tree
@@ -34,6 +35,18 @@ def runs(
     run_id: Annotated[int | None, typer.Argument(help="Show one run")] = None,
     profile: ProfileOpt = None,
     limit: Annotated[int, typer.Option(help="How many runs to list")] = 20,
+    show_trace: Annotated[
+        bool,
+        typer.Option(
+            "--trace",
+            help="With a job run: where it is or stopped (progress.json) and its latest "
+            "journal events (events.jsonl)",
+        ),
+    ] = False,
+    errors: Annotated[
+        bool, typer.Option("--errors", help="With --trace: only errors, retries and warnings")
+    ] = False,
+    last: Annotated[int, typer.Option("--last", help="With --trace: events to show")] = 30,
 ) -> None:
     """Show run history, or one run's summary and log folder."""
     name, _ = load_profile(profile)
@@ -108,6 +121,78 @@ def runs(
         console.print(f"Logs: {wr['log_dir']}", soft_wrap=True)
     if wr and r["status"] in ("failed", "interrupted", "running"):
         console.print(f"Resume with: d365 load --resume {run_id} --profile {name}")
+    if show_trace:
+        _print_trace(r, ctl, errors, last)
+
+
+def _run_folder(r: dict[str, Any], ctl: dict[str, Any] | None) -> Path | None:
+    detail: dict[str, Any] = {}
+    for raw in (ctl["detail"] if ctl else None, r.get("detail")):
+        try:
+            got = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        if isinstance(got, dict):
+            detail.update(got)
+    return Path(detail["log_dir"]) if detail.get("log_dir") else None
+
+
+def _print_trace(
+    r: dict[str, Any], ctl: dict[str, Any] | None, errors_only: bool, last: int
+) -> None:
+    folder = _run_folder(r, ctl)
+    if folder is None or not folder.is_dir():
+        console.print("This run has no run folder with a trace.")
+        return
+    prog = journal.read_progress(folder)
+    if prog:
+        t = Table(title="Where it is", show_header=False)
+        t.add_column(style="bold")
+        t.add_column()
+        cp = prog.get("last_checkpoint") or {}
+        t.add_row("Status", str(prog.get("status") or ""))
+        t.add_row("Updated", str(prog.get("updated_at") or ""))
+        t.add_row("Node", str(prog.get("current_node") or ""))
+        if prog.get("stage"):
+            t.add_row("Stage", str(prog["stage"]))
+        if cp:
+            extra = ", ".join(f"{k} {v}" for k, v in cp.items() if k not in ("key", "ts"))
+            t.add_row("Last checkpoint", f"{cp.get('key')} ({extra})" if extra else cp["key"])
+        for k in ("read", "written", "failed"):
+            t.add_row(f"Rows {k}", f"{prog.get('rows_' + k, 0):,}")
+        t.add_row("Retries", str(prog.get("retries", 0)))
+        err = prog.get("last_error")
+        if err:
+            what = err.get("where") or err.get("what") or ""
+            t.add_row("Last error", f"{what}: {err.get('message', '')}".strip(": "))
+            if err.get("request_id"):
+                t.add_row("Request id", str(err["request_id"]))
+        for w in prog.get("waiting_on") or []:
+            t.add_row("Waiting on", f"{w.get('what')} ({w.get('for_s')}s)")
+        console.print(t)
+    events, total = journal.read_events(folder, last=last, errors_only=errors_only)
+    what = "errors, retries and warnings" if errors_only else "events"
+    console.print(f"{total} {what} in {folder / journal.EVENTS}; the last {len(events)}:")
+    for e in events:
+        _print_journal_line(e)
+
+
+def _print_journal_line(e: dict[str, Any]) -> None:
+    parts = [str(e.get("ts", ""))[11:23], str(e.get("kind", ""))]
+    if e.get("node"):
+        parts.append(str(e["node"]))
+    if e.get("rows") is not None:
+        parts.append(f"{e['rows']}" + (f"/{e['total']}" if e.get("total") else "") + " rows")
+    for k in ("key", "what", "batch", "attempt", "status", "code", "delay_s"):
+        if e.get(k) is not None:
+            parts.append(f"{k}={e[k]}")
+    if e.get("message"):
+        parts.append(str(e["message"]))
+    if e.get("request_id"):
+        parts.append(f"request id {e['request_id']}")
+    console.print("  ".join(parts), markup=False, highlight=False, soft_wrap=True)
+    if e.get("traceback"):
+        console.print(str(e["traceback"]), markup=False, highlight=False, style="dim")
 
 
 class _RunsGroup(TyperGroup):

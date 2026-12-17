@@ -344,3 +344,41 @@ def test_live_fragments(client, owned):
 def test_report_json_outside_log_dir_is_not_required(client, tmp_path):
     rid = interrupted("job", "contoso-accounts", detail={"log_dir": str(Path(tmp_path, "nope"))})
     assert client.get(f"/runs/{rid}?profile=dev").status_code == 200
+
+
+def test_run_page_shows_the_trace_and_serves_its_files(client, tmp_path):
+    from d365tool.jobs import journal
+
+    folder = tmp_path / "run"
+    folder.mkdir()
+    run_id = interrupted("job", "contoso-accounts", {"log_dir": str(folder)})
+    j = journal.Journal(folder, run_id, job="contoso-accounts", profile="dev")
+    j.at("source:accounts/page:37")
+    j.checkpoint("source:accounts", {"done": False, "rows": 180000, "page": 36})
+    j.record(
+        "retry",
+        what="GET accounts",
+        attempt=1,
+        max=10,
+        delay_s=7.0,
+        status=429,
+        request_id="req-77",
+    )
+    try:
+        raise KeyError("name")
+    except KeyError as e:
+        j.error("source accounts", e)
+    j.close("failed")
+
+    t = client.get(f"/runs/{run_id}?profile=dev").text
+    trace = t.split('id="trace"', 1)[1]
+    assert "source:accounts/page:37" in trace and "rows 180000, page 36" in trace
+    assert "req-77" in trace and "Traceback" in trace and "KeyError" in trace
+    assert f'href="/runs/{run_id}/trace/events.jsonl?profile=dev"' in trace
+    errs = client.get(f"/runs/{run_id}?profile=dev&trace=errors").text.split('id="trace"', 1)[1]
+    assert "2 errors, retries and warnings" in errs and ">checkpoint<" not in errs
+
+    r = client.get(f"/runs/{run_id}/trace/events.jsonl?profile=dev")
+    assert r.status_code == 200 and r.text.count("\n") == 3
+    assert client.get(f"/runs/{run_id}/trace/progress.json?profile=dev").json()["retries"] == 1
+    assert client.get(f"/runs/{run_id}/trace/run.log?profile=dev").status_code == 404

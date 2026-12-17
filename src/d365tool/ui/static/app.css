@@ -1188,6 +1188,10 @@ a.badge:hover { text-decoration: none; filter: brightness(.97); }
 .run-errors { margin: 0; padding-left: 1.2rem; font-size: 12.5px; }
 .run-events td { font-size: 12.5px; }
 .run-events code { font-size: 12px; overflow-wrap: anywhere; }
+.trace-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3); margin-bottom: var(--s3); }
+.trace-head .seg a { height: 26px; padding: 0 8px; color: var(--fg-2); font-size: 12.5px; box-shadow: none; border: 0; }
+.trace-head .seg a[aria-current=true] { background: var(--surface); color: var(--fg); }
+.trace-where { margin-bottom: var(--s4); }
 details.run-raw > summary { cursor: pointer; list-style: none; }
 details.run-raw > summary::-webkit-details-marker { display: none; }
 details.run-raw[open] > summary { margin-bottom: var(--s2); }

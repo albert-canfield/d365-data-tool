@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -10,6 +11,7 @@ import yaml
 from pydantic import ValidationError
 from rich.markup import escape
 
+from d365tool.asyncutil import stop_on_terminate
 from d365tool.cli._common import ProfileOpt, console, fail, load_profile, make_client
 from d365tool.cli._common import run as arun
 from d365tool.config import Profile
@@ -19,6 +21,7 @@ from d365tool.jobs.runner import (
     LOCAL_ONLY_REPORT,
     JobRefused,
     JobReport,
+    JobRunner,
     RunOptions,
     preflight,
     run_job,
@@ -103,18 +106,33 @@ async def _run(
         if verbose:
             console.print(msg, style="dim", soft_wrap=True, markup=False, highlight=False)
 
+    runners: list[JobRunner] = []
+
+    def stop(why: str) -> None:
+        if runners:
+            runners[0].request_stop(why)
+
     with open_store(name) as store:
         async with make_client(prof) as client:
-            return await run_job(
-                job,
-                profile_name=name,
-                profile=prof,
-                store=store,
-                client=client,
-                options=opts,
-                on_event=event,
-                resume_from=resume_from,
-            )
+            with stop_on_terminate(stop):
+                try:
+                    return await run_job(
+                        job,
+                        profile_name=name,
+                        profile=prof,
+                        store=store,
+                        client=client,
+                        options=opts,
+                        on_event=event,
+                        resume_from=resume_from,
+                        on_runner=runners.append,
+                    )
+                except asyncio.CancelledError:
+                    # Cancelled after SIGTERM's grace time: the run ended interrupted.
+                    rep = runners[0].report if runners else None
+                    if rep is None:
+                        raise
+                    return rep
 
 
 def _exit(rep: JobReport) -> int:

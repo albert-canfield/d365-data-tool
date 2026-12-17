@@ -39,7 +39,7 @@ async def test_retry_after_is_capped_and_read_as_a_date(profile, tokens):
         assert (await c.whoami())["UserId"] == "u"
     assert sleeps[0] == MAX_RETRY_AFTER
     assert 25 <= sleeps[1] <= 31
-    assert sleeps[2] == 4.0  # unreadable: the backoff for the third attempt
+    assert 3.2 <= sleeps[2] <= 4.8  # unreadable: the backoff for the third attempt
 
 
 @respx.mock
@@ -50,7 +50,9 @@ async def test_a_5xx_storm_gives_up_after_the_retries(profile, tokens):
         with pytest.raises(DataverseError) as e:
             await c.whoami()
     assert e.value.status == 502 and route.call_count == 6
-    assert sleeps == [1.0, 2.0, 4.0, 8.0, 16.0]
+    # Exponential backoff with +/- 20 % jitter.
+    for got, base in zip(sleeps, [1.0, 2.0, 4.0, 8.0, 16.0], strict=True):
+        assert base * 0.8 <= got <= base * 1.2
 
 
 @respx.mock

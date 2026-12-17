@@ -13,6 +13,12 @@ mid-request) is therefore sent again, and that is safe:
 
 Not covered: message actions (assign, merge, setstate, ...) whose effect isn't idempotent,
 and creates whose primary key comes from the input or that were planned without a seed.
+
+Outages: a batch whose every record failed for want of the service (no reply, 408, 429,
+502-504) is sent again after waits of 15 s doubling to 2 min, for up to the client's
+`retry.outage_wait` seconds; only then is it held, and three such batches in a row stop the
+run (`ServiceUnavailable`, resumable). An unexpected error in a worker stops the other
+workers after their batch in flight and leaves the run interrupted (resumable).
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import getpass
 import hashlib
 import json
 import time
+import traceback
 import uuid
 import zlib
 from collections.abc import Awaitable, Callable
@@ -31,6 +38,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel
 
+from d365tool import trace
 from d365tool.client import DataverseClient, DataverseError
 from d365tool.config import Profile
 from d365tool.metadata.cache import MetadataCache
@@ -106,7 +114,7 @@ class ServiceUnavailable(WriteGuardError):
 
 # This many batches in a row failing only for want of the service stop the run.
 OUTAGE_BATCHES = 3
-OUTAGE_STATUS = {0, 429, 502, 503, 504}
+OUTAGE_STATUS = {0, 408, 429, 502, 503, 504}
 
 
 def _outage(outs: list[Outcome]) -> str | None:
@@ -817,6 +825,13 @@ async def _run(
         # Batches that failed only for want of the service, not yet recorded: recorded as
         # failed once a batch gets through, left for a resume when the run stops.
         held: list[tuple[int, list[Record], list[Outcome]]] = []
+        # Unexpected errors of a worker: the run ends interrupted (resumable).
+        crashed: list[Exception] = []
+        policy = getattr(client, "retry", None)
+        outage_waits = policy.outage_delays() if policy is not None else []
+        # Waits left in this outage, shared by the workers (so it lasts `outage_wait` in all).
+        budget = list(outage_waits)
+        pause = getattr(client, "pause", None) or sleep
 
         def settle(i: int, batch: list[Record], outs: list[Outcome]) -> None:
             nonlocal progress
@@ -828,6 +843,26 @@ async def _run(
                 f"concurrency limit {aimd.limit}"
             )
             logs.flush()
+            first = next((o for o in outs if o.result == "failed"), None)
+            trace.record(
+                "batch",
+                write_run=run_id,
+                batch=i,
+                rows=len(outs),
+                ok=len(outs) - failed,
+                failed=failed,
+                retries=max((o.retries for o in outs), default=0),
+                **(
+                    {
+                        "status": first.status,
+                        "code": first.code,
+                        "message": first.message[:300],
+                        "row": first.rec.row,
+                    }
+                    if first is not None
+                    else {}
+                ),
+            )
             progress += len(batch)
             if on_progress:
                 on_progress(progress, total)
@@ -856,8 +891,41 @@ async def _run(
                         return
                     if stop.is_set():
                         return
-                outs = await ex.run_batch(batch)
-                why = _outage(outs)
+                try:
+                    outs = await ex.run_batch(batch)
+                    why = _outage(outs)
+                    while why is not None and why != "no access token" and not stop.is_set():
+                        if not budget:
+                            break
+                        delay = budget.pop(0)
+                        logs.log(
+                            f"batch {i}: every record failed ({why}); the service looks "
+                            f"unavailable, trying the batch again in {delay:.0f}s"
+                        )
+                        logs.flush()
+                        trace.record(
+                            "outage_wait", write_run=run_id, batch=i, delay_s=delay, reason=why
+                        )
+                        with trace.waiting(f"write batch {i}: service unavailable ({why})"):
+                            await pause(delay)
+                        if gate is not None:
+                            try:
+                                await gate(i)
+                            except Exception as e:
+                                halted.append(e)
+                                stop.set()
+                                return
+                        outs = await ex.run_batch(batch)
+                        why = _outage(outs)
+                except Exception as e:
+                    crashed.append(e)
+                    logs.log(
+                        f"batch {i}: unexpected error {type(e).__name__}: {e}\n"
+                        + traceback.format_exc().rstrip()
+                    )
+                    logs.flush()
+                    stop.set()
+                    return
                 if why is not None:
                     held.append((i, batch, outs))
                     logs.log(f"batch {i}: every record failed ({why})")
@@ -873,12 +941,16 @@ async def _run(
                             )
                         stop.set()
                     continue
+                # The service answers again: a later outage gets the whole wait again.
+                budget[:] = outage_waits
                 while held:
                     settle(*held.pop(0))
                 settle(i, batch, outs)
 
         n_workers = max(1, min(aimd.maximum, queue.qsize()))
         await asyncio.gather(*(worker() for _ in range(n_workers)))
+        if crashed:
+            raise crashed[0]
         if not halted:
             while held:
                 settle(*held.pop(0))

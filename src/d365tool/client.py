@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import unquote
@@ -14,27 +16,87 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
-from d365tool import runas, writeguard
+from d365tool import runas, trace, writeguard
 from d365tool.auth import TokenProvider, build_token_provider
 from d365tool.config import ConfigError, Profile, ProfileKind, RunAs
 from d365tool.fetchpaging import PagingLimitError, page_size_of, stopped_at_legacy_limit
 
 API_PATH = "/api/data/v9.2/"
 RETRY_STATUS = {429, 503}
-TRANSIENT_STATUS = {500, 502, 504}
+TRANSIENT_STATUS = {408, 500, 502, 504}
 PAGING_COOKIE_KEY = "@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"
 MORE_RECORDS_KEY = "@Microsoft.Dynamics.CRM.morerecords"
 FETCH_TOP_MAX = 5000
 # Service protection asks for waits of up to five minutes.
 MAX_RETRY_AFTER = 300.0
+# Words in a sign-in error that point at the network rather than at the credentials.
+_NETWORK_WORDS = (
+    "timed out",
+    "timeout",
+    "temporarily",
+    "network",
+    "connection",
+    "name resolution",
+    "nodename",
+    "unreachable",
+    "reset by peer",
+)
+
+
+@dataclass
+class RetryPolicy:
+    """How hard a client keeps trying.
+
+    Per request: a 429 is retried up to `max_throttle_retries` times, waiting what its
+    Retry-After says; 5xx, 408, timeouts and dropped connections up to `max_retries` times
+    with exponential backoff (`base_delay` doubled per attempt, at most `max_delay`, each
+    wait varied by +/- `jitter` so concurrent requests don't retry in step); a 401 gets a
+    fresh token. `outage_wait` is for the job runner and the write engine: how long (in
+    summed waits) a source page or a write batch is tried again while the service stays
+    unreachable, before the run stops (resumable)."""
+
+    max_retries: int = 5
+    max_throttle_retries: int = 10
+    base_delay: float = 1.0
+    max_delay: float = 30.0
+    jitter: float = 0.2
+    outage_wait: float = 600.0
+
+    def backoff(self, attempt: int) -> float:
+        delay = min(self.base_delay * 2.0**attempt, self.max_delay)
+        if self.jitter > 0:
+            delay *= random.uniform(1.0 - self.jitter, 1.0 + self.jitter)
+        return round(min(delay, self.max_delay), 3)
+
+    def outage_delays(self) -> list[float]:
+        """The waits between outage retries (15 s, doubling up to 2 min) within
+        `outage_wait`."""
+        out: list[float] = []
+        total, step = 0.0, 15.0
+        while total + step <= self.outage_wait:
+            out.append(step)
+            total += step
+            step = min(step * 2, 120.0)
+        if self.outage_wait - total >= 1.0:
+            out.append(round(self.outage_wait - total, 3))
+        return out
 
 
 class DataverseError(Exception):
-    def __init__(self, status: int, code: str | None, message: str, url: str = ""):
+    def __init__(
+        self,
+        status: int,
+        code: str | None,
+        message: str,
+        url: str = "",
+        request_id: str | None = None,
+    ):
         self.status = status
         self.code = code
         self.message = message
         self.url = url
+        # The service's id of the request (x-ms-service-request-id), for support cases.
+        self.request_id = request_id
         super().__init__(f"HTTP {status} {code or ''}: {message}".replace("  ", " "))
 
 
@@ -49,6 +111,15 @@ class TokenError(DataverseError):
             f"could not get an access token for {env}: {why or type(cause).__name__}. "
             "Sign in again (or fix the profile's credentials), then resume the run",
         )
+
+
+def is_transient(e: BaseException) -> bool:
+    """Whether a request failed for want of the service (worth trying again later)."""
+    if isinstance(e, TokenError):
+        return False
+    if isinstance(e, DataverseError):
+        return e.status == 0 or e.status in RETRY_STATUS or e.status in TRANSIENT_STATUS
+    return isinstance(e, httpx.TransportError)
 
 
 def _host(url: str) -> str:
@@ -70,7 +141,9 @@ def parse_error(resp: httpx.Response) -> DataverseError:
         message = err.get("message") or message
     except (ValueError, AttributeError):
         pass
-    return DataverseError(resp.status_code, code, message, str(resp.request.url))
+    return DataverseError(
+        resp.status_code, code, message, str(resp.request.url), trace.request_id(resp)
+    )
 
 
 class DataverseClient:
@@ -92,6 +165,8 @@ class DataverseClient:
         self.base_url = profile.url.rstrip("/") + API_PATH
         self._tokens = token_provider or build_token_provider(profile)
         self._max_retries = max_retries
+        # A client made not to retry (max_retries=0) does not wait out outages either.
+        self.retry = RetryPolicy(max_retries=max_retries, outage_wait=600.0 if max_retries else 0.0)
         self._page_size = page_size
         self._sleep = sleep
         # Called as on_retry(status, delay_seconds) before each retry sleep; status 0 means
@@ -125,20 +200,37 @@ class DataverseClient:
         if close:
             await close()
 
+    def set_retry(self, policy: RetryPolicy) -> None:
+        self.retry = policy
+        self._max_retries = policy.max_retries
+
     async def _token(self) -> str:
-        """A bearer token; a sign-in that fails (expired credentials, no network to the
-        identity provider, a revoked secret) is retried once, then raised as TokenError."""
-        for attempt in range(2):
+        """A bearer token. A sign-in that fails (expired credentials, a revoked secret) is
+        retried once; one that fails for the network (no route to the identity provider, a
+        timeout) up to `max_retries` times with backoff. Then it is raised as TokenError."""
+        attempt = 0
+        while True:
             try:
-                return str(await self._tokens.get_token())
+                with trace.waiting(f"access token for {_host(self.profile.url)}"):
+                    return str(await self._tokens.get_token())
             except (asyncio.CancelledError, ConfigError):
                 raise
             except Exception as e:  # noqa: BLE001 - every credential library has its own
-                if attempt == 0:
-                    await self._sleep(1.0)
-                    continue
-                raise TokenError(_host(self.profile.url), e) from e
-        raise AssertionError("unreachable")
+                limit = max(1, self._max_retries) if _network_error(e) else 1
+                if attempt >= limit:
+                    raise TokenError(_host(self.profile.url), e) from e
+                delay = 1.0 if attempt == 0 else self.retry.backoff(attempt)
+                attempt += 1
+                trace.record(
+                    "retry",
+                    what="access token",
+                    attempt=attempt,
+                    max=limit,
+                    delay_s=delay,
+                    error=type(e).__name__,
+                    message=_first_line(e),
+                )
+                await self._sleep(delay)
 
     async def run_as(self) -> runas.Caller | None:
         """The user this client's requests act on behalf of (the profile's Run as), with
@@ -281,7 +373,9 @@ class DataverseClient:
         caller = await self.run_as() if act_as and not runas.has_caller_header(headers) else None
         acting = caller.headers() if caller else {}
         attempt = 0
-        refreshed = False
+        throttled = 0
+        refreshes = 0
+        what = f"{method} {trace.short_path(path)}"
         while True:
             hdrs = {
                 "Authorization": f"Bearer {await self._token()}",
@@ -290,40 +384,105 @@ class DataverseClient:
                 **(headers or {}),
             }
             try:
-                resp = await self._http.request(
-                    method, path, params=params, json=json, content=content, headers=hdrs
-                )
+                with trace.waiting(what):
+                    resp = await self._http.request(
+                        method, path, params=params, json=json, content=content, headers=hdrs
+                    )
             except (httpx.TransportError, httpx.TimeoutException) as e:
+                why = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
                 if attempt >= self._max_retries:
+                    trace.record(
+                        "request_failed",
+                        what=what,
+                        attempts=attempt + throttled + 1,
+                        status=0,
+                        error=type(e).__name__,
+                        message=why[:500],
+                    )
                     raise DataverseError(0, "TransportError", str(e) or type(e).__name__) from e
-                delay = min(2.0**attempt, 30.0)
-                if self.on_retry:
-                    self.on_retry(0, delay)
-                await self._sleep(delay)
+                delay = self.retry.backoff(attempt + throttled)
                 attempt += 1
+                await self._retry_wait(what, 0, delay, attempt, self._max_retries, why, None)
                 continue
             if resp.status_code < 400:
                 return resp
-            if resp.status_code == 401 and not refreshed:
-                refreshed = True
+            if resp.status_code == 401 and refreshes < 2:
+                # The token expired mid-run (or was revoked): get a new one and try again.
+                refreshes += 1
                 invalidate = getattr(self._tokens, "invalidate", None)
                 if invalidate:
                     invalidate()
+                trace.record(
+                    "token_refresh", what=what, status=401, request_id=trace.request_id(resp)
+                )
                 continue
+            throttle = resp.status_code == 429
+            limit = self._max_throttle_retries() if throttle else self._max_retries
+            done = throttled if throttle else attempt
             retryable = resp.status_code in RETRY_STATUS or resp.status_code in TRANSIENT_STATUS
-            if retryable and attempt < self._max_retries:
+            err = parse_error(resp)
+            if retryable and done < limit:
                 delay = _retry_after(resp)
                 if delay is None:
-                    delay = min(2.0**attempt, 30.0)
-                if self.on_retry:
-                    self.on_retry(resp.status_code, delay)
-                await self._sleep(delay)
-                attempt += 1
+                    delay = self.retry.backoff(attempt + throttled)
+                if throttle:
+                    throttled += 1
+                else:
+                    attempt += 1
+                await self._retry_wait(
+                    what, resp.status_code, delay, done + 1, limit, err.message, err
+                )
                 continue
-            err = parse_error(resp)
             if caller is not None:
                 err = _explained(err, caller)
+            if attempt or throttled or err.status >= 500 or err.status in (401, 403):
+                # Answers such as 404 or 400 are the caller's to judge (an expected miss,
+                # a row error); a run that fails on one records it as its error.
+                trace.record(
+                    "request_failed",
+                    what=what,
+                    attempts=attempt + throttled + 1,
+                    status=err.status,
+                    code=err.code,
+                    message=err.message[:500],
+                    request_id=err.request_id,
+                )
             raise err
+
+    def _max_throttle_retries(self) -> int:
+        if not self._max_retries:
+            return 0
+        return max(self.retry.max_throttle_retries, self._max_retries)
+
+    async def _retry_wait(
+        self,
+        what: str,
+        status: int,
+        delay: float,
+        attempt: int,
+        limit: int,
+        message: str,
+        err: DataverseError | None,
+    ) -> None:
+        if self.on_retry:
+            self.on_retry(status, delay)
+        trace.record(
+            "retry",
+            what=what,
+            status=status,
+            attempt=attempt,
+            max=limit,
+            delay_s=delay,
+            code=err.code if err else None,
+            message=message[:300],
+            request_id=err.request_id if err else None,
+        )
+        with trace.waiting(f"{what}: waiting {delay:.1f}s before retry {attempt}/{limit}"):
+            await self._sleep(delay)
+
+    async def pause(self, seconds: float) -> None:
+        """Sleep with the client's sleep (the outage waits of the runner and the engine)."""
+        await self._sleep(seconds)
 
     async def get(
         self,
@@ -449,7 +608,21 @@ def _explained(err: DataverseError, caller: runas.Caller) -> DataverseError:
     message = runas.explain(err.status, err.code, err.message, caller)
     if message is None:
         return err
-    return DataverseError(err.status, err.code, message, err.url)
+    return DataverseError(err.status, err.code, message, err.url, err.request_id)
+
+
+def _network_error(e: BaseException) -> bool:
+    if isinstance(e, OSError | httpx.TransportError | TimeoutError):
+        return True
+    if type(e).__name__ in ("ServiceRequestError", "ServiceRequestTimeoutError"):
+        return True
+    text = str(e).lower()
+    return any(w in text for w in _NETWORK_WORDS)
+
+
+def _first_line(e: BaseException) -> str:
+    text = str(e).strip()
+    return (text.splitlines()[0][:300] if text else "") or type(e).__name__
 
 
 def _extract_cookie(raw: str | None) -> str | None:

@@ -918,7 +918,7 @@ async def test_429_retry_after_seconds_and_http_date(router):
         pages = [p async for p in c.iter_pages("items")]
         assert c.retries == 3
     assert pages == [[{"number": "1"}]]
-    assert waits[0] == 7 and 25 <= waits[1] <= 30 and waits[2] == 4.0
+    assert waits[0] == 7 and 25 <= waits[1] <= 30 and 3.2 <= waits[2] <= 4.8  # +/- 20 % jitter
 
 
 def test_retry_after_parsing():
