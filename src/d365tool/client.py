@@ -14,9 +14,9 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
-from d365tool import writeguard
+from d365tool import runas, writeguard
 from d365tool.auth import TokenProvider, build_token_provider
-from d365tool.config import ConfigError, Profile
+from d365tool.config import ConfigError, Profile, ProfileKind, RunAs
 from d365tool.fetchpaging import PagingLimitError, page_size_of, stopped_at_legacy_limit
 
 API_PATH = "/api/data/v9.2/"
@@ -97,6 +97,9 @@ class DataverseClient:
         # Called as on_retry(status, delay_seconds) before each retry sleep; status 0 means
         # a transport error. Used by the write engine for throttle accounting.
         self.on_retry: Callable[[int, float], None] | None = None
+        # Run as (profile.impersonate), resolved on the first request.
+        self._caller: runas.Caller | None = None
+        self._caller_lock = asyncio.Lock()
         self._http = httpx.AsyncClient(
             base_url=self.base_url,
             http2=http2,
@@ -137,6 +140,49 @@ class DataverseClient:
                 raise TokenError(_host(self.profile.url), e) from e
         raise AssertionError("unreachable")
 
+    async def run_as(self) -> runas.Caller | None:
+        """The user this client's requests act on behalf of (the profile's Run as), with
+        the Microsoft Entra object id looked up once when the profile has none cached."""
+        ra = self.profile.impersonate
+        if ra is None or self.profile.kind != ProfileKind.DATAVERSE:
+            return None
+        if self._caller is not None:
+            return self._caller
+        async with self._caller_lock:
+            if self._caller is None:
+                oid = ra.object_id
+                if not oid:
+                    oid = await self._run_as_object_id(ra)
+                self._caller = runas.caller_of(ra, oid)
+        return self._caller
+
+    async def _run_as_object_id(self, ra: RunAs) -> str | None:
+        try:
+            u = await self.get(
+                f"systemusers({ra.id})",
+                {"$select": "fullname,isdisabled,azureactivedirectoryobjectid"},
+                act_as=False,
+            )
+        except DataverseError as e:
+            if e.status == 404:
+                raise DataverseError(
+                    404,
+                    "RunAsUserMissing",
+                    f"this connection acts as {ra.label} ({ra.id}), but that user no longer "
+                    "exists in the environment; change or clear Run as on the Environments page",
+                    e.url,
+                ) from None
+            raise
+        if u.get("isdisabled"):
+            raise DataverseError(
+                403,
+                "RunAsUserDisabled",
+                f"this connection acts as {ra.label} ({ra.id}), but that user is disabled; "
+                "enable it or change Run as on the Environments page",
+            )
+        oid = u.get("azureactivedirectoryobjectid")
+        return str(oid).lower() if oid else None
+
     def _prefer(self) -> str:
         return f'odata.include-annotations="*",odata.maxpagesize={self._page_size}'
 
@@ -148,8 +194,13 @@ class DataverseClient:
         params: dict[str, Any] | None = None,
         json: Any = None,
         headers: dict[str, str] | None = None,
+        act_as: bool = True,
     ) -> httpx.Response:
-        return await self._send(method, path, params=params, json=json, headers=headers)
+        """`act_as=False` sends the request as the signed-in user even when the profile has
+        Run as set."""
+        return await self._send(
+            method, path, params=params, json=json, headers=headers, act_as=act_as
+        )
 
     async def request_raw(
         self,
@@ -159,9 +210,12 @@ class DataverseClient:
         content: bytes,
         headers: dict[str, str],
         params: dict[str, Any] | None = None,
+        act_as: bool = True,
     ) -> httpx.Response:
         """Like `request`, with a pre-encoded body (e.g. multipart `$batch`)."""
-        return await self._send(method, path, params=params, content=content, headers=headers)
+        return await self._send(
+            method, path, params=params, content=content, headers=headers, act_as=act_as
+        )
 
     async def post_batch(
         self, body: bytes, boundary: str, headers: dict[str, str] | None = None
@@ -172,7 +226,10 @@ class DataverseClient:
             "Prefer": "odata.continue-on-error",
             **(headers or {}),
         }
-        return await self.request_raw("POST", "$batch", content=body, headers=hdrs)
+        # Parts that name their own caller aren't overridden by the profile's Run as.
+        low = body.lower()
+        own = b"\ncallerobjectid:" in low or b"\nmscrmcallerid:" in low
+        return await self.request_raw("POST", "$batch", content=body, headers=hdrs, act_as=not own)
 
     async def invoke_bound_action(
         self,
@@ -208,6 +265,7 @@ class DataverseClient:
         json: Any = None,
         content: bytes | None = None,
         headers: dict[str, str] | None = None,
+        act_as: bool = True,
     ) -> httpx.Response:
         body = content if content is not None else _json_bytes(json)
         why = writeguard.refusal(
@@ -219,12 +277,16 @@ class DataverseClient:
         )
         if why:
             raise DataverseError(403, writeguard.CODE, why, path)
+        # A request that names its own caller (a destination's options.impersonate) wins.
+        caller = await self.run_as() if act_as and not runas.has_caller_header(headers) else None
+        acting = caller.headers() if caller else {}
         attempt = 0
         refreshed = False
         while True:
             hdrs = {
                 "Authorization": f"Bearer {await self._token()}",
                 "Prefer": self._prefer(),
+                **acting,
                 **(headers or {}),
             }
             try:
@@ -258,19 +320,25 @@ class DataverseClient:
                 await self._sleep(delay)
                 attempt += 1
                 continue
-            raise parse_error(resp)
+            err = parse_error(resp)
+            if caller is not None:
+                err = _explained(err, caller)
+            raise err
 
     async def get(
         self,
         path: str,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        *,
+        act_as: bool = True,
     ) -> dict[str, Any]:
-        resp = await self.request("GET", path, params=params, headers=headers)
+        resp = await self.request("GET", path, params=params, headers=headers, act_as=act_as)
         return resp.json() if resp.content else {}
 
-    async def whoami(self) -> dict[str, Any]:
-        return await self.get("WhoAmI")
+    async def whoami(self, *, act_as: bool = True) -> dict[str, Any]:
+        """WhoAmI: the user requests act as; `act_as=False` for the signed-in user."""
+        return await self.get("WhoAmI", act_as=act_as)
 
     async def iter_pages(
         self, path: str, params: dict[str, Any] | None = None
@@ -375,6 +443,13 @@ class DataverseClient:
                 return
             cookie = _extract_cookie(data.get(PAGING_COOKIE_KEY))
             page += 1
+
+
+def _explained(err: DataverseError, caller: runas.Caller) -> DataverseError:
+    message = runas.explain(err.status, err.code, err.message, caller)
+    if message is None:
+        return err
+    return DataverseError(err.status, err.code, message, err.url)
 
 
 def _extract_cookie(raw: str | None) -> str | None:

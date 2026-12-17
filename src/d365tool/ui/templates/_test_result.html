@@ -2,4 +2,5 @@
   Connected as <strong>{{ info.fullname or '?' }}</strong>
   &middot; business unit {{ info.business_unit or info.business_unit_id or '?' }}
   &middot; org {{ info.organization or info.organization_id or '?' }}
+  {% if info.acting_as %}<br>Acting as <strong>{{ info.acting_as }}</strong> (Run as): requests on their behalf work.{% endif %}
 </div>

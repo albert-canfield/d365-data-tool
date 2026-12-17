@@ -92,6 +92,14 @@ def profile_from_form(
     if data["retention_days"] < 1:
         raise ValueError("Keep run history for: at least 1 day.")
     data["allow_writes"] = existing.allow_writes if existing else False
+    # Run as is set on its own (System Administrators only) and belongs to one environment.
+    if (
+        existing is not None
+        and existing.impersonate is not None
+        and kind == ProfileKind.DATAVERSE
+        and data.get("url", "").rstrip("/").lower() == existing.url.lower()
+    ):
+        data["impersonate"] = existing.impersonate
 
     secrets_out: list[tuple[str, str]] = []
     if auth in NEEDS_APP and not (data["tenant"] and data["client_id"]):

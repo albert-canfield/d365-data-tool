@@ -177,6 +177,8 @@ class RunResult(BaseModel):
     throttle_wait_s: float
     peak_concurrency: int
     fallback_to_batch: list[str]
+    # The user the writes acted as (`{"id", "name"}`): options.impersonate or Run as.
+    acting_as: dict[str, str] | None = None
 
     @property
     def written(self) -> int:
@@ -498,7 +500,7 @@ async def _impersonation(
         caller = await resolve_caller(text, query)
     except ImpersonationError as e:
         raise WriteSpecError(str(e)) from None
-    me = await client.whoami()
+    me = await client.whoami(act_as=False)
     uid = str(me.get("UserId") or "")
     if uid:
         try:
@@ -655,6 +657,8 @@ async def execute_plan(
             f"max_errors={max_errors}; nothing written"
         )
     data = _unpack(row["records"])
+    # A Run as user that is gone or disabled fails here, before a run is recorded.
+    await client.run_as()
     run_id = store.start_run("load", plan.entity)
     if not store.claim_plan(plan_id, run_id):
         store.finish_run(run_id, "failed", detail="plan already claimed")
@@ -708,6 +712,7 @@ async def resume_run(
     plan = load_plan(store, wr["plan_id"])
     row = store.get_plan(wr["plan_id"])
     assert row is not None
+    await client.run_as()
     store.reopen_run(run_id)
     return await _run(
         store,
@@ -747,8 +752,10 @@ async def _run(
     logs = RunLogs(folder, run_id, plan.profile, plan.entity, data["columns"])
     aimd = AIMD.from_option(spec.options.concurrency)
     headers = spec.bypass_headers()
-    if plan.caller is not None:
-        headers.update(plan.caller.headers())
+    # options.impersonate, else the profile's Run as; batch parts carry it too.
+    caller = plan.caller or await client.run_as()
+    if caller is not None:
+        headers.update(caller.headers())
     ex = Executor(
         client,
         target,
@@ -756,7 +763,7 @@ async def _run(
         headers,
         sleep=sleep,
         log=logs.log,
-        caller=plan.caller,
+        caller=caller,
         elastic=plan.elastic,
     )
     prev_hook = client.on_retry
@@ -788,8 +795,8 @@ async def _run(
                 f"in {len(batches)} batches, batch size {spec.options.batch_size}, "
                 f"concurrency {spec.options.concurrency}, errors {spec.errors.mode}"
             )
-            if plan.caller is not None:
-                logs.log(f"writing as {plan.caller.label}")
+            if caller is not None:
+                logs.log(f"writing as {caller.label}")
             _log_issues(store, logs, run_id, rows, data, spec.action, redirect)
         total = sum(len(b) for b in batches)
         progress = sum(len(b) for i, b in enumerate(batches) if i in done)
@@ -906,6 +913,9 @@ async def _run(
             throttle_wait_s=round(ex.throttle_wait, 3),
             peak_concurrency=aimd.peak,
             fallback_to_batch=sorted(a.value for a in ex.use_batch),
+            acting_as={"id": caller.systemuserid, "name": caller.fullname or caller.systemuserid}
+            if caller is not None
+            else None,
         )
         summary = {
             "job": spec.job or plan.entity,
@@ -926,8 +936,8 @@ async def _run(
             "entity": plan.entity,
             "action": plan.action.value,
         }
-        if plan.caller is not None:
-            summary["impersonated_user"] = plan.caller.label
+        if caller is not None:
+            summary["impersonated_user"] = caller.label
         logs.log(f"finished: {status}; {json.dumps({k: v for k, v in counts.items()})}")
         logs.write_summary(summary)
         logs.close()

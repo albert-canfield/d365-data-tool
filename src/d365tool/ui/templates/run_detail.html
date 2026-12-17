@@ -25,6 +25,8 @@
     {% if summary %}{% for k, v in (summary.counts or {}).items() | sort %}<div class="stat"><span class="v">{{ v }}</span><span class="k">{{ k }}</span></div>{% endfor %}
     {% if summary.requests is defined %}<div class="stat"><span class="v">{{ summary.requests }}</span><span class="k">requests</span></div>{% endif %}{% endif %}
   </div>
+  {% set acting = (rdetail or {}).get('acting_as') or (summary.acting_as if summary else None) %}
+  {% if acting %}<p class="runas-line"><span class="badge runas" title="Requests acted on behalf of {{ acting.name }} ({{ acting.id }})">{{ icon('user') }}<span>Runs as {{ acting.name }}</span></span> <small class="muted">{{ acting.id }}</small></p>{% endif %}
 </div>
 {% if stats %}<div class="card rstats-card">{% include "_run_stats.html" %}</div>{% endif %}
 {% include "_run_live.html" %}

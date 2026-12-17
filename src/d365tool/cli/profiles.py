@@ -13,6 +13,7 @@ from d365tool.config import (
     ConfigError,
     Profile,
     ProfileKind,
+    RunAs,
     load_profiles,
     profiles_path,
     save_profiles,
@@ -129,12 +130,16 @@ def list_() -> None:
     if not profiles:
         console.print("No profiles. Add one with `d365 profile add`.")
         return
-    table = Table("Name", "Kind", "URL", "Auth", "Writes")
+    run_as = any(p.impersonate for p in profiles.values())
+    table = Table("Name", "Kind", "URL", "Auth", "Writes", *(["Runs as"] if run_as else []))
     for n, p in profiles.items():
         url = p.url
         if p.kind == ProfileKind.BC:
             url = f"{p.url} ({p.tenant}/{p.environment}{'/' + p.company if p.company else ''})"
-        table.add_row(n, p.kind.value, url, p.auth.value, "yes" if p.allow_writes else "no")
+        row = [n, p.kind.value, url, p.auth.value, "yes" if p.allow_writes else "no"]
+        if run_as:
+            row.append(p.impersonate.label if p.impersonate else "")
+        table.add_row(*row)
     console.print(table)
 
 
@@ -158,21 +163,105 @@ def set_(
         typer.Option("--allow-writes/--read-only", help="Turn writes on or off"),
     ] = None,
     url: Annotated[str | None, typer.Option(help="Environment URL")] = None,
+    impersonate: Annotated[
+        str | None,
+        typer.Option(
+            help="Run as: act on behalf of this system user (a systemuserid, or email:, "
+            "domainname: or fullname: and a value). System Administrators only."
+        ),
+    ] = None,
+    no_impersonate: Annotated[
+        bool, typer.Option("--no-impersonate", help="Run as the signed-in user again")
+    ] = False,
 ) -> None:
     """Change settings on an existing profile."""
     profiles = _load()
     if name not in profiles:
         raise fail(f"No profile named '{name}'.")
+    if impersonate and no_impersonate:
+        raise fail("Pass --impersonate or --no-impersonate, not both.")
     changes = {k: v for k, v in {"allow_writes": allow_writes, "url": url}.items() if v is not None}
-    if not changes:
-        raise fail("Nothing to change; pass --allow-writes, --read-only or --url.")
+    if url is not None and url.rstrip("/").lower() != profiles[name].url.lower():
+        changes["impersonate"] = None
+    run_as_change = impersonate is not None or no_impersonate
+    if not changes and not run_as_change:
+        raise fail(
+            "Nothing to change; pass --allow-writes, --read-only, --url, --impersonate or "
+            "--no-impersonate."
+        )
     try:
-        profiles[name] = Profile.model_validate(profiles[name].model_dump() | changes)
+        new = Profile.model_validate(profiles[name].model_dump() | changes)
     except ValueError as e:
         raise fail(str(e)) from e
+    if run_as_change:
+        new = new.model_copy(update={"impersonate": _run_as_change(name, new, impersonate)})
+    profiles[name] = new
     save_profiles(profiles)
-    writes = "on" if profiles[name].allow_writes else "off"
-    console.print(f"Updated profile [bold]{name}[/bold] (writes {writes}).")
+    writes = "on" if new.allow_writes else "off"
+    runs_as = f", runs as {new.impersonate.label}" if new.impersonate else ""
+    console.print(f"Updated profile [bold]{name}[/bold] (writes {writes}{runs_as}).")
+
+
+def _run_as_change(name: str, prof: Profile, text: str | None) -> RunAs | None:
+    """Check the signed-in user is a System Administrator, then find the user (None to
+    clear)."""
+    from d365tool import runas
+    from d365tool.cli._common import make_client, run
+
+    if prof.kind != ProfileKind.DATAVERSE:
+        raise fail("Run as (--impersonate) applies to Dataverse profiles only.")
+    if prof.from_env:
+        raise fail("This profile comes from environment variables; set it there.")
+
+    async def go() -> tuple[runas.SignedIn, RunAs | None]:
+        async with make_client(runas.plain_profile(prof)) as client:
+            me = await runas.require_admin(client)
+            return me, (await runas.find_user(client, text) if text else None)
+
+    try:
+        me, user = run(go())
+    except runas.RunAsError as e:
+        raise fail(str(e)) from None
+    runas.record_change(name, user, me)
+    return user
+
+
+@app.command("users")
+def users(
+    name: Annotated[str, typer.Argument(help="Dataverse profile")],
+    search: Annotated[
+        str | None, typer.Option(help="Part of the name, domain name or email")
+    ] = None,
+    top: Annotated[int, typer.Option(help="At most this many users", min=1, max=500)] = 50,
+) -> None:
+    """List enabled system users (for --impersonate); application users are marked."""
+    from d365tool import runas
+    from d365tool.cli._common import make_client, run
+
+    profiles = _load()
+    if name not in profiles:
+        raise fail(f"No profile named '{name}'.")
+    prof = profiles[name]
+    if prof.kind != ProfileKind.DATAVERSE:
+        raise fail("Listing users applies to Dataverse profiles only.")
+
+    async def go() -> list[dict]:
+        async with make_client(runas.plain_profile(prof)) as client:
+            return await runas.search_users(client, search or "", top)
+
+    rows = run(go())
+    if not rows:
+        console.print("No enabled users match.")
+        return
+    table = Table("Name", "Sign-in name", "Type", "systemuserid")
+    current = prof.impersonate.id if prof.impersonate else None
+    for u in rows:
+        kind = "application user" if u["app"] else "user"
+        mark = " (runs as)" if u["id"] == current else ""
+        table.add_row(u["name"] + mark, u["login"], kind, u["id"])
+    console.print(table)
+    if len(rows) >= top:
+        console.print(f"The first {top} by name; narrow it with --search.")
 
 
 @app.command("remove")

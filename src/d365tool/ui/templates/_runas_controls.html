@@ -1,0 +1,18 @@
+{# Run as controls for `n` (profile `p`): the user search and "run as myself" for a System Administrator (`ra_me`), else why they are locked. #}
+{% from "_ui.html" import icon %}
+<div id="runas-access">
+{% if check_error %}
+<p class="muted runas-lock">{{ icon('lock') }}<span>Can't change Run as until your role on this environment is checked: {{ check_error }}</span></p>
+{% elif not ra_me or not ra_me.admin %}
+<p class="muted runas-lock">{{ icon('lock') }}<span>{{ ra_me.lock_reason if ra_me else 'Only a System Administrator on this environment can change Run as.' }}</span></p>
+{% else %}
+<p class="muted runas-lock">{{ icon('shield') }}<span>You're a System Administrator here{{ ' (through ' ~ ra_me.via ~ ')' if ra_me.via and ra_me.via != 'role' }}, so you can change it.</span></p>
+<div class="runas-pick">
+  <label for="runas-q">Find a user
+    <input id="runas-q" type="search" name="q" placeholder="Name, domain name or email" autocomplete="off" spellcheck="false"
+      hx-get="/connections/{{ n | urlencode }}/runas/users" hx-trigger="input changed delay:300ms, search, focus once" hx-target="#runas-users"></label>
+  {% if p.impersonate %}<button type="button" class="secondary" hx-post="/connections/{{ n | urlencode }}/runas/clear" hx-target="#runas" hx-swap="outerHTML">{{ icon('x') }} Run as myself</button>{% endif %}
+</div>
+<div id="runas-users" aria-live="polite"></div>
+{% endif %}
+</div>

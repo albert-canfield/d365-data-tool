@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import uuid
 from enum import StrEnum
 from pathlib import Path
 
@@ -43,6 +44,38 @@ class ConfigError(Exception):
     pass
 
 
+class RunAs(BaseModel):
+    """The system user a Dataverse connection acts on behalf of (set by a System
+    Administrator). `name` and `object_id` are cached when it is set."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    name: str | None = None
+    # Microsoft Entra object id (sent as CallerObjectId); without it MSCRMCallerID is used.
+    object_id: str | None = None
+    application_user: bool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_id(cls, data: object) -> object:
+        return {"id": data} if isinstance(data, str) else data
+
+    @field_validator("id", "object_id")
+    @classmethod
+    def _guid(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        try:
+            return str(uuid.UUID(str(v).strip().strip("{}")))
+        except ValueError:
+            raise ValueError(f"impersonate: {v!r} is not a GUID") from None
+
+    @property
+    def label(self) -> str:
+        return self.name or self.id
+
+
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -74,6 +107,8 @@ class Profile(BaseModel):
     cross_company: bool = False
     # Browser / device-code sign-in: the account (user name) whose saved sign-in to reuse.
     account: str | None = None
+    # Dataverse: every request acts on behalf of this system user ("Run as").
+    impersonate: RunAs | None = None
     # Set for profiles built from environment variables; never written to profiles.yaml.
     from_env: bool = Field(default=False, exclude=True)
     client_secret: SecretStr | None = Field(default=None, exclude=True, repr=False)
@@ -104,6 +139,8 @@ class Profile(BaseModel):
             raise ValueError("environment and api apply to bc profiles only")
         if self.cross_company and self.kind != ProfileKind.FO:
             raise ValueError("cross_company applies to fo profiles only")
+        if self.impersonate is not None and self.kind != ProfileKind.DATAVERSE:
+            raise ValueError("impersonate applies to dataverse profiles only")
         return self
 
     @property
@@ -159,6 +196,7 @@ _ENV_FIELDS = {
     "ALLOW_WRITES": "allow_writes",
     "RETENTION_DAYS": "retention_days",
     "MULTIPLEX": "multiplex",
+    "IMPERSONATE": "impersonate",
 }
 
 

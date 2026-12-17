@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import Route
 
-from d365tool import auth
+from d365tool import auth, runas
 from d365tool.config import (
     KIND_LABELS,
     ConfigError,
@@ -64,6 +64,10 @@ class Connections:
             Route("/connections/{name}/delete", self.delete, methods=["POST"]),
             Route("/connections/{name}/writes/confirm", self.writes_confirm),
             Route("/connections/{name}/writes", self.writes, methods=["POST"]),
+            Route("/connections/{name}/runas/access", self.runas_access),
+            Route("/connections/{name}/runas/users", self.runas_users),
+            Route("/connections/{name}/runas", self.runas_set, methods=["POST"]),
+            Route("/connections/{name}/runas/clear", self.runas_set, methods=["POST"]),
             Route("/data-connections/new", self.dc_new),
             Route("/data-connections/save", self.dc_save, methods=["POST"]),
             Route("/data-connections/{name}/edit", self.dc_edit),
@@ -148,6 +152,7 @@ class Connections:
             others=[n for n in profiles if n != name],
             accounts=auth.list_accounts(),
             default_client_id=auth.DEFAULT_PUBLIC_CLIENT_ID,
+            ra_log=runas.change_log(name)[-1:] if name else [],
         )
 
     async def new(self, request: Request) -> Response:
@@ -328,6 +333,112 @@ class Connections:
         return _redirect_or_refresh(
             request, _local_next(str(form.get("next") or "")) or "/connections"
         )
+
+    # Run as (connection-level impersonation)
+
+    def _runas_profile(self, request: Request) -> tuple[str, Profile, dict[str, Profile]]:
+        name, prof, profiles = self._profile(request)
+        if prof.kind != ProfileKind.DATAVERSE:
+            raise HTTPException(400, "Run as applies to Dataverse environments only")
+        return name, prof, profiles
+
+    def _runas_section(
+        self,
+        request: Request,
+        name: str,
+        prof: Profile,
+        *,
+        me: runas.SignedIn | None = None,
+        error: str | None = None,
+        notice: str | None = None,
+    ) -> Response:
+        return self.ui.render(
+            request,
+            "_runas.html",
+            n=name,
+            p=prof,
+            ra_me=me,
+            ra_error=error,
+            ra_notice=notice,
+            ra_log=runas.change_log(name)[-1:],
+        )
+
+    async def _signed_in(self, prof: Profile) -> runas.SignedIn:
+        async with self.ui.client_factory(runas.plain_profile(prof)) as client:
+            return await runas.signed_in(client)
+
+    async def runas_access(self, request: Request) -> Response:
+        """Whether the signed-in user may change Run as (System Administrator)."""
+        name, prof, _ = self._runas_profile(request)
+        try:
+            me = await remote(self._signed_in(prof))
+        except Exception as e:
+            return self.ui.render(
+                request, "_runas_controls.html", n=name, p=prof, ra_me=None, check_error=_msg(e)
+            )
+        return self.ui.render(
+            request, "_runas_controls.html", n=name, p=prof, ra_me=me, check_error=None
+        )
+
+    async def runas_users(self, request: Request) -> Response:
+        name, prof, _ = self._runas_profile(request)
+        q = request.query_params.get("q", "").strip()[:100]
+
+        async def search() -> list[dict[str, Any]]:
+            async with self.ui.client_factory(runas.plain_profile(prof)) as client:
+                return await runas.search_users(client, q)
+
+        try:
+            users = await remote(search())
+        except Exception as e:
+            return self.ui.error(request, f"Couldn't list the users: {_msg(e)}")
+        return self.ui.render(
+            request,
+            "_runas_users.html",
+            n=name,
+            users=users,
+            q=q,
+            top=runas.SEARCH_TOP,
+            current=prof.impersonate,
+        )
+
+    async def _admin_change(self, prof: Profile, user: str | None) -> tuple[runas.SignedIn, Any]:
+        async with self.ui.client_factory(runas.plain_profile(prof)) as client:
+            me = await runas.require_admin(client)
+            if user is None:
+                return me, None
+            if not user:
+                raise runas.RunAsError("Pick a user first.")
+            return me, await runas.find_user(client, user)
+
+    async def runas_set(self, request: Request) -> Response:
+        """Set or clear Run as; the System Administrator check is made again here."""
+        form = await self.ui.check_csrf(request)
+        name, prof, profiles = self._runas_profile(request)
+        if prof.from_env:
+            return self._runas_section(
+                request,
+                name,
+                prof,
+                error="This connection comes from environment variables; set "
+                "D365TOOL_PROFILE_<NAME>_IMPERSONATE there.",
+            )
+        clear = request.url.path.endswith("/clear")
+        try:
+            me, user = await remote(
+                self._admin_change(prof, None if clear else str(form.get("user") or "").strip())
+            )
+        except Exception as e:
+            return self._runas_section(request, name, prof, error=_msg(e))
+        profiles[name] = prof.model_copy(update={"impersonate": user})
+        save_profiles(profiles)
+        runas.record_change(name, user, me)
+        notice = (
+            f"Requests now act on behalf of {user.label}."
+            if user
+            else "Requests run as the signed-in user again."
+        )
+        return self._runas_section(request, name, profiles[name], me=me, notice=notice)
 
     # data connections
 

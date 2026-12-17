@@ -62,6 +62,11 @@ def change_files_note(rep: JobReport) -> str:
     return "changes sent"
 
 
+def acting_label(rep: JobReport) -> str:
+    a = rep.acting_as or {}
+    return f"{a.get('name') or a.get('id')} ({a.get('id')})"
+
+
 def render_markdown(rep: JobReport) -> str:
     kind = _kind(rep)
     out = [
@@ -70,6 +75,8 @@ def render_markdown(rep: JobReport) -> str:
         f"Profile `{rep.profile}`, run {rep.run_id}, started {_when(rep.started_at)}, "
         f"status **{rep.status}**.",
     ]
+    if rep.acting_as:
+        out += ["", f"Acting as {_cell(acting_label(rep))} (Run as on the profile)."]
     if rep.dry_run:
         out += [
             "",
@@ -302,6 +309,8 @@ def print_report(rep: JobReport, console: Console) -> None:
     for name, n in rep.steps.items():
         src.add_row(name, "step", str(n), "")
     console.print(src)
+    if rep.acting_as:
+        console.print(f"Acting as {escape(acting_label(rep))} (Run as on the profile)")
     t = Table(title=f"Destinations: [{colour}]{rep.status}[/{colour}]")
     t.add_column("#", justify="right")
     t.add_column("Destination")

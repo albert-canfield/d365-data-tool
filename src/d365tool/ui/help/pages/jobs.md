@@ -610,7 +610,7 @@ Under `options:` for a Dataverse destination:
 | `ignore_nulls` | Leave attributes unchanged where the input is empty. |
 | `empty_as_null` | Write empty text as an empty value. |
 | `duplicate_detection` | Let duplicate detection rules reject rows. |
-| `impersonate` | Write as another user (`systemuser` id, or `email:`, `domainname:` or `fullname:` and a value). |
+| `impersonate` | Write as another user (`systemuser` id, or `email:`, `domainname:` or `fullname:` and a value). Wins over the environment's [Run as](/help/getting-started#run-as) for this destination. |
 | `input_time_zone` | Zone of date/times that have no offset (an IANA name, `+01:00`, `utc` or `user`). |
 | `max_records` | Stop after this many records. |
 | `deterministic_ids` | On by default: new records get ids derived from the run and row, so a retried create cannot duplicate. |

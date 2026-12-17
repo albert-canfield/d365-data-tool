@@ -1,0 +1,26 @@
+{# Run as (connection-level impersonation) for Dataverse environment `n` (profile `p`). Everyone sees what is set; the controls load for System Administrators only. #}
+{% from "_ui.html" import icon %}
+{% set ra = p.impersonate %}
+<section class="card form-card" id="runas" aria-labelledby="runas-title">
+<div class="fsec">
+  <div class="fsec-head"><span class="fsec-title" id="runas-title">Run as</span><span class="fsec-desc">Whose permissions requests to this environment use.</span></div>
+  <div class="runas-now">
+  {% if ra %}
+    <p><span class="badge runas" title="Requests act on behalf of {{ ra.label }} ({{ ra.id }})">{{ icon('user') }}<span>Runs as {{ ra.label }}</span></span>
+      {% if ra.application_user %}<span class="badge" title="A non-interactive user for an app registration">application user</span>{% endif %}</p>
+    <small class="muted">systemuserid <code>{{ ra.id }}</code> &middot; sent as {{ 'CallerObjectId' if ra.object_id else 'MSCRMCallerID' }}</small>
+    <small class="help">Reads and writes made through this environment act on behalf of this user. You stay signed in as yourself, and each run's log records both. A job destination's own <code>impersonate</code> option wins for that destination.</small>
+  {% else %}
+    <p class="muted">Requests run as the signed-in user (the usual setting).</p>
+  {% endif %}
+  {% if ra_log %}{% set c = ra_log[-1] %}<small class="muted">{{ 'Set to ' ~ c.to if c.to else 'Cleared' }} by {{ c.by }} {{ c.at | ago }}.</small>{% endif %}
+  </div>
+  {% if ra_notice %}<div class="msg ok" role="status">{{ ra_notice }}</div>{% endif %}
+  {% if ra_error %}<div class="msg err" role="alert">{{ ra_error }}</div>{% endif %}
+  <div id="runas-controls" aria-live="polite">
+  {% if ra_me %}{% with check_error = None %}{% include "_runas_controls.html" %}{% endwith %}
+  {% elif not p.from_env %}<div hx-get="/connections/{{ n | urlencode }}/runas/access" hx-trigger="load" hx-swap="outerHTML"><small class="muted">{{ icon('clock') }} Checking your role on this environment&hellip;</small></div>
+  {% else %}<p class="muted runas-lock">{{ icon('lock') }}<span>Set by environment variables (<code>D365TOOL_PROFILE_&lt;NAME&gt;_IMPERSONATE</code>); change it there.</span></p>{% endif %}
+  </div>
+</div>
+</section>
