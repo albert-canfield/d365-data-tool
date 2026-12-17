@@ -9,6 +9,7 @@ import json
 import logging
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,10 +17,11 @@ from typing import TYPE_CHECKING, Any
 
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from d365tool.config import ConfigError, Profile
-from d365tool.jobs.control import ACTIVE, StoreRunControl, mark_interrupted
+from d365tool.jobs.control import ACTIVE, StoreRunControl, mark_interrupted, read_events
+from d365tool.jobs.runstats import RunStats, present
 from d365tool.oscompat import is_dataless, request_download
 from d365tool.store import Store, open_store
 from d365tool.ui.cloud import off_loop
@@ -35,6 +37,9 @@ CONTROLLED_KINDS = ("job", "flow", "orchestration")
 FINISHED = frozenset({"ok", "planned", "completed_with_errors"})
 RESUMABLE_STATUS = frozenset({"failed", "stopped", "interrupted"})
 EVENTS_PAGE = 100
+STATS_RUNS = 32
+STATS_PAGE = 5000
+STALE_HEARTBEAT_S = 20.0
 COMMANDS = ("pause", "resume", "stop", "step")
 BADGE = {
     "ok": "ok",
@@ -216,6 +221,48 @@ def run_view(
     }
 
 
+# Running stats of runs in the store, fed only the events added since the last poll.
+_stats: OrderedDict[tuple[str, int], tuple[int, RunStats]] = OrderedDict()
+_stats_lock = threading.Lock()
+
+
+def store_stats(store: Store, run_id: int, ctl: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The Running stats panel of a run from its stored events and run control (None for
+    a run with neither)."""
+    key = (str(store.path), run_id)
+    with _stats_lock:
+        cursor, stats = _stats.pop(key, None) or (0, RunStats())
+        while True:
+            items = read_events(store, run_id, cursor, STATS_PAGE)
+            if items:
+                cursor = items[-1][0]
+                stats.feed_all([e for _, e in items])
+            if len(items) < STATS_PAGE:
+                break
+        _stats[key] = (cursor, stats)
+        while len(_stats) > STATS_RUNS:
+            _stats.popitem(last=False)
+    if not stats.events and ctl is None:
+        return None
+    state = ctl["state"] if ctl else None
+    snap = present(stats.snapshot(state=state if state else None))
+    beat = ctl.get("heartbeat") if ctl else None
+    age = time.time() - beat if beat and snap["live"] else None
+    snap["stale"] = round(age) if age is not None and age > STALE_HEARTBEAT_S else None
+    return snap
+
+
+def stats_context(
+    store: Store, run: dict[str, Any], ctl: dict[str, Any] | None, view: dict[str, Any]
+) -> dict[str, Any]:
+    """The panel and how often it polls: every second while live, every few seconds while
+    the run can still be resumed (so a resume shows up), not at all once it is done."""
+    stats = store_stats(store, int(run["id"]), ctl)
+    live = bool(stats and stats["live"]) or view["live"] or view["resuming"]
+    every = "1s" if live else "3s" if view["resumable"] else None
+    return {"stats": stats, "stats_every": every}
+
+
 def list_context(store: Store, profile: str, resumes: Resumes, limit: int = 200) -> dict[str, Any]:
     rows = store.list_runs(limit)
     ctls = controls_for(store, [int(r["id"]) for r in rows])
@@ -382,6 +429,8 @@ def detail_context(
     report = _report(detail.get("log_dir")) if run["kind"] in ("job", "flow") else None
     ctx: dict[str, Any] = {"rv": view, "rdetail": detail, "report": report}
     ctx.update(events_page(store, run_id, ev_page))
+    if run["kind"] in ("job", "flow"):
+        ctx.update(stats_context(store, run, ctl, view))
     checks: list[dict[str, Any]] = []
     accounting: list[dict[str, Any]] = []
     tasks: list[dict[str, Any]] = []
@@ -490,6 +539,25 @@ class RunActions:
     async def live_detail(self, request: Request) -> Response:
         name, _ = self._profile(request)
         return await self.detail_fragment(request, name, int(request.path_params["run_id"]))
+
+    async def stats(self, request: Request) -> Response:
+        """The Running stats panel of a run (`?format=json` for the numbers)."""
+        name, _ = self._profile(request)
+        run_id = int(request.path_params["run_id"])
+
+        def gather() -> tuple[dict[str, Any], dict[str, Any]]:
+            with open_store(name) as store:
+                run = store.get_run(run_id)
+                if run is None:
+                    raise HTTPException(404, f"No run {run_id}")
+                ctl = store.control_get(run_id)
+                view = run_view(run, ctl, self.resumes.get(name, run_id))
+                return run, stats_context(store, run, ctl, view)
+
+        run, ctx = await off_loop(gather)
+        if request.query_params.get("format") == "json":
+            return JSONResponse({"run": run_id, **(ctx["stats"] or {})})
+        return self.ui.render(request, "_run_stats.html", run=run, profile=name, **ctx)
 
     async def command(self, request: Request) -> Response:
         form = await self.ui.check_csrf(request)

@@ -543,3 +543,25 @@
     if (d) d.focus();
   });
 })();
+
+/* Running stats panel: swapped in place every second, keeping its overall line (the only
+   aria-live part) so a screen reader hears the stage change, not every refresh. */
+(function () {
+  document.addEventListener("htmx:beforeSwap", function (ev) {
+    var old = ev.detail.target;
+    if (!old || !old.matches || !old.matches("section.rstats") || !ev.detail.serverResponse) return;
+    var tpl = document.createElement("template");
+    tpl.innerHTML = ev.detail.serverResponse;
+    /* only a panel answering for itself; a whole card (the run ended) swaps as usual */
+    var neu = tpl.content.firstElementChild;
+    if (!neu || tpl.content.children.length !== 1 || !neu.matches("section.rstats") || neu.id !== old.id) return;
+    var a = old.querySelector("[data-rstats-overall]"), b = neu.querySelector("[data-rstats-overall]");
+    if (!a || !b) return;
+    ev.detail.shouldSwap = false;
+    if (a.innerHTML !== b.innerHTML) a.innerHTML = b.innerHTML;
+    if (b.hasAttribute("aria-live")) a.setAttribute("aria-live", "polite"); else a.removeAttribute("aria-live");
+    b.replaceWith(a);
+    old.replaceWith(neu);
+    if (window.htmx) window.htmx.process(neu);
+  });
+})();

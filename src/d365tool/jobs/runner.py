@@ -152,6 +152,7 @@ from d365tool.jobs.models import (
     SqlServerSource,
     XmlDestination,
 )
+from d365tool.jobs.runstats import ProgressThrottle
 from d365tool.jobs.script import ScriptControl, ScriptPaused, ScriptStopped
 from d365tool.jobs.sqlfuncs import connect, set_run_info
 from d365tool.jobs.steps import StepError, execute_step
@@ -610,6 +611,7 @@ class JobRunner:
         self._change_names: set[str] = set()
         # Clients made read-only for the run, with what to restore.
         self._guarded: list[tuple[Any, bool]] = []
+        self._throttle = ProgressThrottle()
         self._guard(client)
 
     @property
@@ -883,6 +885,21 @@ class JobRunner:
         rid = self.report.run_id if self.report is not None else self.control.run_id
         self.control.emit(RunEvent(run_id=rid, kind=kind, node=node, **kw))  # type: ignore[arg-type]
 
+    def _progress(
+        self,
+        node: str,
+        rows: int,
+        total: int | None = None,
+        *,
+        force: bool = False,
+        **data: Any,
+    ) -> None:
+        """A throttled node_progress (see `ProgressThrottle`); the last batch of a known
+        total always goes through."""
+        last = total is not None and rows >= total and not data.get("estimate")
+        if self._throttle.due(node, data.get("phase"), force=force or last):
+            self._ev("node_progress", node, rows=rows, total=total, data=data)
+
     async def gate(self, node: str) -> None:
         await self.control.gate(node)
 
@@ -1067,6 +1084,7 @@ class JobRunner:
         )
         self._pending_checks = list(job.checks)
         kind = "run_resumed" if self.resume_from is not None else "run_started"
+        order = self._order()
         self._ev(
             kind,
             data={
@@ -1074,6 +1092,12 @@ class JobRunner:
                 "dry_run": opts.dry_run,
                 "local_only": self.local_only,
                 "log_dir": str(run_dir),
+                "nodes": [self._node_id(n) for n in order],
+                "labels": {
+                    self._node_id(n): destination_label(job, int(n[5:-1]))
+                    for n in order
+                    if n.startswith("dest[")
+                },
             },
         )
         self.log(
@@ -1098,7 +1122,7 @@ class JobRunner:
         node_id: str | None = None
         cancelled = False
         try:
-            for node in self._order():
+            for node in order:
                 node_id = self._node_id(node)
                 if node.startswith("dest["):
                     where = destination_label(job, int(node[5:-1]))
@@ -1482,10 +1506,13 @@ class JobRunner:
                 start=start,
             )
 
+            exact, guess = _file_rows_hint(src, self.path, self.base_dir)
+
             async def batches(
                 gen: Iterator[Any] = gen,
                 position: dict[str, Any] = position,
                 expect: str | None = expect,
+                guess: _RowGuess | None = guess,
             ) -> AsyncIterator[tuple[list[str], list[dict[str, Any]]]]:
                 async with aclosing(_in_thread(gen)) as parts:
                     async for b in parts:
@@ -1495,6 +1522,8 @@ class JobRunner:
                         position.update(item=b.item, offset=b.offset, items=listed)
                         for w in b.warnings:
                             self._source_warning(name, w)
+                        if guess is not None:
+                            guess.seen(b.rows)
                         yield b.columns, b.rows
 
             if resume and attempt == 0:
@@ -1507,6 +1536,8 @@ class JobRunner:
                     resume_rows=resume if attempt == 0 else 0,
                     tail=(FILE_COLUMN,) if multi else (),
                     position=lambda position=position: position,
+                    total=exact,
+                    estimate=guess,
                 )
             except _Relist:
                 assert self.report is not None
@@ -1626,6 +1657,7 @@ class JobRunner:
         tail: tuple[str, ...] = (),
         position: Callable[[], dict[str, Any]] | None = None,
         total: int | None = None,
+        estimate: Callable[[int], int | None] | None = None,
     ) -> int:
         """Stage (columns, rows) batches into `name` as they arrive: each batch is committed,
         `node` checkpoints the rows staged so far (plus `position()`, where to continue),
@@ -1659,7 +1691,11 @@ class JobRunner:
                 if position is not None:
                     cp.update(position())
                 self.control.checkpoint(node, cp)
-                self._ev("node_progress", node, rows=staged, total=total)
+                guess = estimate(staged) if estimate is not None and total is None else None
+                if guess is not None:
+                    self._progress(node, staged, guess, phase="read", estimate=True)
+                else:
+                    self._progress(node, staged, total, phase="read")
         finally:
             aclose = getattr(it, "aclose", None)
             if aclose is not None:
@@ -2031,6 +2067,8 @@ class JobRunner:
                 data = await conn.client.get(meta.entity_set_name, params, headers)
                 pages += 1
                 recs = data.get("value", [])
+                if total is None and len(texts) == 1:
+                    total = _annotated_count(data, limit)
                 if limit is not None:
                     recs = recs[: max(0, limit - staged)]
                 if shape.all_attributes:
@@ -2084,7 +2122,7 @@ class JobRunner:
                         "hash": self._node_hash(name.lower()),
                     },
                 )
-                self._ev("node_progress", node, rows=staged, total=total)
+                self._progress(node, staged, total, phase="read", force=not more)
                 if not more:
                     break
                 page += 1
@@ -2209,6 +2247,7 @@ class JobRunner:
                 pause=self._pausing,
                 checkpoint=lambda pos: self._script_checkpoint(step, script_key, pos),
                 resume=resume,
+                progress=lambda done, total: self._progress(node, done, total, phase="run"),
             )
             try:
                 counts = execute_step(
@@ -2419,7 +2458,7 @@ class JobRunner:
             return
         self._redone.add(low)
         await self.gate(nid)
-        self._ev("node_started", nid)
+        self._ev("node_started", nid, data={"file": True} if isinstance(d, FileDestination) else {})
         failed_before = self._failed_rows
         if isinstance(d, FileDestination):
             target = target_label(d, self.path) if d.connection else d.path
@@ -2489,6 +2528,7 @@ class JobRunner:
 
     def _dest_done(self, low: str, dr: DestinationReport, failed_rows: int) -> None:
         nid = self._node_id(low)
+        d = self.job.destinations[int(low[5:-1])]
         self.control.checkpoint(
             nid,
             {
@@ -2499,7 +2539,20 @@ class JobRunner:
                 "hash": self._node_hash(low),
             },
         )
-        self._ev("node_finished", nid, rows=dr.written, data={"status": dr.status})
+        self._ev(
+            "node_finished",
+            nid,
+            rows=dr.written,
+            data={
+                "status": dr.status,
+                "planned": sum(dr.counts.values()),
+                "written": dr.written,
+                "failed": dr.failed,
+                "skipped": dr.skipped + dr.unchanged,
+                "invalid": dr.invalid,
+                "planned_only": self.plan_only(d),
+            },
+        )
 
     def _reconcile(
         self,
@@ -2699,8 +2752,7 @@ class JobRunner:
                     dr.value_stats[k] = dr.value_stats.get(k, 0) + v
                 dr.plan_id = dr.plan_id or plan.id
                 offset += len(rows)
-                if len(plans) > 1 or offset < total:
-                    self._ev("node_progress", nid, rows=offset, total=total, data={"phase": "plan"})
+                self._progress(nid, offset, total, phase="plan", force=offset >= total)
             if keys is not None:
                 for n, issues in keys.retractions().items():
                     dropped = retract_rows(conn.store, plans[n]["plan_id"], issues)
@@ -3025,7 +3077,7 @@ class JobRunner:
             await self.gate(f"{nid}/chunk:{n}/batch:{b}")
 
         def progress(done: int, _: int) -> None:
-            self._ev("node_progress", nid, rows=base + done, total=total)
+            self._progress(nid, base + done, total, phase="write")
 
         plan_row = conn.store.get_plan(ch["plan_id"])
         wr_id = plan_row["executed_run_id"] if plan_row else None
@@ -3447,8 +3499,15 @@ class JobRunner:
         dr.action = verb
         dr.counts = {verb: total} if total else {}
 
+        nid = self._node_id(f"dest[{dr.index}]")
+        phase = "plan" if self.plan_only(d) else "write"
+
         def batches() -> Iterator[list[tuple[Any, ...]]]:
-            return self._rows_of(table, d.when, sources)
+            done = 0
+            for rows in self._rows_of(table, d.when, sources):
+                yield rows
+                done += len(rows)
+                self._progress(nid, done, total, phase=phase)
 
         if self.plan_only(d):
             dr.status = "planned"
@@ -3644,7 +3703,7 @@ class JobRunner:
                 first_error = next(e for r, _, e in res.rows if r == "failed")
             if res.failed and d.errors == "fail":
                 stop = True
-            self._ev("node_progress", nid, rows=done, total=total)
+            self._progress(nid, done, total, phase="write", failed=failed)
         self._commit()
         dr.counts = {"send": sent} if sent else {}
         dr.written = sent
@@ -3702,7 +3761,7 @@ class JobRunner:
                         await self.gate(f"{nid}/rows:{done}")
                     await asyncio.to_thread(writer.write, rows)
                     done += len(rows)
-                    self._ev("node_progress", nid, rows=done, total=total)
+                    self._progress(nid, done, total, phase="write")
                 dr.written = await asyncio.to_thread(writer.commit)
             except error as e:
                 self._copy_output(d, table)
@@ -4184,7 +4243,8 @@ class JobRunner:
                         err_started = True
                 done += len(rows)
                 if not dry:
-                    self._ev("node_progress", nid, rows=done, total=total)
+                    bad = counts.get("failed", 0) + counts.get("invalid", 0)
+                    self._progress(nid, done, total, phase="write", failed=bad)
         except odatawrite.ODataWriteError as e:
             if changes is not None:
                 changes.discard()
@@ -4388,6 +4448,67 @@ def _page_params(tree: ET.Element, page: int, cookie: str | None) -> dict[str, A
         elif "paging-cookie" in root.attrib:
             del root.attrib["paging-cookie"]
     return {"fetchXml": ET.tostring(root, encoding="unicode")}
+
+
+class _RowGuess:
+    """Rows of a text file source estimated from its size and the bytes per row seen so
+    far (a sample of each batch); progress events mark such totals as estimates."""
+
+    SAMPLE = 200
+
+    def __init__(self, size: int):
+        self.size = size
+        self.rows = 0
+        self.bytes = 0
+
+    def seen(self, rows: list[dict[str, Any]]) -> None:
+        for r in rows[: self.SAMPLE]:
+            self.bytes += len(r) + sum(
+                len(str(v)) for k, v in r.items() if v is not None and k != FILE_COLUMN
+            )
+        self.rows += min(len(rows), self.SAMPLE)
+
+    def __call__(self, staged: int) -> int | None:
+        if not self.rows or not self.bytes:
+            return None
+        return max(staged, round(self.size * self.rows / self.bytes))
+
+
+def _file_rows_hint(
+    src: Any, resolve: Callable[[str], Path], base: Path
+) -> tuple[int | None, _RowGuess | None]:
+    """(exact rows, estimator) of a local file source for progress totals: Parquet files
+    say how many rows they hold; CSV and JSON Lines are estimated from their size."""
+    from d365tool.jobs.files import expand_files
+    from d365tool.jobs.models import CsvSource, JsonSource, ParquetSource
+
+    if needs_staging(src):
+        return None, None
+    try:
+        paths = [resolve(src.path)] if src.path else expand_files(src.files or "", base)
+        if isinstance(src, ParquetSource):
+            import pyarrow.parquet as pq
+
+            return sum(pq.read_metadata(p).num_rows for p in paths), None
+        where = str(src.path or src.files or "").lower()
+        lines = getattr(src, "lines", None)
+        jsonl = lines is True or (lines is None and where.endswith((".jsonl", ".ndjson")))
+        if isinstance(src, CsvSource) or (isinstance(src, JsonSource) and jsonl):
+            size = sum(p.stat().st_size for p in paths)
+            return None, _RowGuess(size) if size else None
+    except Exception:  # noqa: BLE001 - only a progress hint
+        return None, None
+    return None, None
+
+
+def _annotated_count(data: dict[str, Any], limit: int | None) -> int | None:
+    """The total a Dataverse page states (`returntotalrecordcount`), when it is exact."""
+    n = data.get("@Microsoft.Dynamics.CRM.totalrecordcount")
+    if not isinstance(n, int) or n < 0:
+        return None
+    if data.get("@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded"):
+        return None
+    return min(n, limit) if limit is not None else n
 
 
 async def _count_rows(client: DataverseClient, meta: EntityMeta, root: ET.Element) -> int | None:

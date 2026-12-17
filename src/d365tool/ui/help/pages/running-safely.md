@@ -160,6 +160,28 @@ d365 runs status 42 --follow
 
 Desktop runs keep going in the background when you leave the page.
 
+## Watching a long run {#watching}
+
+While a job or flow runs, its panel in the designer and its page on the Runs page (`/runs/<id>`) show **Running stats**, refreshed every second:
+
+- **The overall line**: running, paused or stopping, and the current stage, for example *Reading source accounts*, *Running step clean*, *Planning destination Upsert accounts* or *Writing file export.csv*.
+- **Counters**: elapsed time, rows read, rows the running step has processed, and rows planned, written, failed and skipped across the destinations.
+- **Throughput**: rows per second over the last 10 seconds, across whichever node is working.
+- **ETA**: the time left for the current stage, shown only when its total is known. A dash means the total is not known; the panel never guesses one.
+- **One row per node** (sources, steps, destinations, in pipeline order): waiting, running, done or failed, rows so far, a progress bar when the total is known, the node's rate, and how long it has taken.
+
+Where totals come from:
+
+| Node | Total |
+|---|---|
+| Dataverse source | The aggregate record count when the run asks for one (`d365 run --count-rows`), or the total Dataverse reports with the first page. Otherwise none. |
+| Parquet file | The row count in the file. |
+| CSV or JSON Lines file | An estimate from the file's size and the size of the rows read so far, marked **≈**. |
+| Script step (Python, C#) | The rows of its input table. SQL steps report their rows when they finish. |
+| Destination | The rows selected for it, while it plans and while it writes. |
+
+Progress is recorded a few times a second per node at most, so a run of half a million rows does not fill the run history with events. The text log stays below the panel, collapsed, with its last 50 lines. When the run ends, the panel becomes a summary: totals, the duration and the average rows per second from start to end.
+
 ## Checkpoints and resuming {#checkpoints}
 
 Progress is checkpointed as a run goes: each finished source, step and destination batch is recorded in the run's local store. A stopped, failed or interrupted run (power cut, closed laptop, crash) continues where it left off:

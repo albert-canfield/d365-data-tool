@@ -1,0 +1,73 @@
+{% from "_ui.html" import icon %}
+{# Running stats of a job or flow run; a final summary once it ended.
+   stats: `runstats.present` output. Designer cards pass sid and poll; the run page passes
+   run, profile and stats_every (none when the panel no longer polls).
+   Only the overall line is announced; aria-live="off" keeps the numbers out of an
+   enclosing live region (the designer's output area is one). #}
+{% set s = stats %}
+{% set _sid = (sid if sid is defined and sid else 'run-' ~ run.id) ~ '-stats' %}
+{% set _poll = poll if poll is defined and poll else '/runs/' ~ run.id ~ '/stats?profile=' ~ (profile | urlencode) %}
+{% set _every = stats_every if stats_every is defined else ('1s' if s.live else none) %}
+{% set badges = {'running': 'on', 'paused': 'warn', 'pausing': 'warn', 'stopping': 'warn', 'stopped': 'warn', 'queued': ''} %}
+{% set ok = s.status in ('ok', 'planned', 'succeeded') %}
+<section class="rstats{{ ' final' if not s.live }}" id="{{ _sid }}" aria-labelledby="{{ _sid }}-h" aria-live="off"
+  {%- if _every %} hx-get="{{ _poll }}" hx-trigger="every {{ _every }}" hx-swap="outerHTML"{% endif %}>
+  <div class="rstats-head">
+    <h3 id="{{ _sid }}-h">{{ 'Running stats' if s.live else 'Run summary' }}</h3>
+    <p class="rstats-overall" data-rstats-overall{% if s.live %} aria-live="polite"{% endif %}>
+      {% if s.live %}
+        <span class="badge {{ badges.get(s.state, '') }}">{% if s.state == 'running' %}<span class="spinner" aria-hidden="true"></span>{% endif %}{{ s.state }}</span>
+        <span>{{ s.stage or ('Starting' if s.state == 'running' and not s.nodes else 'Between stages' if s.state == 'running' else '') }}</span>
+        {% if s.stale %}<span class="warn-text">no heartbeat for {{ s.stale }} s</span>{% endif %}
+      {% else %}
+        <span class="badge {{ 'ok' if ok else 'bad' if s.status in ('failed', 'error', 'interrupted', 'completed_with_errors') else 'warn' }}">{{ (s.status or s.state) | replace('_', ' ') }}</span>
+        <span>{% if s.dry_run %}Dry run, nothing written{% elif s.local_only %}Local files only{% endif %}</span>
+      {% endif %}
+    </p>
+  </div>
+  <dl class="rstats-grid">
+    <div><dt>{{ 'Elapsed' if s.live else 'Duration' }}</dt><dd>{{ s.elapsed_text }}</dd></div>
+    <div><dt>Rows read</dt><dd>{{ s.rows_read_text }}</dd></div>
+    {% if s.live %}<div><dt>Step rows{% if s.step %} <small>{{ s.step }}</small>{% endif %}</dt><dd>{{ s.step_rows_text }}</dd></div>{% endif %}
+    {% if s.has_dests %}
+    <div><dt>Planned</dt><dd>{{ s.planned_text }}</dd></div>
+    {% if not s.dry_run %}<div><dt>Written</dt><dd>{{ s.written_text }}</dd></div>{% endif %}
+    <div><dt>Failed</dt><dd{% if s.failed %} class="err-text"{% endif %}>{{ s.failed_text }}</dd></div>
+    <div><dt>Skipped</dt><dd>{{ s.skipped_text }}</dd></div>
+    {% endif %}
+    {% if s.live %}
+    <div><dt>Throughput <small>last 10 s</small></dt><dd>{{ s.rate_text }}</dd></div>
+    <div><dt>ETA <small>this stage</small></dt><dd>{{ s.eta_text }}</dd></div>
+    {% else %}
+    <div><dt>Average <small>end to end</small></dt><dd>{{ s.avg_rate_text }}</dd></div>
+    {% endif %}
+  </dl>
+  {% if s.nodes %}
+  <div class="tablewrap"><table class="rstats-nodes">
+    <thead><tr><th>Node</th><th class="num">Rows</th><th class="rstats-progress">Progress</th><th class="num">Rate</th><th class="num">Time</th></tr></thead>
+    <tbody>{% for n in s.nodes %}
+      <tr class="st-{{ n.status }}">
+        <td class="rstats-node"><span class="rstats-icon" title="{{ n.status }}">
+          {%- if n.status == 'running' %}<span class="spinner" aria-hidden="true"></span>
+          {%- elif n.status == 'done' %}<span class="ok-text">{{ icon('check') }}</span>
+          {%- elif n.status == 'failed' %}<span class="err-text">{{ icon('x-circle') }}</span>
+          {%- elif n.status == 'skipped' %}<span class="muted">{{ icon('arrow-right') }}</span>
+          {%- elif n.status == 'stopped' %}<span class="warn-text">{{ icon('clock') }}</span>
+          {%- else %}<span class="rstats-wait" aria-hidden="true"></span>{% endif -%}
+          <span class="sr-only">{{ n.status }}</span></span>
+          <span class="rstats-kind">{{ n.kind }}</span> <span class="rstats-name">{{ n.name }}</span>
+          {%- if n.parent %} <small class="muted">{{ n.parent }}</small>{% endif %}
+          {%- if n.status == 'running' and n.phase in ('plan', 'write') and n.kind == 'dest' %} <small class="muted">{{ 'planning' if n.phase == 'plan' else 'writing' }}</small>{% endif %}</td>
+        <td class="num">{% if n.status != 'waiting' %}{{ n.rows_text }}{% if n.unit != 'rows' %} <small class="muted">{{ n.unit }}</small>{% endif %}{% endif %}</td>
+        <td class="rstats-progress">{% if n.total is not none %}
+          <span class="rstats-bar" role="img" aria-label="{{ n.pct | round | int }}% of {{ n.total_text }}"><span style="width: {{ '%.1f' | format(n.pct or 0) }}%"></span></span>
+          <small class="muted">of {{ n.total_text }}</small>
+        {% endif %}</td>
+        <td class="num">{{ n.rate_text }}</td>
+        <td class="num">{{ n.duration_text }}</td>
+      </tr>{% endfor %}
+      {% if s.hidden_nodes %}<tr><td colspan="5" class="muted">{{ s.hidden_nodes }} earlier nested nodes not shown</td></tr>{% endif %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>

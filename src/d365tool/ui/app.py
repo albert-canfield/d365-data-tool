@@ -694,6 +694,7 @@ def create_app(
         Route("/runs/live", run_actions.live_list),
         Route("/runs/{run_id:int}", ui.run_detail),
         Route("/runs/{run_id:int}/live", run_actions.live_detail),
+        Route("/runs/{run_id:int}/stats", run_actions.stats),
         Route("/runs/{run_id:int}/command", run_actions.command, methods=["POST"]),
         Route("/runs/{run_id:int}/resume", run_actions.resume, methods=["POST"]),
         Route("/runs/{run_id:int}/files/{fname}", ui.run_file),

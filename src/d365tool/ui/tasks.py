@@ -15,11 +15,14 @@ from typing import Any
 
 from d365tool.client import DataverseClient
 from d365tool.config import Profile
+from d365tool.jobs.execution import RunEvent
 from d365tool.jobs.models import Job
 from d365tool.jobs.runner import JobRefused, JobReport, RunOptions, run_job
+from d365tool.jobs.runstats import RunStats, present
 from d365tool.store import open_store
 
 MAX_EVENTS = 400
+LOG_LINES = 50
 log = logging.getLogger("d365tool.ui")
 KEEP_TASKS = 50
 
@@ -44,6 +47,7 @@ class Task:
     # What ran, for the write confirmation after a plan.
     job: Job | None = None
     profile_config: Profile | None = None
+    stats: RunStats = field(default_factory=RunStats)
 
     @property
     def done(self) -> bool:
@@ -112,6 +116,7 @@ class Tasks:
             with open_store(profile_name) as store:
                 control = start_control(store, job.job, breakpoints or [])
                 if control is not None:
+                    tee_events(control, task.stats)
                     task.run_id = int(control.run_id)
                 kw = {"control": control} if control is not None else {}
                 async with client_factory(profile) as client:
@@ -152,6 +157,41 @@ class Tasks:
         done = sorted((t for t in self._tasks.values() if t.done), key=lambda t: t.started)
         for t in done[: max(0, len(self._tasks) - KEEP_TASKS)]:
             self._tasks.pop(t.id, None)
+
+
+def tee_events(control: Any, stats: RunStats) -> None:
+    """Feed every event the control emits (engine side) to `stats` as well."""
+    emit = control.emit
+
+    def both(event: RunEvent) -> None:
+        try:
+            stats.feed(event)
+        except Exception:  # noqa: BLE001 - the panel must never break a run
+            log.debug("running stats: event not counted", exc_info=True)
+        emit(event)
+
+    control.emit = both
+
+
+def control_state(profile: str | None, run_id: Any) -> str | None:
+    """The run control's state in the profile store (pause / stop come from other
+    requests), or None when there is none."""
+    if not profile or not isinstance(run_id, int):
+        return None
+    try:
+        with open_store(profile) as store:
+            ctl = store.control_get(run_id)
+    except Exception:  # noqa: BLE001 - the panel falls back to what the events say
+        return None
+    return str(ctl["state"]) if ctl else None
+
+
+def stats_view(stats: RunStats, state: str | None, done: bool) -> dict[str, Any]:
+    """The Running stats panel's numbers for an in-process task."""
+    snap = stats.snapshot(state=None if done else state)
+    if done and snap["live"]:
+        snap = stats.snapshot(state="stopped")
+    return present(snap)
 
 
 def start_control(store: Any, job_name: str, breakpoints: list[str]) -> Any:

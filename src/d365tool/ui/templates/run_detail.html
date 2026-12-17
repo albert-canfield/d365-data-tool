@@ -26,6 +26,7 @@
     {% if summary.requests is defined %}<div class="stat"><span class="v">{{ summary.requests }}</span><span class="k">requests</span></div>{% endif %}{% endif %}
   </div>
 </div>
+{% if stats %}<div class="card rstats-card">{% include "_run_stats.html" %}</div>{% endif %}
 {% include "_run_live.html" %}
 {% if run.detail or wr %}
 <div class="card">

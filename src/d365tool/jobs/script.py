@@ -142,6 +142,8 @@ class ScriptControl:
     pause: Callable[[], bool] | None = None
     checkpoint: Callable[[dict[str, Any]], None] | None = None
     resume: dict[str, Any] | None = None
+    # Called with (input rows sent so far, input rows in all) after each batch.
+    progress: Callable[[int, int | None], None] | None = None
 
 
 @dataclass
@@ -596,6 +598,9 @@ def stream_process(
     try:
         open_ = offer((json.dumps(header, default=str) + "\n").encode("utf-8"), sent)
         if open_ and input_table is not None and con is not None:
+            total = None
+            if control.progress is not None:
+                total = con.execute(f"SELECT count(*) FROM {q(input_table)}").fetchone()[0]
             cur = con.execute(f"SELECT * FROM {q(input_table)} LIMIT -1 OFFSET ?", (sent,))
             chunk: list[str] = []
             for row in cur:
@@ -607,6 +612,8 @@ def stream_process(
                     break
                 sent += len(chunk)
                 chunk = []
+                if control.progress is not None:
+                    control.progress(sent, total)
                 if stopped() or paused():
                     boundary(sent, not stopped())
                 open_ = drain(False)
@@ -615,6 +622,8 @@ def stream_process(
             if open_ and chunk:
                 open_ = offer(("\n".join(chunk) + "\n").encode("utf-8"), sent)
                 sent += len(chunk)
+                if control.progress is not None:
+                    control.progress(sent, total)
         if open_:
             offer(None, sent)
         while not state["ended"]:
