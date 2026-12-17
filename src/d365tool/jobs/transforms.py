@@ -1257,6 +1257,113 @@ class NetChanges(_Model):
         return v
 
 
+ADJUST_KINDS = ("add", "percent", "set", "none")
+# Kind aliases: name -> (kind, unit it implies or None).
+ADJUST_KIND_ALIASES: dict[str, tuple[str, str | None]] = {
+    "amount": ("add", None),
+    "plus": ("add", None),
+    "pct": ("percent", None),
+    "%": ("percent", None),
+    "fixed": ("set", None),
+    "pence": ("add", "0.01"),
+    "cents": ("add", "0.01"),
+    "keep": ("none", None),
+}
+
+
+class Adjust(_Model):
+    """Adjust a numeric column by rules from a rules table: add an amount, add a percent,
+    set a value or leave it, then round and cap, per rule.
+
+    Each rule row names values of the match columns; an empty cell (or `*`) matches any
+    value. A row gets the rule with the most non-empty match cells (specific_first), so a
+    rule for one SKU overrides the rule for its product group. Rules are read in Python
+    and the new values computed in SQL with the decimal-safe rounding functions.
+
+    Adds `<output>`, the rule that matched (`rule_column`), the change (`change_column`)
+    and a note (`note_column`: no rule, no value, not a number, no change, raised to min,
+    capped at max)."""
+
+    type: Literal["adjust"] = Field(description="Adjust values.")
+    input: Input
+    rules: str = Field(description="Table of rules (a source or step), one rule per row.")
+    match: list[str] | dict[str, str] = Field(
+        description="Rule columns matched to input columns: names both tables have, or "
+        "rule column -> input column."
+    )
+    value: str = Field(description="Input column to adjust.")
+    output: str | None = Field(None, description="New column for the result; empty: <value>_new.")
+    specific_first: bool = Field(
+        True,
+        description="The rule with the most non-empty match cells wins; off: the first "
+        "matching rule in the rules table.",
+    )
+    on_tie: Literal["error", "first"] = Field(
+        "error",
+        description="A row matches two different rules equally specific: fail the step, or "
+        "use the one listed first.",
+    )
+    ignore_case: bool = Field(True, description="Match text without regard to case.")
+    kind_column: str = Field(
+        "kind", description="Rules column with add, percent, set or none (pence: add in 0.01s)."
+    )
+    amount_column: str = Field("amount", description="Rules column with the amount or percent.")
+    unit_column: str | None = Field(
+        None, description="Rules column with the amount's unit, e.g. 0.01 for pence."
+    )
+    amount_unit: float = Field(
+        1, gt=0, description="Unit of amounts without their own: 0.01 reads 6 as 0.06."
+    )
+    rounding_column: str | None = Field(
+        None, description="Rules column with each rule's rounding; empty cells use rounding."
+    )
+    rounding: Literal[
+        "half_up", "half_even", "half_down", "up", "down", "toward_zero", "away_from_zero", "none"
+    ] = Field("half_up", description="Rounding of rules without their own.")
+    step_column: str | None = Field(
+        None, description="Rules column with each rule's rounding step; empty cells use step."
+    )
+    step: float = Field(0.01, gt=0, description="Round to a multiple of this: 0.01, 0.05, 1, ...")
+    ending_column: str | None = Field(
+        None, description="Rules column with a price ending, e.g. 0.09 or 0.99."
+    )
+    ending: float | None = Field(
+        None, ge=0, description="Price ending of rules without their own; empty: none."
+    )
+    min_column: str | None = Field(None, description="Rules column with the lowest result allowed.")
+    max_column: str | None = Field(
+        None, description="Rules column with the highest result allowed."
+    )
+    keep_unmatched: bool = Field(
+        True, description="Rows without a rule keep their value; off: the result is empty."
+    )
+    rule_column: str = Field("adjust_rule", description="Column naming the rule that matched.")
+    change_column: str = Field(
+        "adjust_change", description="Column with the result minus the value."
+    )
+    note_column: str = Field("adjust_note", description="Column with a note, e.g. no rule.")
+
+    @field_validator("match")
+    @classmethod
+    def _match(cls, v: list[str] | dict[str, str]) -> list[str] | dict[str, str]:
+        if not v:
+            raise ValueError("adjust needs at least one match column")
+        names = list(v) if isinstance(v, dict) else v
+        if len({n.lower() for n in names}) != len(names):
+            raise ValueError("a match column is listed twice")
+        return v
+
+    def match_pairs(self) -> list[tuple[str, str]]:
+        """(rule column, input column) per match column."""
+        if isinstance(self.match, dict):
+            return list(self.match.items())
+        return [(c, c) for c in self.match]
+
+    @property
+    def output_name(self) -> str:
+        return self.output or f"{self.value}_new"
+
+
 Transform = Annotated[
     DerivedColumn
     | ConditionalSplit
@@ -1288,7 +1395,8 @@ Transform = Annotated[
     | FuzzyGroup
     | Scd
     | Profile
-    | NetChanges,
+    | NetChanges
+    | Adjust,
     Field(discriminator="type"),
 ]
 
@@ -1324,6 +1432,7 @@ TRANSFORM_MODELS: dict[str, type[BaseModel]] = {
     "scd": Scd,
     "profile": Profile,
     "net_changes": NetChanges,
+    "adjust": Adjust,
 }
 
 TRANSFORM_LABELS = {
@@ -1358,6 +1467,7 @@ TRANSFORM_LABELS = {
     "scd": "Slowly changing dimension",
     "profile": "Profile",
     "net_changes": "Net changes",
+    "adjust": "Adjust values",
 }
 
 
@@ -1373,6 +1483,8 @@ def transform_inputs(t: BaseModel) -> list[str]:
         refs = [t.input, t.compare_to]
     elif isinstance(t, Scd):
         refs = [t.input, t.dimension]
+    elif isinstance(t, Adjust):
+        refs = [t.input, t.rules]
     else:
         refs = [t.input]  # type: ignore[attr-defined]
     return [table_ref(r) for r in refs]

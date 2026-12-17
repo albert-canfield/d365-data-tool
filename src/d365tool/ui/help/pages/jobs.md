@@ -123,6 +123,38 @@ SELECT 'frozen' AS kind, x_orderlineid, x_product, x_quantity, "freeze.x_reason"
 
 `d365 validate`, the editor's Problems and every run check this. A set operation with a `*` (or `t.*`) branch is a warning when the branches' columns don't line up by name, position by position, or when a table's columns aren't known: "UNION combines columns by position: list the columns in each SELECT (tables active_lines and frozen_lines have different columns)". A run checks again against the tables it actually staged, before the step runs, and the warning in `run.log` and the report lists both sides' columns. Plain `SELECT *` without a set operation is never flagged. The `union_all` transform matches columns by name and isn't affected.
 
+### Rounding and prices {#rounding}
+
+Floating-point numbers can't hold most decimals exactly: `1.10 * 1.1` is `1.2100000000000002`, so rounding it up to the cent gives 1.22, and SQLite's `ROUND(2.675, 2)` is 2.67. These functions read every number as a decimal instead (text exactly as written, a number from its shortest form with noise past 15 significant digits dropped), so 1.10 + 10% rounded up is 1.21 and 1.175 rounded half up is 1.18. They work the same in SQL steps (`ROUND_HALF_UP(price, 0.05)`) and in expressions (`ROUND_HALF_UP([price], 0.05)`).
+
+| Function | What it does |
+|---|---|
+| `ROUND_HALF_UP(x, step)` | Nearest multiple of `step` (default 0.01); halves away from zero: 1.175 → 1.18, -1.175 → -1.18. |
+| `ROUND_HALF_EVEN(x, step)` | Halves to the even multiple (banker's rounding): 1.165 → 1.16, 1.175 → 1.18. |
+| `ROUND_HALF_DOWN(x, step)` | Halves toward zero: 1.175 → 1.17. |
+| `ROUND_UP(x, step)` | Toward +infinity (a ceiling): 1.171 → 1.18, -1.179 → -1.17. |
+| `ROUND_DOWN(x, step)` | Toward -infinity (a floor): 1.179 → 1.17, -1.171 → -1.18. |
+| `ROUND_TOWARD_ZERO(x, step)` | Drops the rest: 1.179 → 1.17, -1.179 → -1.17. |
+| `ROUND_AWAY_FROM_ZERO(x, step)` | 1.171 → 1.18, -1.171 → -1.18. |
+| `ROUND_TO_STEP(x, step, mode)` | Any of the above by name: `'half_up'`, `'half_even'`, `'half_down'`, `'up'`, `'down'`, `'toward_zero'`, `'away_from_zero'` or `'none'`. |
+| `ROUND_TO_ENDING(x, ending, mode, period)` | Price endings: with ending 0.09, 2.31 → 2.39 (`'up'`), 2.29 (`'down'`) or the nearest (`'nearest'`, the default; halfway goes up). With 0.99, 2.31 → 2.99 or 1.99. The prices are `period` apart, by default one place above the ending's first digit (0.09: 0.10, 0.99: 1, 9: 10). |
+| `CLAMP(x, low, high)` | `x` kept between `low` and `high`; an empty bound is no bound. |
+| `PCT_CHANGE(old, new)` | `(new - old) / old * 100`; empty when `old` is 0. |
+| `ADD_PCT(x, pct, mode, step)` | `x * (1 + pct / 100)` rounded (mode default `'half_up'`, step 0.01): `ADD_PCT(2.00, 5, 'up')` is 2.1. |
+| `ADD_AMOUNT(x, amount, mode, step)` | `x + amount` in decimal, rounded the same way. |
+
+`step` is any positive number: 0.01, 0.05, 0.10, 1, 5, 0.005. A step of a whole number gives whole numbers. An empty (NULL) argument gives an empty result, and so does a value that isn't a number; a step that isn't a positive number or an unknown mode fails the step with a message naming the function ("ROUND_UP: step must be a positive number such as 0.01, 0.05 or 1; got '0'"). Written as literals in an expression, those are rejected as you type.
+
+```sql
+SELECT sku,
+       ADD_PCT(price, 5, 'up') AS new_price,             -- 2.00 -> 2.10
+       ROUND_TO_ENDING(ADD_PCT(price, 5, 'none'), 0.99, 'down') AS shelf_price,
+       ROUND_HALF_EVEN(amount * rate, 0.01) AS vat
+FROM lines
+```
+
+To apply different increases per product group, SKU or customer group from a rules table, use the [adjust](#t-adjust) transform.
+
 ### Transforms {#transforms}
 
 Each transform has `type` and an `input` (a table name; `step.output` reads one output of a multi-output step). These are all the transform types. Examples show only the keys that matter.
@@ -160,6 +192,7 @@ Each transform has `type` and an `input` (a table name; `step.output` reads one 
 | `scd` | Compare rows with a dimension table: new, overwrite (type 1), new version (type 2), fixed-column violations, unchanged. |
 | `profile` | Pass rows through and record column statistics, candidate keys and dependencies. |
 | `net_changes` | Inserted, updated and deleted rows since the last successful run, from a stored snapshot. |
+| `adjust` | Adjust a number by rules from a rules table (add, percent, set), with rounding, price endings and caps per rule. |
 
 #### derived_column {#t-derived-column}
 
@@ -517,6 +550,71 @@ Passes rows through unchanged and records, per column: rows, empty %, distinct v
 - name: check_input
   transform: {type: profile, input: incoming, file: out/incoming-profile.json}
 ```
+
+#### adjust {#t-adjust}
+
+Adjusts a numeric column by rules kept in a table (a source or step), for example a price list: "Cream +5%, but SKU 104 only +6p, cohort b fixed at 3.49, towels +20% capped at 11.50". Each rule row names values of the `match` columns; an empty cell (or `*`) matches any value. With `specific_first` (the default) a row gets the rule naming the most columns, so a SKU rule overrides its product group's rule; turned off, the first matching rule in the table wins.
+
+Rules columns (names are settings, so the rules table can keep its own headings):
+
+| Setting | Rules column holds | Default |
+|---|---|---|
+| `kind_column` | `add`, `percent`, `set` or `none`; `pence` / `cents` add in hundredths | `kind` |
+| `amount_column` | The amount, percent or new value (negative to lower) | `amount` |
+| `unit_column` | The amount's unit (`0.01`: 6 means 0.06); percent rules ignore it | `amount_unit:` (1) |
+| `rounding_column` | `half_up`, `half_even`, `half_down`, `up`, `down`, `toward_zero`, `away_from_zero` or `none` | `rounding:` (`half_up`) |
+| `step_column` | Round to a multiple of this: `0.01`, `0.05`, `0.10`, `1` | `step:` (0.01) |
+| `ending_column` | A price ending such as `0.09` or `0.99` | `ending:` (none) |
+| `min_column`, `max_column` | The lowest and highest result allowed | no caps |
+
+An empty cell uses the default on the right. `match` lists names both tables have, or maps rules column to input column (`{item: sku}`). Text matches without regard to case (`ignore_case: false` to change that) and numbers match numeric text (`104` matches `104.0`; `0104` stays a code).
+
+The step adds four columns: the result (`output`, default `<value>_new`), `adjust_rule` (the rule that matched, e.g. `cohort=a, product_group=Cream, sku=104`), `adjust_change` (result minus value) and `adjust_note` (`no rule`, `no change`, `no value`, `not a number`, `raised to min` or `capped at max`; empty otherwise). Rows without a rule keep their value (`keep_unmatched: false` leaves the result empty). Every row stays, in input order.
+
+The arithmetic is decimal (see [Rounding and prices](#rounding)), so 1.10 + 10% rounded up is 1.21, never 1.22. Order of work per row: add the amount or percent (or set the value), round to the step in the rule's mode, or move to the price ending when the rule has one (rounding `up` moves up, `down` moves down, other modes to the nearest), then apply the caps.
+
+The rules are checked before any row is adjusted, and the step fails naming the rule: an unknown kind or rounding (the message lists the allowed values), an amount, step or cap that isn't a number, a minimum above the maximum, two rules with the same match cells, or a rules column that doesn't exist. Two different rules equally specific for one row (`cohort=a` and `product_group=Cream` for a cohort a cream) fail the step too; add a rule naming both, or set `on_tie: first` to use the one listed first.
+
+Worked example: a price list by product group with SKU overrides.
+
+`rules.csv` (a source):
+
+| cohort | product_group | sku | increase_type | increase_value | rounding | step | max |
+|---|---|---|---|---|---|---|---|
+| | Cream | | percent | 5 | up | | |
+| a | Cream | 104 | pence | 6 | | | |
+| | Soap | | percent | 2.5 | half_even | 0.05 | |
+| b | | | set | 3.49 | none | | |
+| | Towel | | percent | 20 | | | 11.50 |
+
+```yaml
+- name: priced
+  transform:
+    type: adjust
+    input: lines
+    rules: rules
+    match: [cohort, product_group, sku]
+    value: old_price
+    output: new_price
+    kind_column: increase_type
+    amount_column: increase_value
+    rounding_column: rounding
+    step_column: step
+    max_column: max
+    rounding: half_up     # rules with an empty rounding cell
+    step: 0.01            # rules with an empty step cell
+```
+
+| sku | product_group | cohort | old_price | new_price | adjust_rule | adjust_note |
+|---|---|---|---|---|---|---|
+| 101 | Cream | a | 2.00 | 2.10 | product_group=Cream | |
+| 104 | Cream | a | 2.00 | 2.06 | cohort=a, product_group=Cream, sku=104 | |
+| 201 | Soap | a | 3.90 | 4.00 | product_group=Soap | |
+| 302 | Brush | b | 3.00 | 3.49 | cohort=b | |
+| 401 | Towel | a | 10.00 | 11.50 | product_group=Towel | capped at max |
+| 301 | Brush | a | 9.50 | 9.50 | | no rule |
+
+SKU 104 matches both cream rules; its own names three columns, so it wins and adds 6 pence. Soap is 3.90 + 2.5% = 3.9975, rounded half even to 0.05. To check before writing, add a step check such as `adjust_note = 'no rule'` must be 0 rows, or preview the step in the designer.
 
 #### net_changes {#t-net-changes}
 

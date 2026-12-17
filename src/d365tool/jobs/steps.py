@@ -26,6 +26,7 @@ from d365tool.jobs.script import (
     check_script,
     run_script_ex,
 )
+from d365tool.jobs.sqlfuncs import error_text
 
 
 class StepError(Exception):
@@ -105,7 +106,7 @@ def execute_step(
             if log:
                 log(f"step {step.name}: :{var} = {params[var]}")
     except (sqlite3.Error, ValueError) as e:
-        raise StepError(str(e)) from None
+        raise StepError(error_text(e)) from None
     finally:
         for t in compiled.drop:
             try:

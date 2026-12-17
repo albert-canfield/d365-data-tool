@@ -495,3 +495,7 @@ _COMPILERS.update(_DATA_COMPILERS)
 from d365tool.jobs.compile_quality import COMPILERS as _QUALITY_COMPILERS  # noqa: E402
 
 _COMPILERS.update(_QUALITY_COMPILERS)
+
+from d365tool.jobs.compile_adjust import COMPILERS as _ADJUST_COMPILERS  # noqa: E402
+
+_COMPILERS.update(_ADJUST_COMPILERS)

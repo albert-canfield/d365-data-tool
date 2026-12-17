@@ -1,6 +1,7 @@
 """SQLite functions that step SQL may call: SSIS expression functions SQLite lacks, the job
-expression functions (`d365tool.jobs.exprfuncs`) and the helpers behind the data
-transforms (`d365tool.jobs.datafuncs`, `d365tool.jobs.masking`).
+expression functions (`d365tool.jobs.exprfuncs`), decimal-safe rounding
+(`d365tool.jobs.rounding`) and the helpers behind the data transforms
+(`d365tool.jobs.datafuncs`, `d365tool.jobs.masking`).
 
 The job runner registers these on every connection; the SSIS importer emits calls to them.
 A connection made by `connect` also carries run information (`set_run_info`, read by the
@@ -15,6 +16,7 @@ import math
 import re
 import socket
 import sqlite3
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -22,6 +24,7 @@ from typing import Any
 from d365tool.jobs import datafuncs as df
 from d365tool.jobs import exprfuncs as ef
 from d365tool.jobs import masking
+from d365tool.jobs import rounding as rd
 
 
 def _null_safe(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -149,6 +152,34 @@ FUNCTIONS: dict[str, tuple[int, Callable[..., Any]]] = {
     "mask_partial": (4, masking.partial),
 }
 
+# A helper's own error message: SQLite reports any exception raised in a Python function
+# as "user-defined function raised exception", so the message is kept here for `error_text`.
+_LAST_ERROR = threading.local()
+_UDF_ERROR = "user-defined function raised exception"
+
+
+def _reported(fn: Callable[..., Any]) -> Callable[..., Any]:
+    def call(*args: Any) -> Any:
+        try:
+            return fn(*args)
+        except ValueError as e:
+            _LAST_ERROR.text = str(e)
+            raise
+
+    return call
+
+
+def error_text(e: BaseException) -> str:
+    """The message of an error running SQL, with a helper function's own message (e.g.
+    "ROUND_UP: step must be a positive number ...") instead of SQLite's generic one."""
+    msg = str(e)
+    last = getattr(_LAST_ERROR, "text", None)
+    _LAST_ERROR.text = None
+    if last and _UDF_ERROR in msg:
+        return last
+    return msg
+
+
 # Functions that see NULL arguments themselves.
 NULL_AWARE: dict[str, tuple[int, Callable[..., Any]]] = {
     "isnumeric": (1, ef.isnumeric),
@@ -232,6 +263,11 @@ def register(conn: sqlite3.Connection) -> None:
         conn.create_function(name, nargs, _null_safe(fn), deterministic=True)
     for name, (nargs, fn) in NULL_AWARE.items():
         conn.create_function(name, nargs, fn, deterministic=True)
+    for name, (fn, low, high) in rd.SQL_FUNCTIONS.items():
+        for n in range(low, high + 1):
+            conn.create_function(name, n, _reported(_null_safe(fn)), deterministic=True)
+    conn.create_function("clamp", 3, _reported(rd.clamp), deterministic=True)
+    conn.create_function("dec_sub", 2, _null_safe(rd.dec_sub), deterministic=True)
     conn.create_function("new_guid", 0, ef.new_guid, deterministic=False)
     conn.create_aggregate("join_text", -1, df.JoinText)  # type: ignore[arg-type]
     if isinstance(conn, JobConnection):
@@ -252,7 +288,7 @@ def register(conn: sqlite3.Connection) -> None:
                 raise ValueError(f"no masking key for step '{slot}'")
             return fn(key, value, *args)
 
-        return call
+        return _reported(call)
 
     conn.create_function("run_info", 1, run_info, deterministic=False)
     for name, fn in (

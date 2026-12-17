@@ -23,6 +23,17 @@ from d365tool.jobs.transforms import (
 )
 from d365tool.ui.forms import FormErrors
 
+ADJUST_ROUNDING_LABELS = [
+    ("half_up", "half up (1.175 to 1.18)"),
+    ("half_even", "half even (1.165 to 1.16)"),
+    ("half_down", "half down (1.175 to 1.17)"),
+    ("up", "up (toward +infinity)"),
+    ("down", "down (toward -infinity)"),
+    ("toward_zero", "toward zero"),
+    ("away_from_zero", "away from zero"),
+    ("none", "no rounding"),
+]
+
 PREFIXES = {
     "derived_column": "derived",
     "conditional_split": "split",
@@ -55,6 +66,7 @@ PREFIXES = {
     "scd": "dimension",
     "profile": "profiled",
     "net_changes": "changes",
+    "adjust": "adjusted",
 }
 
 SCRIPT_TEMPLATE = {
@@ -121,7 +133,7 @@ PALETTE = [
     (
         "Rows",
         ["derived_column", "conditional_split", "data_conversion", "row_count", "sample"]
-        + ["split_rows"],
+        + ["split_rows", "adjust"],
     ),
     (
         "Columns",
@@ -210,6 +222,8 @@ def default_transform(
         t |= {"dimension": prev, "keys": [c0], "columns": {c1: "changing"}}
     elif typ == "net_changes":
         t["keys"] = [c0]
+    elif typ == "adjust":
+        t |= {"rules": prev, "match": [c0], "value": c2}
     return t
 
 
@@ -753,6 +767,39 @@ def _p_net_changes(form: Any, t: dict[str, Any], errors: list[str]) -> None:
         _set(t, k, _flag(form, f"t.{k}"), default)
 
 
+def _p_adjust(form: Any, t: dict[str, Any], errors: list[str]) -> None:
+    t["rules"] = _one(form, "t.rules")
+    pairs = [(r or i, i or r) for r, i in _rows(form, "t.am.rule", "t.am.in")]
+    if all(r == i for r, i in pairs):
+        t["match"] = [r for r, _ in pairs]
+    else:
+        t["match"] = dict(pairs)
+    t["value"] = _one(form, "t.value")
+    _set(t, "output", _one(form, "t.output") or None, None)
+    _set(t, "specific_first", _flag(form, "t.specific_first"), True)
+    _set(t, "on_tie", _one(form, "t.on_tie", "error") or "error", "error")
+    _set(t, "ignore_case", _flag(form, "t.ignore_case"), True)
+    _set(t, "kind_column", _one(form, "t.kind_column") or "kind", "kind")
+    _set(t, "amount_column", _one(form, "t.amount_column") or "amount", "amount")
+    for k in ("unit_column", "rounding_column", "step_column", "ending_column"):
+        _set(t, k, _one(form, f"t.{k}") or None, None)
+    for k in ("min_column", "max_column"):
+        _set(t, k, _one(form, f"t.{k}") or None, None)
+    _set(t, "rounding", _one(form, "t.rounding", "half_up") or "half_up", "half_up")
+    step = _float(_one(form, "t.step"), "step")
+    _set(t, "step", 0.01 if step is None else step, 0.01)
+    unit = _float(_one(form, "t.amount_unit"), "amount unit")
+    _set(t, "amount_unit", 1 if unit is None else unit, 1)
+    _set(t, "ending", _float(_one(form, "t.ending"), "price ending"), None)
+    _set(t, "keep_unmatched", _flag(form, "t.keep_unmatched"), True)
+    for k, default in (
+        ("rule_column", "adjust_rule"),
+        ("change_column", "adjust_change"),
+        ("note_column", "adjust_note"),
+    ):
+        _set(t, k, _one(form, f"t.{k}") or default, default)
+
+
 DATA_PARSERS = {
     "compare": _p_compare,
     "fingerprint": _p_fingerprint,
@@ -771,6 +818,7 @@ DATA_PARSERS = {
     "scd": _p_scd,
     "profile": _p_profile,
     "net_changes": _p_net_changes,
+    "adjust": _p_adjust,
 }
 
 
@@ -794,6 +842,7 @@ def view(t: dict[str, Any]) -> dict[str, Any]:
         "window": WINDOW_FUNCTIONS,
         "audit": AUDIT_ITEMS,
         "scd": SCD_CHANGE_TYPES,
+        "rounding": ADJUST_ROUNDING_LABELS,
     }
     typ = t.get("type")
     cols = t.get("columns")
@@ -844,6 +893,11 @@ def view(t: dict[str, Any]) -> dict[str, Any]:
     else:
         v["match_rows"] = []
     v["scd_rows"] = list(cols.items()) if typ == "scd" and isinstance(cols, dict) else []
+    if typ == "adjust":
+        if isinstance(match, dict):
+            v["adjust_match_rows"] = [(str(a), str(b)) for a, b in match.items()]
+        elif isinstance(match, list):
+            v["adjust_match_rows"] = [(str(c), str(c)) for c in match]
     block = t.get("block")
     v["block_rows"] = list(block.items()) if isinstance(block, dict) else []
     v["mapping_text"] = (

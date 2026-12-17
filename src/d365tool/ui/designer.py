@@ -1171,6 +1171,8 @@ class Designer:
         )
         refs = [str(t[k]) for k in ("input", "reference", "dimension", "left", "right") if t.get(k)]
         refs += [str(x) for x in t.get("inputs") or [] if x]
+        if typ == "adjust" and t.get("rules"):
+            refs.append(str(t["rules"]))
         cols = await self.table_columns(request, op, [table_ref(r) for r in refs])
         ctx["cols"] = {r: cols.get(table_ref(r), []) for r in refs}
         try:
