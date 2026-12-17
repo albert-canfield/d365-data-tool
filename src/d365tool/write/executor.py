@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 from urllib.parse import quote, urlparse
 
-from d365tool.client import MAX_RETRY_AFTER, DataverseClient, DataverseError
+from d365tool import trace
+from d365tool.client import MAX_RETRY_AFTER, DataverseClient, DataverseError, is_transient
 from d365tool.write.aimd import AIMD
 from d365tool.write.impersonate import Caller, explain_403
 from d365tool.write.multipart import (
@@ -37,6 +38,8 @@ from d365tool.write.spec import Action
 
 T = TypeVar("T")
 THROTTLE_STATUS = {429, 503}
+# `$batch` parts answered with these are sent again (in a smaller `$batch`).
+PART_RETRY_STATUS = {408, 429, 502, 503, 504}
 BATCH_PART_RETRIES = 3
 OP_ORDER = list(Action)
 # Files up to this size go in one PATCH; larger ones in 4 MB blocks.
@@ -566,7 +569,7 @@ class Executor:
                     results[i] = _Reply(None, retries, ms, missing=True)
                     continue
                 p = got[pos]
-                if p.status in THROTTLE_STATUS and attempt < BATCH_PART_RETRIES:
+                if p.status in PART_RETRY_STATUS and attempt < BATCH_PART_RETRIES:
                     throttled.append(i)
                     delay = max(delay, _part_retry_after(p, attempt))
                     continue
@@ -577,6 +580,15 @@ class Executor:
             self.throttle_wait += delay
             self.aimd.on_throttle(st.epoch)
             self.log(f"{len(throttled)} $batch requests throttled; retrying in {delay:.1f}s")
+            trace.record(
+                "retry",
+                what=f"$batch parts ({len(throttled)} of {len(todo)})",
+                status=max(got[todo.index(i)].status for i in throttled),
+                attempt=attempt + 1,
+                max=BATCH_PART_RETRIES,
+                delay_s=delay,
+                request_id=trace.request_id(resp),
+            )
             await self.sleep(delay)
             retries += 1
             todo = throttled
@@ -584,6 +596,17 @@ class Executor:
 
     async def _send_batch(self, recs: list[Record]) -> list[Outcome]:
         replies = await self._exchange(self._parts(recs))
+        whole = replies[0].error if replies and all(r.error for r in replies) else None
+        splittable = whole is not None and whole.status >= 400 and whole.status not in (401, 403)
+        if whole is not None and splittable and len(recs) > 1 and not is_transient(whole):
+            # The whole `$batch` was refused (not just some of its requests): halve it so
+            # one bad request can't sink the rest.
+            mid = len(recs) // 2
+            self.log(
+                f"$batch of {len(recs)} refused (HTTP {whole.status} {whole.code or ''}: "
+                f"{whole.message[:200]}); splitting into {mid} + {len(recs) - mid}"
+            )
+            return [*await self._send_batch(recs[:mid]), *await self._send_batch(recs[mid:])]
         out = []
         for r, rep in zip(recs, replies, strict=True):
             if rep.part is not None:

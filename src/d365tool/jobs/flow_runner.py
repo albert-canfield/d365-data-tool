@@ -38,6 +38,7 @@ import socket
 import sqlite3
 import tempfile
 import time
+import traceback
 import zipfile
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -805,6 +806,8 @@ class FlowRunner:
                 error = str(e) or type(e).__name__
             except Exception as e:  # any task error fails the task, not the runner
                 error = f"{type(e).__name__}: {e}"
+                tb = "".join(traceback.format_exception(e)).rstrip()
+                self.log(f"task {path}: unexpected error\n{tb}")
             if attempt < attempts:
                 self.emit("warning", node, message=f"attempt {attempt} failed: {error}")
                 self.log(f"task {path}: attempt {attempt} failed ({error}); retry in {delay:g}s")

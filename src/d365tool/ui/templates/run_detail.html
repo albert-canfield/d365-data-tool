@@ -18,10 +18,16 @@
   <div class="stats">
     <div class="stat{{ ' dry' if rv.badge == 'dry' else ' ok' if run.status == 'ok' else ' bad' if run.status in ('failed', 'interrupted', 'completed_with_errors') }}"{% if rv.badge_title %} title="{{ rv.badge_title }}"{% endif %}><span class="v">{% if rv.badge == 'dry' %}{{ icon('check') }} {% endif %}{{ run.status }}</span><span class="k">status</span></div>
     <div class="stat"><span class="v">{{ run.started_at | ts }}</span><span class="k">started</span></div>
+    {# While the run is live the Running stats panel has the counts; an interrupted run's
+       counts come from its progress.json (the run history has none). #}
+    {% if not rv.live %}
+    {% set p = trace.progress if trace and trace.progress and run.status in ('interrupted', 'running', 'paused') else none %}
+    {% set n_read = p.rows_read if p else run.rows_read %}{% set n_written = p.rows_written if p else run.rows_written %}{% set n_failed = p.rows_failed if p else run.rows_failed %}
     <div class="stat"><span class="v">{{ run.finished_at | ts }}</span><span class="k">finished</span></div>
-    <div class="stat"><span class="v">{{ run.rows_read }}</span><span class="k">rows read</span></div>
-    <div class="stat"><span class="v">{{ run.rows_written }}</span><span class="k">written</span></div>
-    <div class="stat{{ ' bad' if run.rows_failed }}"><span class="v">{{ run.rows_failed }}</span><span class="k">failed</span></div>
+    <div class="stat"><span class="v">{{ n_read }}</span><span class="k">rows read</span></div>
+    <div class="stat"><span class="v">{{ n_written }}</span><span class="k">written</span></div>
+    <div class="stat{{ ' bad' if n_failed }}"><span class="v">{{ n_failed }}</span><span class="k">failed</span></div>
+    {% endif %}
     {% if summary %}{% for k, v in (summary.counts or {}).items() | sort %}<div class="stat"><span class="v">{{ v }}</span><span class="k">{{ k }}</span></div>{% endfor %}
     {% if summary.requests is defined %}<div class="stat"><span class="v">{{ summary.requests }}</span><span class="k">requests</span></div>{% endif %}{% endif %}
   </div>
@@ -30,6 +36,7 @@
 </div>
 {% if stats %}<div class="card rstats-card">{% include "_run_stats.html" %}</div>{% endif %}
 {% include "_run_live.html" %}
+{% if trace %}{% include "_run_trace.html" %}{% endif %}
 {% if run.detail or wr %}
 <div class="card">
   {% if run.detail %}<details class="run-raw"><summary><h2 class="flush">{{ icon('chevron-right') }} Raw detail</h2></summary><pre>{{ run.detail }}</pre></details>{% endif %}

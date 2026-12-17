@@ -50,11 +50,14 @@ from d365tool.ui.limits import QUERY_SECONDS, page_deadline, remote
 from d365tool.ui.querytasks import QueryTask, QueryTasks
 from d365tool.ui.runview import (
     MARK_TITLES,
+    TRACE_FILES,
     Resumes,
     change_file,
     detail_context,
     list_context,
+    run_folder,
     run_mark,
+    trace_context,
 )
 from d365tool.ui.timing import RequestTiming
 
@@ -436,11 +439,20 @@ class UI:
         ev_page = _int(request.query_params.get("ev_page"), 1)
         ops_page = max(1, _int(request.query_params.get("ops_page"), 1))
         rej_page = max(1, _int(request.query_params.get("rej_page"), 1))
-        ctx = await cloud.off_loop(self._run_detail_ctx, name, run_id, ev_page, ops_page, rej_page)
+        errors_only = request.query_params.get("trace") == "errors"
+        ctx = await cloud.off_loop(
+            self._run_detail_ctx, name, run_id, ev_page, ops_page, rej_page, errors_only
+        )
         return self.render(request, "run_detail.html", profile=name, **ctx)
 
     def _run_detail_ctx(
-        self, name: str, run_id: int, ev_page: int, ops_page: int, rej_page: int
+        self,
+        name: str,
+        run_id: int,
+        ev_page: int,
+        ops_page: int,
+        rej_page: int,
+        errors_only: bool = False,
     ) -> dict[str, Any]:
         with open_store(name) as store:
             mark_interrupted(store)
@@ -448,6 +460,8 @@ class UI:
             if run is None:
                 raise HTTPException(404, f"No run {run_id}")
             live = detail_context(store, run, name, self.resumes, ev_page)
+            folder = run_folder(store, run) if run["kind"] == "job" else None
+            live.update(trace_context(folder, errors_only))
             wr = store.get_write_run(run_id)
             ops: list[dict[str, Any]] = []
             ops_total = 0
@@ -512,6 +526,32 @@ class UI:
         if not path.is_relative_to(base) or not path.is_file():
             raise HTTPException(404, "No such file")
         return FileResponse(path, filename=fname, media_type="text/csv; charset=utf-8")
+
+    async def run_trace_file(self, request: Request) -> Response:
+        """A job run's journal (events.jsonl) or progress.json."""
+        run_id = int(request.path_params["run_id"])
+        fname = request.path_params["fname"]
+        if fname not in TRACE_FILES:
+            raise HTTPException(404, "No such file")
+        try:
+            name, _ = self._runs_profile(request)
+        except ConfigError as e:
+            raise HTTPException(404, str(e)) from e
+
+        def find() -> Path | None:
+            with open_store(name) as store:
+                run = store.get_run(run_id)
+                return run_folder(store, run) if run is not None else None
+
+        folder = await cloud.off_loop(find)
+        if folder is None:
+            raise HTTPException(404, "Run has no run folder")
+        base = folder.resolve()
+        path = (base / fname).resolve()
+        if not path.is_relative_to(base) or not path.is_file():
+            raise HTTPException(404, "No such file")
+        media = "application/json" if fname.endswith(".json") else "application/x-ndjson"
+        return FileResponse(path, filename=f"run-{run_id}-{fname}", media_type=media)
 
     async def run_change_file(self, request: Request) -> Response:
         """A local-only run's change file (`?kind=rejected`: its rejected rows)."""
@@ -706,6 +746,7 @@ def create_app(
         Route("/runs/{run_id:int}/resume", run_actions.resume, methods=["POST"]),
         Route("/runs/{run_id:int}/files/{fname}", ui.run_file),
         Route("/runs/{run_id:int}/changes/{index:int}", ui.run_change_file),
+        Route("/runs/{run_id:int}/trace/{fname}", ui.run_trace_file),
         *SsisImport(ui, designer).routes(),
         *ProjectsPage(ui, designer).routes(),
         *designer.routes(),

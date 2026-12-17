@@ -20,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from d365tool.config import ConfigError, Profile
+from d365tool.jobs import journal
 from d365tool.jobs.control import ACTIVE, StoreRunControl, mark_interrupted, read_events
 from d365tool.jobs.runstats import RunStats, present
 from d365tool.oscompat import is_dataless, request_download
@@ -436,7 +437,8 @@ def detail_context(
     tasks: list[dict[str, Any]] = []
     entries: list[dict[str, Any]] = []
     if run["kind"] == "job":
-        if report is not None:
+        # A report of a run still going (status running) has only the checks done so far.
+        if report is not None and report.get("status") != "running":
             checks = list(report.get("checks") or [])
             accounting = job_accounting(report)
         else:
@@ -458,6 +460,46 @@ def detail_context(
         checks_failed=sum(1 for c in checks if not c.get("passed")),
     )
     return ctx
+
+
+TRACE_FILES = (journal.EVENTS, journal.PROGRESS)
+TRACE_LAST = 100
+
+
+def run_folder(store: Store, run: dict[str, Any]) -> Path | None:
+    """A job run's folder (log_dir), if it has one."""
+    ctl = store.control_get(int(run["id"]))
+    detail = {**_json(ctl["detail"] if ctl else None), **_json(run.get("detail"))}
+    return Path(detail["log_dir"]) if detail.get("log_dir") else None
+
+
+def trace_context(folder: Path | None, errors_only: bool) -> dict[str, Any]:
+    """The run page's Trace card: where the run is (progress.json) and its latest journal
+    lines (events.jsonl), all or only errors, retries and warnings."""
+    if folder is None or not (folder / journal.EVENTS).is_file():
+        return {"trace": None}
+    events, total = journal.read_events(folder, last=TRACE_LAST, errors_only=errors_only)
+    for e in events:
+        e["badge"] = (
+            "bad"
+            if e.get("kind") in ("error", "request_failed", "node_failed")
+            else ("warn" if journal.is_problem(e) else EVENT_BADGE.get(str(e.get("kind")), ""))
+        )
+        e["detail"] = {
+            k: v
+            for k, v in e.items()
+            if k not in ("ts", "run_id", "seq", "kind", "node", "message", "traceback", "badge")
+            and v not in (None, "", [], {})
+        }
+    return {
+        "trace": {
+            "events": list(reversed(events)),
+            "total": total,
+            "errors_only": errors_only,
+            "progress": journal.read_progress(folder),
+            "files": [f for f in TRACE_FILES if (folder / f).is_file()],
+        }
+    }
 
 
 def store_events(store: Store, run_id: int) -> list[dict[str, Any]]:

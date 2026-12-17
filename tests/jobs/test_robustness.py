@@ -25,6 +25,8 @@ from d365tool.oscompat import FileLock
 from d365tool.store import Store
 
 N = 120
+# Batches that fail for want of the service are not tried again later.
+NO_OUTAGE_WAIT = "resilience:\n  outage_wait: 0\n"
 
 
 @pytest.fixture(autouse=True)
@@ -393,8 +395,9 @@ async def test_transport_errors_mid_paging_resume_from_the_last_page(
 async def test_a_service_outage_stops_the_load_and_resume_finishes_it(
     store, client, profile, tmp_path, server
 ):
-    """Every create answered 503 (past the client's retries): the load stops after a few
-    batches with a clear message instead of failing every row, and is resumable."""
+    """Every create answered 503 (past the client's retries, and with no outage wait): the
+    load stops after a few batches with a clear message instead of failing every row, and is
+    resumable."""
     outage = {"on": True}
 
     def unavailable(n: int):
@@ -403,7 +406,7 @@ async def test_a_service_outage_stops_the_load_and_resume_finishes_it(
         return None
 
     server.before_create = unavailable
-    job = load_job(job_yaml())
+    job = load_job(job_yaml() + NO_OUTAGE_WAIT)
     rep = await go(job, store, client, profile, tmp_path)
     assert rep.status == "failed"
     assert "Dataverse could not be used (HTTP 503" in rep.errors[0]
@@ -429,7 +432,7 @@ async def test_one_batch_lost_to_an_outage_is_recorded_and_the_load_goes_on(
         return None
 
     server.before_create = blip
-    job = load_job(job_yaml(extra_dest="  errors: {mode: redirect}"))
+    job = load_job(job_yaml(extra_dest="  errors: {mode: redirect}") + NO_OUTAGE_WAIT)
     rep = await go(job, store, client, profile, tmp_path)
     assert rep.status == "completed_with_errors", rep.errors
     d = rep.destinations[0]

@@ -196,7 +196,65 @@ Finished work is skipped and committed batches are not sent again. If the job fi
 
 ## No duplicates on retry {#no-duplicates}
 
-Resuming and retrying are safe because each batch's outcome and its checkpoint are stored together, and because new records get ids derived from the run and the row (`deterministic_ids`, on by default when the primary key is not mapped). If a create is sent again after a lost response, Dataverse sees an id that already exists, and the tool recognises the row as already done instead of making a second record. Updates, upserts and deletes are naturally repeatable. Where throttling or a transient error occurs, the tool backs off and retries, and `concurrency: auto` adapts to the limits the service reports.
+Resuming and retrying are safe because each batch's outcome and its checkpoint are stored together, and because new records get ids derived from the run and the row (`deterministic_ids`, on by default when the primary key is not mapped). If a create is sent again after a lost response, Dataverse sees an id that already exists, and the tool recognises the row as already done instead of making a second record. Updates, upserts and deletes are naturally repeatable. Where throttling or a transient error occurs, the tool backs off and retries (see [When the service is unreliable](#resilience)), and `concurrency: auto` adapts to the limits the service reports.
+
+## When the service is unreliable {#resilience}
+
+Long runs meet throttling, timeouts and short outages. None of these ends a run on its own:
+
+| What happens | What the run does |
+|---|---|
+| **429** (service protection limits) | Waits what the reply's `Retry-After` says (at most 5 minutes), then sends the same request again; up to 10 times per request. |
+| **500, 502, 503, 504, 408**, a timeout, a dropped connection or a DNS failure | Waits 1, 2, 4, 8, 16 seconds (up to 30, each varied a little so parallel batches don't retry together), then sends the same request again; up to 5 times. |
+| **401** (the access token expired mid-run) | Signs in again and sends the request again. A sign-in that fails for the network is retried like a request. |
+| Still failing after those retries | A Dataverse source page (FetchXML or SQL) or a write batch is tried again after 15 s, 30 s, 1 min, 2 min, ... for up to 10 minutes in all; a page with the same paging cookie, so none is skipped or read twice. Only then does the run end (failed), and it can be resumed. |
+| One `$batch` request refused, or one bad row in a batch | The batch is split until the bad row is alone; the others are written. What happens to the bad row follows the destination's `errors` mode. |
+
+Every retry is a line in `run.log` and in the run's journal (see [Tracing an incident](#trace)). The limits can be changed per job:
+
+```yaml
+resilience:
+  max_retries: 5           # 5xx, 408, timeouts, dropped connections (per request)
+  max_throttle_retries: 10 # 429 (per request)
+  max_backoff: 30          # longest wait between two retries, in seconds
+  outage_wait: 600         # seconds a page or batch is retried while the service is down (0: stop at once)
+  stall_warning: 600       # warn when nothing progressed for this long (0: off)
+```
+
+Rows that fail for a reason of their own (a validation error, a record that doesn't exist) are not retried: they follow the destination's `errors` mode and never stop the other rows unless the mode is `fail` or `max_errors` is reached.
+
+## If a run is interrupted {#interrupted}
+
+A run ends with one of these statuses: **ok**, **completed_with_errors** (some rows failed; see the rejected rows), **failed** (an error stopped it), **stopped** (you or a signal stopped it) or **interrupted** (the process ended mid-run). Failed, stopped and interrupted runs keep their checkpoints and can be resumed:
+
+```sh
+d365 runs show 42 --trace    # where it was
+d365 run job.yaml --resume 42
+```
+
+- **Closed, killed or crashed**: the next command or app start that looks at the runs finds the process gone and marks the run *interrupted*, in the run history and in the run folder (`report.json`, `progress.json`, and an `interrupted` line in `events.jsonl`). A run is never left "running" for ever.
+- **Stopped by the system** (`kill`, a service manager, a container shutting down): `d365 run` treats SIGTERM as a stop request. The run stops at its next page, batch or step, closes its logs and switches business logic back on; if it is still going 60 seconds later it is cancelled (status *interrupted*). A second SIGTERM cancels it at once.
+- **Resuming** skips finished sources, steps and destination batches, continues a Dataverse source from the page after the last one staged, and sends again only the batches whose outcome wasn't recorded. Creates keep the ids of the first attempt, so a batch the service had stored before the crash is recognised and nothing is created twice.
+- **Business logic** (plug-in steps, workflows, auditing) a destination switched off is switched back on however the run ends. If the process was killed before it could, the next run on that environment switches it back on first, or run `d365 runs restore-logic`.
+
+## Tracing an incident {#trace}
+
+Every job run keeps an incident trace in its run folder, next to `run.log` and `report.json`:
+
+- **`events.jsonl`**: the run's journal, one JSON object per line, written as things happen and flushed line by line, so it survives a crash. Each line has `ts` (UTC), `run_id`, `seq`, `kind` and `node` (for example `source:accounts/page:37` or `dest:load/chunk:2/batch:14`), plus details: rows, the checkpoint key and page, the retry attempt and wait, the HTTP status, the Dataverse error code, and for errors the exception type, message and traceback. Requests that failed carry the service's request id (`x-ms-service-request-id`), which Microsoft support asks for.
+- **`progress.json`**: where the run is, rewritten at every page, batch and step: status, the current node and stage, the last checkpoint, rows read / written / failed so far, retries, the last error, and what the run is waiting on.
+- **`report.json`**: written when the run starts (status *running*), after each source, step and destination, and at the end.
+- **`run.log`**: the text log; each line names the node it was written at.
+
+The run's page in the app has a **Trace** card: where the run is, its latest journal lines (or only errors, retries and warnings), tracebacks, and buttons to download `events.jsonl` and `progress.json`. On the command line:
+
+```sh
+d365 runs show 42 --trace            # where it is and the last 30 journal lines
+d365 runs show 42 --trace --errors   # only errors, retries and warnings
+d365 runs show 42 --trace --last 200
+```
+
+If nothing progresses for 10 minutes (`stall_warning`), the run writes a warning naming what it is waiting on, for example *no progress for 10 min 02 s; waiting on GET accounts for 9 min 58 s*.
 
 ## Debugging {#debugging}
 

@@ -127,23 +127,43 @@ def mark_interrupted(store: Store, stale_after: float = STALE_S) -> list[int]:
             dead = not (same_host and pid_alive(r["pid"]))
         if dead:
             gone.append(run_id)
+    why = "the process running this run is gone; marked interrupted"
     for run_id in gone:
         store.control_update(run_id, state=RunState.INTERRUPTED.value)
         run = store.get_run(run_id)
         if run is not None and run["status"] in ("running", "paused"):
             store.set_run_status(run_id, RunState.INTERRUPTED.value)
+        _mark_folder(store, run_id, why)
         store.add_events(
             [
                 _event_row(
                     RunEvent(
                         run_id=run_id,
                         kind="warning",
-                        message="the process running this run is gone; marked interrupted",
+                        message=why,
                     )
                 )
             ]
         )
     return gone
+
+
+def _mark_folder(store: Store, run_id: int, why: str) -> None:
+    """Say so in the run folder too (journal, progress.json, report.json)."""
+    from pathlib import Path
+
+    from d365tool.jobs.journal import mark_folder_interrupted
+
+    row = store.control_get(run_id)
+    try:
+        log_dir = json.loads((row or {}).get("detail") or "{}").get("log_dir")
+    except ValueError:
+        return
+    if log_dir:
+        try:
+            mark_folder_interrupted(Path(log_dir), run_id, why)
+        except OSError:
+            pass
 
 
 class StoreRunControl:

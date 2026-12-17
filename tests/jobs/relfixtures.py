@@ -110,7 +110,9 @@ class FakeServer:
         self.before_create: Callable[[int], httpx.Response | None] | None = None
         # Called after the records of a CreateMultiple were stored, before replying.
         self.after_create: Callable[[int], None] | None = None
-        self.before_read: Callable[[int], None] | None = None
+        # Called with the page number before a page is read; may return a Response to send
+        # instead, or raise.
+        self.before_read: Callable[[int], httpx.Response | None] | None = None
 
     def account(self, i: int) -> dict[str, Any]:
         return {
@@ -138,7 +140,9 @@ class FakeServer:
             assert root.get("paging-cookie") == f'<cookie page="{page - 1}"/>', "bad cookie"
         self.reads.append(page)
         if self.before_read:
-            self.before_read(page)
+            got = self.before_read(page)
+            if isinstance(got, httpx.Response):
+                return got
         start = (page - 1) * self.page
         end = min(start + self.page, self.n)
         body: dict[str, Any] = {"value": [self.account(i) for i in range(start, end)]}

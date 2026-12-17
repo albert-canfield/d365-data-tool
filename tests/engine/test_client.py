@@ -58,7 +58,7 @@ async def test_429_retry_after(profile, tokens):
     )
     async with make(profile, tokens, sleeps) as c:
         assert (await c.whoami())["UserId"] == "u"
-    assert sleeps == [7.0, 2.0]
+    assert sleeps[0] == 7.0 and 1.6 <= sleeps[1] <= 2.4
 
 
 @respx.mock

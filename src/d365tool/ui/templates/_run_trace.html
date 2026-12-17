@@ -1,0 +1,47 @@
+{% from "_ui.html" import icon %}
+{# A job run's incident trace: where it is (progress.json) and its latest journal lines
+   (events.jsonl), newest first. trace: runview.trace_context; pq: the profile query. #}
+{% set t = trace %}
+{% set p = t.progress %}
+<div class="card" id="trace">
+  <div class="trace-head">
+    <h2 class="flush">Trace <small class="muted">{{ t.total }} {{ 'errors, retries and warnings' if t.errors_only else 'journal lines' }}</small></h2>
+    <div class="row">
+      <div class="seg" role="group" aria-label="Journal lines to show">
+        <a class="btn ghost small" href="/runs/{{ run.id }}?{{ pq }}#trace"{% if not t.errors_only %} aria-current="true"{% endif %}>All</a>
+        <a class="btn ghost small" href="/runs/{{ run.id }}?{{ pq }}&trace=errors#trace"{% if t.errors_only %} aria-current="true"{% endif %}>Errors and retries</a>
+      </div>
+      {% for f in t.files %}<a class="btn secondary small" href="/runs/{{ run.id }}/trace/{{ f }}?{{ pq }}">{{ icon('download') }} {{ f }}</a>{% endfor %}
+    </div>
+  </div>
+  {% if p %}
+  <dl class="facts trace-where">
+    <div><dt>Status</dt><dd>{{ p.status | replace('_', ' ') }}{% if p.interrupted %} <small class="muted">{{ p.interrupted }}</small>{% endif %}</dd></div>
+    <div><dt>Where</dt><dd><code>{{ p.current_node or '-' }}</code>{% if p.stage %} <small class="muted">{{ p.stage }}</small>{% endif %}</dd></div>
+    {% if p.last_checkpoint %}{% set cp = p.last_checkpoint %}
+    <div><dt>Last checkpoint</dt><dd><code>{{ cp.key }}</code> <small class="muted">{% for k, v in cp.items() if k not in ('key', 'ts') %}{{ k }} {{ v }}{{ ', ' if not loop.last }}{% endfor %} &middot; {{ cp.ts }}</small></dd></div>
+    {% endif %}
+    <div><dt>Rows</dt><dd>{{ '{:,}'.format(p.rows_read or 0) }} read, {{ '{:,}'.format(p.rows_written or 0) }} written, <span class="{{ 'err-text' if p.rows_failed }}">{{ '{:,}'.format(p.rows_failed or 0) }} failed</span></dd></div>
+    <div><dt>Retries</dt><dd>{{ p.retries or 0 }}{% if p.last_retry %} <small class="muted">last: {{ p.last_retry.what or '' }} {{ ('HTTP ' ~ p.last_retry.status) if p.last_retry.status }} at {{ p.last_retry.ts }}</small>{% endif %}</dd></div>
+    {% if p.last_error %}{% set e = p.last_error %}
+    <div><dt>Last error</dt><dd class="err-text">{{ e.where or e.what or '' }}{{ ': ' if (e.where or e.what) }}{{ e.message }}{% if e.request_id %} <small class="muted">request id <code>{{ e.request_id }}</code></small>{% endif %}</dd></div>
+    {% endif %}
+    {% for w in p.waiting_on or [] %}<div><dt>Waiting on</dt><dd>{{ w.what }} <small class="muted">for {{ w.for_s }} s</small></dd></div>{% endfor %}
+    <div><dt>Updated</dt><dd>{{ p.updated_at }}</dd></div>
+  </dl>
+  {% endif %}
+  {% if t.events %}
+  <div class="tablewrap limit"><table class="run-events">
+    <thead><tr><th>Time (UTC)</th><th>Event</th><th>Node</th><th>Details</th></tr></thead>
+    <tbody>{% for e in t.events %}<tr>
+      <td class="nowrap muted">{{ (e.ts or '')[11:23] }}</td>
+      <td class="nowrap"><span class="badge {{ e.badge }}">{{ (e.kind or '') | replace('_', ' ') }}</span></td>
+      <td><code>{{ e.node or '' }}</code></td>
+      <td>{% if e.message %}<span class="{{ 'err-text' if e.badge == 'bad' }}">{{ e.message }}</span> {% endif %}<small class="muted">{% for k, v in e.detail.items() %}{{ k }} {{ v if v is not mapping else (v | tojson) }}{{ ' · ' if not loop.last }}{% endfor %}</small>
+        {% if e.traceback %}<details class="run-raw"><summary>Traceback</summary><pre>{{ e.traceback }}</pre></details>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">{{ 'No errors, retries or warnings.' if t.errors_only else 'No journal lines yet.' }}</p>
+  {% endif %}
+</div>
