@@ -292,6 +292,7 @@ destinations:
 def dup_job(policy: str) -> str:
     return f"""
 job: dups
+compare: false  # no current-value reads: nothing here answers them
 sources:
   people: {{type: csv, path: people.csv}}
 destinations:

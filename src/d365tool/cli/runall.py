@@ -49,7 +49,13 @@ from d365tool.jobs.orchestrate import (
     run_orchestration,
     save_progress,
 )
-from d365tool.jobs.runner import JobRefused, RunOptions, preflight, run_job
+from d365tool.jobs.runner import (
+    JobRefused,
+    RunOptions,
+    preflight,
+    read_only_notice,
+    run_job,
+)
 from d365tool.jobs.validate import PLACEHOLDER_PROFILE
 from d365tool.notify import load_notify_config, notify_run
 from d365tool.schedule.lock import LockHeld, RunLock
@@ -120,8 +126,22 @@ def make_job_runner(
         name, prof = _job_profile(entry, profile)
         base = entry.path.resolve().parent
 
+        from d365tool.jobs.writesummary import read_only_profiles
+
+        # A real run on a read-only environment runs as a dry run (also when scheduled).
+        reason = None
+        if not dry_run and read_only_profiles(entry.job, name, prof):
+            reason = "read_only"
+
         def opts(dry: bool) -> RunOptions:
-            return RunOptions(dry_run=dry, strict=strict, force=force, log_root=logs, base_dir=base)
+            return RunOptions(
+                dry_run=dry,
+                strict=strict,
+                force=force,
+                log_root=logs,
+                base_dir=base,
+                dry_reason=reason if dry else None,
+            )
 
         def event(msg: str) -> None:
             emit(f"  [dim]{entry.name}: {escape(msg)}[/dim]")
@@ -149,7 +169,7 @@ def make_job_runner(
                         resume_from=resume_from,
                     )
 
-        earlier = None if dry_run else _earlier_run(control, entry)
+        earlier = None if dry_run or reason else _earlier_run(control, entry)
         if earlier is not None:
             with open_store(name) as store:
                 if not resumable_run(store, earlier, "job", entry.name):
@@ -170,6 +190,16 @@ def make_job_runner(
                     totals=rep.totals(),
                 )
             rep = await go(True)
+            if reason:
+                emit(f"  [bold yellow]{entry.name}: {escape(read_only_notice(rep))}[/bold yellow]")
+                return JobOutcome(
+                    _status_of(rep.status, rep.ok),
+                    rep.run_id,
+                    name,
+                    "; ".join(rep.errors[:2])
+                    or f"read-only: ran as a dry run, nothing written ({', '.join(rep.read_only)})",
+                    totals=rep.totals(),
+                )
             if dry_run:
                 return JobOutcome(
                     _status_of(rep.status, rep.ok),
@@ -245,7 +275,24 @@ def make_flow_runner(
         ]
         if errors:
             return JobOutcome(FAILED, None, pname, "; ".join(errors[:2]))
-        earlier = None if dry_run else _earlier_run(control, entry)
+        from d365tool.jobs.writesummary import flow_summary
+
+        dry, reason = dry_run, None
+        if not dry:
+            writes = flow_summary(
+                flow,
+                base,
+                profile or (environment.profile if environment else None) or flow.profile,
+                override=profile,
+            )
+            if writes.read_only and not writes.blocking:
+                # A real run on a read-only environment runs as a dry run (also scheduled).
+                dry, reason = True, "read_only"
+                emit(
+                    f"  [bold yellow]{entry.name}: {', '.join(writes.read_only)} is read-only, so "
+                    "the flow runs as a dry run; nothing is written[/bold yellow]"
+                )
+        earlier = None if dry else _earlier_run(control, entry)
         if earlier is not None:
             if pname is None:
                 earlier = None
@@ -253,7 +300,7 @@ def make_flow_runner(
                 with open_store(pname) as store:
                     if not resumable_run(store, earlier, "flow", flow.flow):
                         earlier = None
-        if not dry_run and not yes:
+        if not dry and not yes:
             what = f"Continue flow '{entry.name}' run {earlier}" if earlier else "Run flow"
             if earlier is None:
                 what += f" '{entry.name}'"
@@ -263,7 +310,8 @@ def make_flow_runner(
         if earlier is not None:
             emit(f"  {entry.name}: continuing flow run {earlier}")
         opts = FlowOptions(
-            dry_run=dry_run,
+            dry_run=dry,
+            dry_reason=reason,
             env=env,
             base_dir=base,
             log_root=logs,
@@ -275,7 +323,7 @@ def make_flow_runner(
         def on_control(c: RunControl) -> None:
             holder["flow"] = c
             if control is not None and isinstance(c.run_id, int):
-                control.checkpoint(entry.node, {"run_id": c.run_id, "dry_run": dry_run})
+                control.checkpoint(entry.node, {"run_id": c.run_id, "dry_run": dry})
 
         done = asyncio.Event()
         follow = (
@@ -305,11 +353,14 @@ def make_flow_runner(
         status = {"succeeded": PLANNED if rep.dry_run else OK, "stopped": STOPPED}.get(
             rep.status, FAILED
         )
+        message = "; ".join(rep.errors[:2])
+        if reason and not message:
+            message = "read-only: ran as a dry run, nothing written"
         return JobOutcome(
             status,
             rep.run_id if isinstance(rep.run_id, int) else None,
             pname,
-            "; ".join(rep.errors[:2]),
+            message,
         )
 
     return run_one

@@ -3,11 +3,13 @@
     This run will write to Dataverse:
      • account: 1,234 updates, 5 creates — environment contoso-uat.crm.dynamics.com, profile uat
 
-A job's summary comes from its dry run's report (planned counts by action); a flow has no
-plan, so its summary lists each job task's enabled destinations with their action. Lines
-are grouped by the environment they write to (a destination's `profile:` override, else the
-job's profile). A profile that doesn't allow writes (or isn't configured) is a `problem`:
-the run would be refused, so it isn't offered.
+A job's summary comes from its dry run's report (planned counts by action, and, when the
+dry run read the current records, how many of those rows change something and how many
+change nothing); a flow has no plan, so its summary lists each job task's enabled
+destinations with their action. Lines are grouped by the environment they write to (a
+destination's `profile:` override, else the job's profile). A profile that doesn't allow
+writes (`read_only`) or isn't configured is a `problem`: a real run isn't offered. A run
+asked for anyway on a read-only profile runs as a dry run.
 """
 
 from __future__ import annotations
@@ -40,11 +42,24 @@ class WriteLine:
     task: str = ""
     # False: listed for information only (a task that writes local files only, ...).
     writes: bool = True
+    # The environment's URL.
+    url: str = ""
+    # From the dry run's before -> after comparison: rows that change something / nothing.
+    changed: int | None = None
+    unchanged: int | None = None
+
+    @property
+    def split(self) -> str:
+        if self.changed is None or self.unchanged is None:
+            return ""
+        return f"{self.changed:,} changed, {self.unchanged:,} unchanged"
 
     def text(self) -> str:
         if not self.writes:
             return f"task {self.task}: {self.what}" if self.task else self.what
         out = f"{self.table}: {self.what}"
+        if self.split:
+            out += f" ({self.split})"
         if self.task:
             out += f" (task {self.task})"
         return out + (f" — {self.where}" if self.where else "")
@@ -57,6 +72,8 @@ class WriteSummary:
     problems: list[str] = field(default_factory=list)
     # Profiles that need writes switched on.
     read_only: list[str] = field(default_factory=list)
+    # Problems other than read-only profiles (profiles that aren't configured).
+    blocking: list[str] = field(default_factory=list)
 
     @property
     def writes(self) -> list[WriteLine]:
@@ -81,6 +98,8 @@ class WriteSummary:
             return
         if prof is None:
             msg = f"Profile '{line.profile}' is not configured."
+            if msg not in self.blocking:
+                self.blocking.append(msg)
         elif not prof.allow_writes:
             if line.profile in self.read_only:
                 return
@@ -181,7 +200,10 @@ def plan_summary(
             kind=kind,
             profile=pname,
             where=environment(pname, prof),
+            url=prof.url if prof is not None else "",
         )
+        if getattr(d, "compared", False) and any(k != "create" for k in counts):
+            line.changed, line.unchanged = d.changed_rows, d.unchanged_rows
         out._add(line, prof)
     return out._group()
 
@@ -211,9 +233,24 @@ def job_summary(
             profile=pname,
             where=environment(pname, prof),
             task=task,
+            url=prof.url if prof is not None else "",
         )
         out._add(line, prof)
     return out
+
+
+def read_only_profiles(
+    job: Job,
+    profile_name: str,
+    profile: Profile | None,
+    *,
+    local_only: bool = False,
+    resolve: Resolve = configured,
+) -> list[str]:
+    """The read-only profiles a real run of the job would write to (it runs dry then)."""
+    if local_only or job.local_only:
+        return []
+    return job_summary(job, profile_name, profile, resolve).read_only
 
 
 def flow_summary(

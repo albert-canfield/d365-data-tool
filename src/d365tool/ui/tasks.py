@@ -48,6 +48,8 @@ class Task:
     job: Job | None = None
     profile_config: Profile | None = None
     stats: RunStats = field(default_factory=RunStats)
+    # Why a run asked for is a dry run ("read_only": the environment doesn't allow writes).
+    reason: str | None = None
 
     @property
     def done(self) -> bool:
@@ -108,6 +110,7 @@ class Tasks:
                 text_hash=text_hash(text),
                 job=job,
                 profile_config=profile,
+                reason=options.dry_reason if options.dry_run else None,
             )
             self._tasks[task.id] = task
             self._prune()

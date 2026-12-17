@@ -202,6 +202,7 @@ async def test_errors_fail_mode_stops_the_job(job, store, client, meta, workdir,
 
 async def test_key_filter_batches_requests(job, store, client, meta, workdir, tmp_path, dv):
     job.sources["line_data"].key_filter.batch_size = 2
+    job.compare = False  # only the source's reads
     rep = await go(job, store, client, meta, workdir, tmp_path, dry_run=True)
     assert [len(v) for v in dv.fetches["x_lines"]] == [2, 1]
     assert rep.sources["line_data"]["keys"] == 3 and rep.sources["line_data"]["rows"] == 2
@@ -244,10 +245,11 @@ async def test_refusals(job, store, client, meta, workdir, tmp_path, dv):
         await go(broken, store, client, meta, workdir, tmp_path, dry_run=True)
 
     ro = Profile(url="https://org.crm.dynamics.com", auth=AuthMode.AZCLI)
-    with pytest.raises(JobRefused, match="read-only"):
-        await go(job, store, client, meta, workdir, tmp_path, profile=ro)
+    # A real run on a read-only profile runs as a dry run.
+    rep = await go(job, store, client, meta, workdir, tmp_path, profile=ro)
+    assert rep.status == "planned" and rep.dry_run and rep.dry_reason == "read_only"
     rep = await go(job, store, client, meta, workdir, tmp_path, profile=ro, dry_run=True)
-    assert rep.status == "planned"
+    assert rep.status == "planned" and rep.dry_reason is None
 
     # A job that only writes local files runs on a read-only profile.
     files_only = load_job(

@@ -1701,16 +1701,23 @@ class Job(_Model):
     )
     change_files: bool = Field(
         False,
-        description="Every run writes a change file (CSV) per Dataverse, Finance & "
-        "Operations and Business Central destination in `changes_folder`: a dry run the "
-        "proposed changes (`<job> - <destination> (dry run).csv`), a real run what was sent "
-        "with each row's `result` and `error` (`<job> - <destination>.csv`). The run's log "
-        "folder keeps a copy of each. Local-only runs always write change files.",
+        description="Real runs also write a change file (CSV) per Dataverse, Finance & "
+        "Operations and Business Central destination in `changes_folder`: what was sent, "
+        "with each row's `result` and `error` (`<job> - <destination>.csv`), and a review "
+        "workbook of them (`<job> - review.xlsx`). Dry runs and local-only runs always write "
+        "change files (a dry run's: `<job> - <destination> (dry run).csv` and `<job> - "
+        "review (dry run).xlsx`). The run's log folder keeps a copy of each.",
     )
     changes_folder: str | None = Field(
         None,
-        description="Folder for change files (local-only runs, `change_files`), relative to "
-        f"the job file (default {DEFAULT_CHANGES_FOLDER}).",
+        description="Folder for change files and review workbooks (dry runs, local-only "
+        "runs, `change_files`), relative to the job file (default "
+        f"{DEFAULT_CHANGES_FOLDER}).",
+    )
+    compare: bool = Field(
+        True,
+        description="Dry runs show each record's current values beside the new ones; "
+        "`false` skips those reads.",
     )
     resilience: Resilience = Field(
         default_factory=Resilience,

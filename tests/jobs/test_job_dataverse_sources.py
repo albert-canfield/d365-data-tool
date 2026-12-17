@@ -11,7 +11,6 @@ from connfixtures import A1, BASE, C1, C2, go, table
 
 from d365tool.client import DataverseClient
 from d365tool.config import Profile
-from d365tool.jobs.runner import JobRefused
 from d365tool.store import Store
 
 AUD1 = "33333333-0000-0000-0000-000000000001"
@@ -275,12 +274,17 @@ async def test_destination_profile_override_writes_there(
     assert len(target_writes) == 1
 
 
-async def test_read_only_destination_profile_is_refused(
-    store, client, workdir, tmp_path, connector
-):
+async def test_read_only_destination_profile_runs_dry(store, client, workdir, tmp_path, connector):
     job = COPY_JOB.replace("  - entity: contact\n", "  - entity: contact\n    profile: readonly\n")
-    with pytest.raises(JobRefused, match="read-only"):
-        await go(job, store, client, workdir, tmp_path, connect=connector)
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        router.get(PROD + "contacts").mock(side_effect=_prod_rows)
+        router.get("https://readonly.crm.dynamics.com/api/data/v9.2/contacts").respond(
+            json={"value": []}
+        )
+        rep = await go(job, store, client, workdir, tmp_path, connect=connector)
+    assert rep.dry_run and rep.dry_reason == "read_only" and rep.read_only == ["readonly"]
+    assert rep.status == "planned", rep.errors
+    assert not [c for c in router.calls if c.request.method != "GET"]
     assert connector.opened[0][0] == "readonly"
 
 

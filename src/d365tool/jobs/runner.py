@@ -20,10 +20,18 @@ Records a create would make get placeholder ids (`PLACEHOLDER_PREFIX`) so chaine
 destinations can still be planned. HTTP and SQL Server destinations are not contacted in a
 dry run.
 
-A job with `change_files: true` writes a change file (`write.changes`) per Dataverse, F&O
-and Business Central destination on every run: a dry run the proposed changes (`... (dry
-run).csv`), a real run what was sent with each row's result. Every change file is also
-copied to the run's `changes/` folder, so run history keeps each run's files.
+Every dry run writes a change file (`write.changes`) per Dataverse, F&O and Business Central
+destination with the proposed changes (`... (dry run).csv`); for a Dataverse destination it
+also reads the current values of the records it would change (`write.compare`, unless the job
+says `compare: false`) and sets them beside the new ones. A job with `change_files: true` also
+writes one on every real run: what was sent with each row's result. Every change file is also
+copied to the run's `changes/` folder, so run history keeps each run's files, and a run that
+wrote change files gets one review workbook of them all (`jobs.review`, `review.xlsx` in the
+run folder, a copy next to the change files).
+
+A real run whose job writes to a read-only environment (its own profile, a destination's
+`profile:`, an F&O or Business Central profile) runs as a dry run instead (`dry_reason`
+"read_only"): nothing is written and the report says so.
 
 A local-only run (`Job.local_only`, `RunOptions.local_only`) never changes data in
 Dataverse, F&O or Business Central: its clients refuse every write whatever the profile
@@ -192,6 +200,7 @@ from d365tool.write.changes import (
 )
 from d365tool.write.changes import change_paths as _change_paths
 from d365tool.write.coerce import is_empty
+from d365tool.write.compare import READ_CONCURRENCY, CompareError, CurrentValues, column_attrs
 from d365tool.write.engine import (
     RunResult,
     WriteGuardError,
@@ -204,7 +213,7 @@ from d365tool.write.engine import (
 from d365tool.write.executor import RESULT, WRITTEN_RESULTS
 from d365tool.write.inputkeys import InputKeys
 from d365tool.write.lookups import LookupCache
-from d365tool.write.prepare import WriteSpecError, stats_warnings
+from d365tool.write.prepare import STATE_ATTRS, WriteSpecError, stats_warnings
 
 DEFAULT_OUTPUT = ("SavedRecordId", "IsNew")
 RESULT_COLUMNS = ("_result", "_error")
@@ -327,6 +336,9 @@ class RunOptions:
     count_rows: bool = False
     # Never write to Dataverse / F&O / Business Central (also when the job doesn't say so).
     local_only: bool = False
+    # Why a run asked for as a real one is a dry run ("read_only": an environment it
+    # writes to doesn't allow writes).
+    dry_reason: str | None = None
 
 
 class DestinationReport(BaseModel):
@@ -374,6 +386,14 @@ class DestinationReport(BaseModel):
     change_rows: int = 0
     rejected_file: str | None = None
     rejected_rows: int = 0
+    # The change file's key columns (the review workbook puts them first).
+    change_keys: list[str] = Field(default_factory=list)
+    # Before -> after (`write.compare`): whether the current values were read, the rows
+    # where some value differs and those where none does, and how long the reads took.
+    compared: bool = False
+    changed_rows: int = 0
+    unchanged_rows: int = 0
+    compare_seconds: float | None = None
 
 
 class JobReport(BaseModel):
@@ -405,6 +425,15 @@ class JobReport(BaseModel):
     change_files: list[str] = Field(default_factory=list)
     # The profile's Run as user (`{"id", "name"}`), when set.
     acting_as: dict[str, str] | None = None
+    # A run asked for as a real one that ran dry, and why ("read_only"); the read-only
+    # profiles it would have written to.
+    dry_reason: str | None = None
+    read_only: list[str] = Field(default_factory=list)
+    environment_url: str | None = None
+    # The review workbook (`jobs.review`) in the run folder, and its copy next to the change
+    # files.
+    review_file: str | None = None
+    review_copy: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -449,25 +478,40 @@ def preflight(job: Job, profile_name: str, profile: Profile, options: RunOptions
         if not options.force:
             raise JobRefused(f"job '{job.job}' is disabled (enabled: false); pass --force")
         warnings.append("job is disabled (enabled: false); running because of --force")
-    # Only Dataverse destinations on the job's own profile need allow_writes; jobs that read
-    # Dataverse and write files, SQL Server or HTTP run on a read-only profile.
-    # Destinations with a `profile:` override are checked in `_check_profiles`.
-    writes_here = any(
-        isinstance(d, DataverseDestination) and d.enabled and not d.profile
-        for d in job.destinations
-    )
-    local = options.local_only or job.local_only
-    if not options.dry_run and not local and writes_here and not profile.allow_writes:
-        raise JobRefused(
-            f"profile '{profile_name}' is read-only; set allow_writes: true on it for a real "
-            "run, or use --dry-run"
-        )
+    # A real run that writes to a read-only profile runs as a dry run (JobRunner).
     if job.after:
         warnings.append(
             f"this job runs after {', '.join(job.after)}; the runner doesn't order jobs, "
             "so run those first"
         )
     return warnings
+
+
+def writes_here(job: Job) -> bool:
+    """Whether the job writes to Dataverse through its own profile. Only that needs
+    allow_writes on it: jobs that read Dataverse and write files, SQL Server or HTTP run on a
+    read-only profile. Destinations with a `profile:` override and F&O / Business Central
+    destinations are checked against their own profiles (`JobRunner._check_profiles`)."""
+    return any(
+        isinstance(d, DataverseDestination) and d.enabled and not d.profile
+        for d in job.destinations
+    )
+
+
+def read_only_notice(rep: Any, review: bool = True) -> str:
+    """What a run that became a dry run because an environment is read-only says (with the
+    review workbook's path unless `review` is false)."""
+    names = list(getattr(rep, "read_only", None) or [rep.profile])
+    url = getattr(rep, "environment_url", None)
+    where = ", ".join(names)
+    if url and len(names) == 1 and names[0] == rep.profile:
+        where += f" ({url})"
+    path = getattr(rep, "review_file", None) if review else None
+    what = "Environment" if len(names) == 1 else "Environments"
+    verb = "is" if len(names) == 1 else "are"
+    return f"{what} {where} {verb} read-only, so this ran as a dry run. Nothing was written." + (
+        f" Review: {path}" if path else ""
+    )
 
 
 _IDENT = re.compile(r'"((?:[^"]|"")+)"|\[([^\]]+)\]|([A-Za-z_][\w.]*)')
@@ -620,15 +664,10 @@ class JobRunner:
         self._logic_checked: set[str] = set()
         self._lock: FileLock | None = None
         self.local_only = bool(self.opts.local_only or job.local_only)
-        # Change files: "local" (a local-only run; not a dry run of one), else with
-        # `change_files` "dry" (proposed changes) or "sent" (a real run's).
-        self.changes_kind: str | None = None
-        if self.local_only and not self.opts.dry_run:
-            self.changes_kind = "local"
-        elif job.change_files:
-            self.changes_kind = "dry" if self.opts.dry_run else "sent"
-        self.writes_changes = self.changes_kind == "local"
+        self._changes_mode()
         self.changes_dir = self.path(job.changes_folder or DEFAULT_CHANGES_FOLDER)
+        # Read-only profiles a real run would have written to (it ran dry instead).
+        self.read_only: list[str] = []
         self._change_names: set[str] = set()
         # Clients made read-only for the run, with what to restore.
         self._guarded: list[tuple[Any, bool]] = []
@@ -640,6 +679,28 @@ class JobRunner:
         self._made_control = False
         self._cursors: list[Iterator[Any]] = []
         self._guard(client)
+
+    def _changes_mode(self) -> None:
+        """Change files: "local" (a local-only run; not a dry run of one), "dry" (every dry
+        run: proposed changes) or, with `change_files`, "sent" (a real run's)."""
+        self.changes_kind: str | None = None
+        if self.local_only and not self.opts.dry_run:
+            self.changes_kind = "local"
+        elif self.opts.dry_run:
+            self.changes_kind = "dry"
+        elif self.job.change_files:
+            self.changes_kind = "sent"
+        self.writes_changes = self.changes_kind == "local"
+
+    def _run_dry(self, profiles: list[str]) -> None:
+        """A real run that would write to read-only profiles becomes a dry run."""
+        self.read_only = list(dict.fromkeys(profiles))
+        self.opts = replace(self.opts, dry_run=True, dry_reason="read_only")
+        self._changes_mode()
+        for c in self._conns.values():
+            self._guard(c.client)
+        for oc in self._odata.values():
+            self._guard(oc.client)
 
     @property
     def no_writes(self) -> bool:
@@ -870,32 +931,40 @@ class JobRunner:
             raise errors[0]
 
     def _check_profiles(self) -> None:
-        """Refuse a real run that writes through a read-only `profile:` override, and any
-        run whose `fo` / `bc` parts name a profile of another kind."""
+        """Refuse a run whose `fo` / `bc` parts name a profile of another kind; a real run
+        that writes to a read-only profile (its own, a `profile:` override, F&O or Business
+        Central) becomes a dry run."""
         for name, src in self.job.sources.items():
             if isinstance(src, ODataSource):
                 self.odata_conn(src.profile, src.type, f"source {name}")
         for i, d in enumerate(self.job.destinations):
             if isinstance(d, ODataDestination) and d.enabled:
                 self.odata_conn(d.profile, d.type, destination_label(self.job, i))
-        if self.opts.dry_run or self.local_only:
+        asked = self.opts.dry_run and self.opts.dry_reason == "read_only"
+        if self.local_only or (self.opts.dry_run and not asked):
             return
+        ro: list[str] = []
+        if writes_here(self.job) and not self.profile.allow_writes:
+            ro.append(self.profile_name)
         for i, d in enumerate(self.job.destinations):
             if isinstance(d, ODataDestination) and d.enabled:
-                label = destination_label(self.job, i)
-                oc = self.odata_conn(d.profile, d.type, label)
+                oc = self.odata_conn(d.profile, d.type, destination_label(self.job, i))
                 if not oc.profile.allow_writes:
-                    raise JobRefused(
-                        f"{label} writes to profile '{oc.name}', which is read-only; set "
-                        "allow_writes: true on it or use --dry-run"
-                    )
+                    ro.append(oc.name)
             if isinstance(d, DataverseDestination) and d.enabled and d.profile:
                 c = self.conn(d.profile)
                 if not c.profile.allow_writes:
-                    raise JobRefused(
-                        f"{destination_label(self.job, i)} writes to profile '{c.name}', which "
-                        "is read-only; set allow_writes: true on it or use --dry-run"
-                    )
+                    ro.append(c.name)
+        if asked:
+            # A dry run asked for because an environment is read-only (the app, the CLI).
+            self.read_only = list(dict.fromkeys(ro or [self.profile_name]))
+            return
+        if ro:
+            if self.resume_from is not None:
+                raise JobRefused(
+                    f"profile '{ro[0]}' is read-only; a run that writes to it can't be resumed"
+                )
+            self._run_dry(ro)
 
     def _var(self, v: Any) -> Any:
         """A ':name' reference to a job var, or the value itself."""
@@ -1125,6 +1194,7 @@ class JobRunner:
         job, opts = self.job, self.opts
         warnings = preflight(job, self.profile_name, self.profile, opts)
         self._check_profiles()
+        opts = self.opts
         self._sources_low = {n.lower(): n for n in job.sources}
         self._steps_low = {s.name.lower(): s for s in job.steps}
         self._take_lock()
@@ -1159,6 +1229,8 @@ class JobRunner:
             "dry_run": opts.dry_run,
             "profile": self.profile_name,
         }
+        if opts.dry_reason:
+            detail["dry_reason"] = opts.dry_reason
         if self.local_only:
             detail["local_only"] = True
         if self.profile.impersonate is not None:
@@ -1209,6 +1281,9 @@ class JobRunner:
             resumed=self.resume_from is not None,
             local_only=self.local_only,
             acting_as=runas.acting_as(self.profile),
+            dry_reason=opts.dry_reason,
+            read_only=list(self.read_only),
+            environment_url=self.profile.url or None,
         )
         self._pending_checks = list(job.checks)
         kind = "run_resumed" if self.resume_from is not None else "run_started"
@@ -1218,6 +1293,7 @@ class JobRunner:
             data={
                 "job": job.job,
                 "dry_run": opts.dry_run,
+                "dry_reason": opts.dry_reason,
                 "local_only": self.local_only,
                 "log_dir": str(run_dir),
                 "nodes": [self._node_id(n) for n in order],
@@ -1236,6 +1312,13 @@ class JobRunner:
         )
         if self.profile.impersonate is not None:
             self.log(runas.identity_line(self.profile) or "")
+        if opts.dry_reason == "read_only":
+            msg = (
+                f"read-only: {', '.join(self.read_only)} doesn't allow writes, so this runs as "
+                "a dry run; nothing is written"
+            )
+            self.log(msg)
+            self._ev("warning", message=msg)
         if self.writes_changes:
             self.log(
                 "local only: nothing is written to Dataverse, Finance & Operations or "
@@ -1244,6 +1327,8 @@ class JobRunner:
         elif self.changes_kind:
             what = "proposed changes" if self.changes_kind == "dry" else "changes sent"
             self.log(f"change files ({what}) go to {self.changes_dir}")
+            if self.changes_kind == "dry" and not job.compare:
+                self.log("compare: false; current values are not read")
         for w in warnings:
             self.log(f"warning: {w}")
         if self._resuming:
@@ -1448,7 +1533,31 @@ class JobRunner:
                 else:
                     self._close_control(FINAL_STATE.get(rep.status, RunState.FAILED))
 
+    def _review(self, rep: JobReport) -> None:
+        """The review workbook of the run's change files, in the run folder and next to
+        the change files."""
+        from d365tool.jobs.review import REVIEW_FILE, review_name, write_job_review
+
+        path = self.run_dir / REVIEW_FILE
+        try:
+            write_job_review(rep.model_dump(mode="json"), path)
+        except Exception as e:  # noqa: BLE001 - the run's outcome doesn't depend on it
+            self.log(f"warning: could not write the review workbook: {type(e).__name__}: {e}")
+            self._log_error("writing the review workbook", e, None)
+            return
+        rep.review_file = str(path)
+        self.log(f"review workbook {path}")
+        copy = self.changes_dir / review_name(self.job.job, rep.dry_run)
+        try:
+            self.changes_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, copy)
+            rep.review_copy = str(copy)
+        except OSError as e:
+            self.log(f"warning: could not copy the review workbook to {copy}: {e}")
+
     def _write_outputs(self, rep: JobReport) -> None:
+        if rep.change_files and rep.status != "interrupted":
+            self._review(rep)
         atomic_write_text(self.run_dir / "report.json", rep.model_dump_json(indent=2))
         _write_destinations_csv(self.run_dir / "destinations.csv", rep)
         if self.opts.dry_run or self.local_only:
@@ -1469,6 +1578,8 @@ class JobRunner:
                 {
                     "log_dir": rep.log_dir,
                     "dry_run": rep.dry_run,
+                    **({"dry_reason": rep.dry_reason} if rep.dry_reason else {}),
+                    **({"review": rep.review_file} if rep.review_file else {}),
                     "profile": rep.profile,
                     "totals": rep.totals(),
                     **({"local_only": True} if rep.local_only else {}),
@@ -3378,10 +3489,18 @@ class JobRunner:
     ) -> dict[str, int]:
         """`_dv_outputs`, plus the change file when the run writes change files."""
         changes = None
+        reader = None
         if self.changes_kind:
             changes = await self._dv_changes(d, dr, conn, wm, input_cols)
+            if results is None and changes.compare is not None:
+                try:
+                    reader = self._current_reader(d, dr, conn, wm)
+                except Exception as e:  # noqa: BLE001 - the review shows the new values only
+                    self.log(f"warning: {dr.label}: can't compare with current values: {e}")
         try:
-            tallies = await self._dv_outputs(d, dr, conn, plans, input_cols, results, changes)
+            tallies = await self._dv_outputs(
+                d, dr, conn, plans, input_cols, results, changes, reader
+            )
         except BaseException:
             if changes is not None:
                 changes.discard()
@@ -3401,6 +3520,15 @@ class JobRunner:
         meta = await self._entity(d.entity, conn)
         match = wm.spec.match
         path, rejected = self._change_paths(dr)
+        # Before -> after: planned only (dry and local-only runs), not on a real run's file,
+        # which is written after the records changed.
+        compare = None
+        sets: dict[str, str] = {}
+        # A create-only destination has no current records to compare with.
+        dry = self.changes_kind in ("dry", "local")
+        if meta is not None and self.job.compare and dry and d.action != "create":
+            compare = column_attrs(meta)
+            sets = await self._lookup_sets(meta, list(wm.spec.columns.values()), conn)
         return DataverseChanges(
             path,
             rejected,
@@ -3415,6 +3543,64 @@ class JobRunner:
                 if a.attribute_type.lower() in CHOICE_TYPES
             },
             sent=self.changes_kind == "sent",
+            compare=compare,
+            sets=sets,
+            primary_name=meta.primary_name_attribute if meta else None,
+        )
+
+    async def _lookup_sets(self, meta: EntityMeta, mapped: list[str], conn: Conn) -> dict[str, str]:
+        """Target table -> entity set, for the mapped lookups (metadata already read)."""
+        out: dict[str, str] = {}
+        for name in mapped:
+            a = meta.attribute(name.split(":", 1)[0])
+            for t in a.targets if a is not None and a.is_lookup else []:
+                if t.lower() in out:
+                    continue
+                try:
+                    tm = await self._entity(t, conn)
+                except Exception:  # noqa: BLE001 - the review shows the table name instead
+                    tm = None
+                if tm is not None:
+                    out[t.lower()] = tm.entity_set_name
+        return out
+
+    def _current_reader(
+        self, d: DataverseDestination, dr: DestinationReport, conn: Conn, wm: Any
+    ) -> CurrentValues:
+        """Reads the current values of the records a destination's chunks change."""
+        meta = self.metadata.get_entity(d.entity) if self.metadata is not None else None
+        if meta is None and conn.cache is not None:
+            meta = conn.cache.provider().get_entity(d.entity)
+        assert meta is not None
+        attrs = []
+        for target in wm.spec.columns.values():
+            a = meta.attribute(target.split(":", 1)[0])
+            if a is not None and a.is_valid_for_read and a.attribute_type != "PartyList":
+                attrs.append(a)
+        if d.action in ("update", "upsert") or d.options.ignore_unchanged:
+            attrs += [a for k in STATE_ATTRS if (a := meta.attribute(k)) is not None]
+        match = wm.spec.match
+        client = conn.client
+
+        async def fetch(entity_set: str, xml: str) -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = []
+            async for page in client.fetchxml(entity_set, xml):
+                out.extend(page)
+            return out
+
+        nid = self._node_id(f"dest[{dr.index}]")
+
+        def progress(done: int, total: int) -> None:
+            self._progress(nid, done, total, phase="compare", force=done >= total)
+
+        concurrency = conn.profile.pacing.max_parallel if conn.profile.pacing else None
+        return CurrentValues(
+            meta,
+            attrs,
+            fetch,
+            key_attrs=list(match.alternate_key or []) if not match.fields else [],
+            concurrency=min(READ_CONCURRENCY, concurrency or READ_CONCURRENCY),
+            on_progress=progress,
         )
 
     def _changes_done(
@@ -3426,6 +3612,9 @@ class JobRunner:
         assert self.report is not None
         n, bad = changes.close()
         dr.change_file, dr.change_rows = str(changes.changes.path), n
+        dr.change_keys = list(changes.keys)
+        if isinstance(changes, DataverseChanges) and changes.compare is not None:
+            dr.changed_rows, dr.unchanged_rows = changes.changed_rows, changes.unchanged_rows
         self.report.change_files.append(dr.change_file)
         what = {"dry": ", proposed", "sent": ", sent"}.get(self.changes_kind or "", "")
         self.log(f"{dr.label}: change file {dr.change_file} ({n} rows{what})")
@@ -3464,6 +3653,7 @@ class JobRunner:
         input_cols: list[str],
         results: dict[int, RunResult] | None,
         changes: DataverseChanges | None = None,
+        reader: CurrentValues | None = None,
     ) -> dict[str, int]:
         """Per-row outcomes, chunk by chunk, into `<name>`, `<name>_errors` and the errors
         file (and the change file); returns how many rows ended in each
@@ -3472,6 +3662,9 @@ class JobRunner:
         tallies: dict[str, int] = {}
         out = self._outputs_begin(d, input_cols)
         err_started = False
+        took = 0.0
+        if not dry:
+            reader = None
         for n, ch in enumerate(plans):
             data = load_plan_data(conn.store, ch["plan_id"])
             rows: list[dict[str, Any]] = data["rows"]
@@ -3512,8 +3705,24 @@ class JobRunner:
                         self._placeholders += 1
                         dr.placeholders_made += 1
                         outcome[k] = (r, placeholder(self._placeholders), 1, code, msg)
+            current = None
+            if reader is not None:
+                t0 = time.monotonic()
+                try:
+                    current = await reader.read(data["records"])
+                    dr.compared = True
+                except CompareError as e:
+                    reader = None
+                    dr.compared = False
+                    msg = (
+                        f"could not read the current values ({e}); the review shows new values only"
+                    )
+                    dr.warnings.append(msg)
+                    self.log(f"warning: {dr.label}: {msg}")
+                took += time.monotonic() - t0
             if changes is not None:
-                changes.add(rows, outcome, data["records"])
+                changes.add(rows, outcome, data["records"], current)
+            del current
             if not dry:
                 outcome = [("failed", *o[1:]) if o[0] == "invalid" else o for o in outcome]
             for o in outcome:
@@ -3524,6 +3733,13 @@ class JobRunner:
                 err_started = True
             del data, rows, outcome
         self._outputs_end(out)
+        if dr.compared and reader is not None:
+            dr.compare_seconds = round(took, 3)
+        if dr.compared and reader is not None and reader.requests:
+            self.log(
+                f"{dr.label}: compared with the current records in {took:.1f}s "
+                f"({reader.requests} read request{'s' * (reader.requests != 1)})"
+            )
         return tallies
 
     def _outputs(

@@ -249,9 +249,10 @@ async def test_change_files_of_a_dry_run_and_a_real_run(fake_fo, store, workdir,
     assert (Path(rep.log_dir) / "changes" / "customers_to_fo - written.csv").exists()
 
 
-async def test_read_only_profile_is_refused(fake_fo, store, workdir, tmp_path):
-    with pytest.raises(JobRefused, match="read-only"):
-        await go(UPSERT_JOB, store, workdir, tmp_path, {"erp": fo_profile(company="usmf")})
+async def test_a_read_only_profile_runs_dry(fake_fo, store, workdir, tmp_path):
+    rep = await go(UPSERT_JOB, store, workdir, tmp_path, {"erp": fo_profile(company="usmf")})
+    assert rep.dry_run and rep.dry_reason == "read_only" and rep.read_only == ["erp"]
+    assert not [c for c in fake_fo.router.calls if c.request.method != "GET"]
 
 
 async def test_kind_mismatch_is_refused(fake_fo, store, workdir, tmp_path):

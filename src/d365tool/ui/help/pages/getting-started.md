@@ -62,7 +62,7 @@ Profiles are stored in `profiles.yaml` in the settings folder (`~/.d365tool/`, o
 
 ## Read-only and writes allowed {#writes}
 
-Every new environment is **read-only**. While it is, nothing in the app can create, update or delete records there: queries read, and jobs and loads can plan and dry-run but not write.
+Every new environment is **read-only**. While it is, nothing in the app can create, update or delete records there: queries read, and jobs and loads can plan and dry-run but not write. **Run** on a read-only environment does a dry run and says so (see [Read-only environments run dry](/help/running-safely#read-only-dry)).
 
 To allow writes, turn on the **Writes** switch for that environment on the Environments page. The app asks you to type the environment's name to confirm. The switch is per environment, so allowing writes on `dev` does not allow them on `prod`. From a terminal:
 

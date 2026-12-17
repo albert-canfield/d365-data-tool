@@ -147,7 +147,8 @@ def run(
         ),
     ] = False,
 ) -> None:
-    """Run a flow. Exit 0 succeeded, 1 failed or stopped (resume with --resume)."""
+    """Run a flow. Exit 0 succeeded, 1 failed or stopped (resume with --resume). When a job
+    task writes to a read-only environment the flow runs as a dry run, and says so."""
     flow = _load(flow_file)
     base = flow_file.resolve().parent
     try:
@@ -163,16 +164,22 @@ def run(
         for f in errors:
             console.print(f"[red]error[/red] {escape(f.where)}: {escape(f.message)}")
         raise fail(f"{len(errors)} error(s) in flow {flow.flow}; nothing was run")
-    if not dry_run and not local_only and not yes:
+    reason = None
+    if not dry_run and not local_only:
         writes = flow_summary(
             flow,
             base,
             profile or (environment.profile if environment else None) or flow.profile,
             override=profile,
         )
-        console.print(writes.text(), soft_wrap=True, markup=False, highlight=False)
-        if writes.problems:
-            raise fail("nothing was run")
+        if writes.read_only and not writes.blocking:
+            # A real run asked for on a read-only environment runs as a dry run.
+            dry_run, reason = True, "read_only"
+        elif not yes:
+            console.print(writes.text(), soft_wrap=True, markup=False, highlight=False)
+            if writes.problems:
+                raise fail("nothing was run")
+    if not dry_run and not local_only and not yes:
         typer.confirm(
             f"Run flow '{flow.flow}' for real"
             + (f" in environment '{env}'" if env else "")
@@ -181,6 +188,7 @@ def run(
         )
     opts = FlowOptions(
         dry_run=dry_run,
+        dry_reason=reason,
         local_only=local_only,
         env=env,
         vars=parse_vars(var),
@@ -233,6 +241,18 @@ def run(
     console.print(report_table(rep))
     for e in rep.errors:
         console.print(f"[red]{escape(e)}[/red]", soft_wrap=True)
+    for w in rep.warnings:
+        console.print(f"[yellow]{escape(w)}[/yellow]", soft_wrap=True)
+    if rep.dry_reason == "read_only":
+        console.print(
+            "[bold yellow]An environment this flow writes to is read-only, so this ran as a "
+            "dry run. Nothing was written."
+            + (f" Review: {escape(rep.review_file)}" if rep.review_file else "")
+            + "[/bold yellow]",
+            soft_wrap=True,
+        )
+    elif rep.review_file:
+        console.print(f"Review: {rep.review_file}", soft_wrap=True, markup=False)
     if rep.status == "succeeded":
         console.print(f"[green]Flow {escape(flow.flow)} {rep.status}.[/green] Log: {rep.log_dir}")
         raise typer.Exit(0)

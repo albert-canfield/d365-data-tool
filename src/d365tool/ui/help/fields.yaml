@@ -69,14 +69,17 @@ job.todo:
           original: 'FirstName + " " + LastName'
 job.local_only: On never writes to the environment; its Dataverse destinations write change files (CSV) instead.
 job.change_files:
-  text: On writes a change file (CSV) per Dataverse, F&O and Business Central destination on every run.
-  format: true or false. A dry run writes the proposed changes, a real run what was sent with each row's result.
+  text: On, real runs also write a change file (CSV) per destination and a review workbook.
+  format: true or false. Dry runs always write the proposed changes; this adds what a real run sent, with each row's result.
 job.changes_folder:
-  text: Folder for change files (local-only runs, change_files), relative to the job file (default ./output/changes).
+  text: Folder for change files and review workbooks, relative to the job file (default ./output/changes).
   format: A folder path; created when missing.
   examples:
     - ./output/changes
     - ../shared/changes
+job.compare:
+  text: On (the default), dry runs show each record's current values beside the new ones.
+  format: true or false. false skips reading the current records, for speed on big loads.
 job.checks:
   text: Checks on any table, run as soon as the table exists.
   format: A YAML list like a table's checks, with `table:` naming the table checked.

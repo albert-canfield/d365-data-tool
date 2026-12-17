@@ -152,6 +152,9 @@ class JobResult:
     rows_written: int = 0
     rows_failed: int = 0
     log_dir: str | None = None
+    # The job ran dry, and why ("read_only": it would have written to a read-only profile).
+    dry_run: bool = False
+    dry_reason: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -310,6 +313,8 @@ def default_launcher(
             rows_written=sum(d.written for d in rep.destinations),
             rows_failed=sum(d.failed for d in rep.destinations),
             log_dir=rep.log_dir,
+            dry_run=bool(getattr(rep, "dry_run", req.dry_run)),
+            dry_reason=getattr(rep, "dry_reason", None),
         )
 
     return launch
@@ -482,6 +487,11 @@ class FlowReport(BaseModel):
     vars: dict[str, Any] = Field(default_factory=dict)
     errors: list[str] = Field(default_factory=list)
     log_dir: str | None = None
+    # A run asked for as a real one that ran dry, and why ("read_only").
+    dry_reason: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    # The review workbook of the job tasks' change files (`jobs.review`).
+    review_file: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -493,6 +503,9 @@ class FlowOptions:
     dry_run: bool = False
     # Every job task writes only local files (`d365 flow run --local-only`).
     local_only: bool = False
+    # Why a run asked for as a real one is a dry run ("read_only": a job task writes to an
+    # environment that doesn't allow writes).
+    dry_reason: str | None = None
     env: str | None = None
     vars: dict[str, Any] = field(default_factory=dict)
     base_dir: Path | None = None
@@ -578,7 +591,10 @@ class FlowRunner:
             dry_run=self.opts.dry_run,
             local_only=self.opts.local_only,
             env=self.opts.env,
+            dry_reason=self.opts.dry_reason if self.opts.dry_run else None,
         )
+        # (task path, job run folder) of every job task run, for the review workbook.
+        self._job_runs: list[tuple[str, str]] = []
         self._log_fh: Any = None
         self.journal: Journal | None = None
         self.run_dir: Path | None = None
@@ -720,6 +736,10 @@ class FlowRunner:
         finally:
             rep.finished_at = time.time()
             try:
+                self._review(run_dir)
+            except Exception as e:  # noqa: BLE001 - the flow's outcome doesn't depend on it
+                self.log(f"warning: could not write the review workbook: {e}")
+            try:
                 self.write_report(force=True)
             finally:
                 journal, self.journal = self.journal, None
@@ -741,6 +761,7 @@ class FlowRunner:
             data={
                 "flow": flow.flow,
                 "dry_run": self.opts.dry_run,
+                "dry_reason": self.report.dry_reason,
                 "env": self.opts.env,
                 "local_only": self.opts.local_only,
                 "nodes": [node_of(t.name) for t in order(flow.tasks)],
@@ -752,6 +773,12 @@ class FlowRunner:
             + (f" (environment {self.opts.env})" if self.opts.env else "")
             + (" (local only: job tasks write only local files)" if self.opts.local_only else "")
             + (" (resumed)" if rep.resumed else "")
+            + (
+                " (an environment it writes to is read-only, so it runs as a dry run; nothing "
+                "is written)"
+                if rep.dry_reason == "read_only"
+                else ""
+            )
         )
         self.write_report(force=True)
         status = "succeeded"
@@ -772,6 +799,27 @@ class FlowRunner:
         self.log(f"finished: {status}")
         self.emit("run_finished", message=status, data={"status": status})
         return rep
+
+    def _review(self, run_dir: Path) -> None:
+        """One review workbook of every job task's change files, for a dry run (or a run in
+        which a job ran dry because its environment is read-only)."""
+        from d365tool.jobs.review import REVIEW_FILE, write_flow_review
+
+        jobs: list[tuple[str, dict[str, Any]]] = []
+        for path, log_dir in self._job_runs:
+            try:
+                data = json.loads((Path(log_dir) / "report.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("change_files"):
+                jobs.append((path, data))
+        dry = self.report.dry_run or any(d.get("dry_reason") for _, d in jobs)
+        if not jobs or not dry:
+            return
+        out = run_dir / REVIEW_FILE
+        write_flow_review(self.report.model_dump(mode="json"), jobs, out)
+        self.report.review_file = str(out)
+        self.log(f"review workbook {out}")
 
     async def _flow_handlers(self, status: str) -> str:
         if status == "failed":
@@ -1205,6 +1253,16 @@ class FlowRunner:
             if res.run_id not in rec.job_runs:
                 rec.job_runs.append(res.run_id)
             self.control.checkpoint(key, {"run_id": res.run_id, "dry_run": dry})
+        if res.log_dir:
+            self._job_runs.append((path, res.log_dir))
+        if res.dry_reason == "read_only" and not dry:
+            msg = (
+                f"task {path}: its job writes to a read-only environment, so it ran as a dry "
+                "run; nothing was written"
+            )
+            self.log(msg)
+            if msg not in self.report.warnings:
+                self.report.warnings.append(msg)
         if res.status == "stopped" or self.stop_requested:
             raise RunStopped(node)
         metrics = {
@@ -1804,6 +1862,8 @@ async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> Flow
             "env": run.options.env,
             "dry_run": run.options.dry_run,
         }
+        if run.options.dry_run and run.options.dry_reason:
+            detail["dry_reason"] = run.options.dry_reason
         if run.options.local_only:
             detail["local_only"] = True
         if store is not None and cls is not None:
@@ -1877,6 +1937,8 @@ async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> Flow
                         "file": str(run.path),
                         "env": rep.env,
                         "dry_run": rep.dry_run,
+                        **({"dry_reason": rep.dry_reason} if rep.dry_reason else {}),
+                        **({"review": rep.review_file} if rep.review_file else {}),
                         "errors": rep.errors[:5],
                     }
                 ),

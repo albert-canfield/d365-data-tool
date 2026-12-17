@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from markupsafe import Markup, escape
 from pydantic import ValidationError
@@ -65,7 +65,13 @@ from d365tool.jobs.models import (
     XmlDestination,
     XmlSource,
 )
-from d365tool.jobs.runner import JobRefused, RunOptions, destination_label, preflight
+from d365tool.jobs.runner import (
+    JobRefused,
+    RunOptions,
+    destination_label,
+    preflight,
+    read_only_notice,
+)
 from d365tool.jobs.steps import compile_step, row_count_vars
 from d365tool.jobs.transforms import (
     CONVERT_TYPES,
@@ -81,7 +87,7 @@ from d365tool.jobs.validate import (
     explain_step,
     validate_job,
 )
-from d365tool.jobs.writesummary import plan_summary
+from d365tool.jobs.writesummary import plan_summary, read_only_profiles
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, UnknownEntityError
 from d365tool.query_runner import explain_query
@@ -109,6 +115,7 @@ from d365tool.ui.preview import (
     preview_source,
     preview_table,
 )
+from d365tool.ui.runview import review_context
 from d365tool.ui.tasks import (
     LOG_LINES,
     Task,
@@ -1493,14 +1500,25 @@ class Designer:
         )
 
     def _start(
-        self, request: Request, op: Opened, kind: str, dry: bool, form: Any = None
+        self,
+        request: Request,
+        op: Opened,
+        kind: str,
+        dry: bool,
+        form: Any = None,
+        reason: str | None = None,
     ) -> Task | str:
         if op.job is None:
             return "Fix the job first: " + "; ".join(op.errors)
         pname, prof, perr = self.profile_for(request, op.data)
         if prof is None or pname is None:
             return perr or "No profile"
-        opts = RunOptions(dry_run=dry, base_dir=self.ws.base_dir(op.ref), log_root=self.logs)
+        opts = RunOptions(
+            dry_run=dry,
+            base_dir=self.ws.base_dir(op.ref),
+            log_root=self.logs,
+            dry_reason=reason if dry else None,
+        )
         try:
             preflight(op.job, pname, prof, opts)
         except JobRefused as e:
@@ -1526,14 +1544,18 @@ class Designer:
         await started(t)
         return self.task_view(request, t)
 
-    def readonly_message(self, pname: str) -> str:
-        return (
-            f"Profile '{pname}' is read-only, so this job can't write. Writes are switched on "
-            f"from the command line only:\n\n    d365 profile set {pname} --allow-writes\n\n"
-            "Dry runs work on read-only profiles."
-        )
+    @staticmethod
+    def read_only_of(job: Job | None, pname: str, prof: Profile) -> list[str]:
+        """The read-only profiles a real run of the job would write to: Run does a dry run
+        then. A read-only job profile counts even for a job that only writes files."""
+        ro = read_only_profiles(job, pname, prof) if job is not None else []
+        if not prof.allow_writes and pname not in ro:
+            ro.insert(0, pname)
+        return ro
 
     async def run(self, request: Request) -> Response:
+        """Run: a dry run first, whose result asks before anything is written (the confirm
+        POST, `run_confirm`). On a read-only environment only the dry run."""
         form = await self.form(request)
         op = self.open(self.ref(request))
         pname, prof, perr = self.profile_for(request, op.data)
@@ -1542,8 +1564,8 @@ class Designer:
         if op.job is not None and op.job.local_only:
             # Nothing reaches the environment, so there is nothing to confirm first.
             t = self._start(request, op, "run", False, form)
-        elif not prof.allow_writes:
-            return self.render(request, "_error.html", message=self.readonly_message(pname))
+        elif self.read_only_of(op.job, pname, prof):
+            t = self._start(request, op, "dryrun", True, form, reason="read_only")
         else:
             t = self._start(request, op, "plan", True, form)
         if isinstance(t, str):
@@ -1571,9 +1593,10 @@ class Designer:
         pname, prof, perr = self.profile_for(request, op.data)
         if prof is None or pname is None or pname != plan.profile:
             return self.render(request, "_error.html", message=perr or "The profile changed.")
-        if not prof.allow_writes:
-            return self.render(request, "_error.html", message=self.readonly_message(pname))
-        t = self._start(request, op, "run", False, form)
+        if self.read_only_of(op.job, pname, prof):
+            t = self._start(request, op, "dryrun", True, form, reason="read_only")
+        else:
+            t = self._start(request, op, "run", False, form)
         if isinstance(t, str):
             return self.render(request, "_error.html", message=t)
         await started(t)
@@ -1584,6 +1607,7 @@ class Designer:
         writes = None
         if t.kind == "plan" and t.status == "done" and rep is not None and t.job is not None:
             writes = plan_summary(t.job, rep, t.profile, t.profile_config)
+        review = review_context(rep.log_dir) if rep is not None and rep.review_file else None
         return self.render(
             request,
             "_task.html",
@@ -1596,6 +1620,11 @@ class Designer:
             profile=t.profile,
             ref=t.ref,
             writes=writes,
+            review=review,
+            review_url=f"/runs/{rep.run_id}/review?profile={quote(t.profile)}" if review else None,
+            ro_notice=read_only_notice(rep, review=False)
+            if rep is not None and rep.dry_reason == "read_only"
+            else None,
         )
 
     def _task_of(self, request: Request) -> Task:

@@ -23,10 +23,16 @@ from d365tool.jobs.runner import (
     JobRunner,
     RunOptions,
     preflight,
+    read_only_notice,
     run_job,
 )
 from d365tool.jobs.validate import PLACEHOLDER_PROFILE, Finding, validate_job
-from d365tool.jobs.writesummary import WriteSummary, job_summary, plan_summary
+from d365tool.jobs.writesummary import (
+    WriteSummary,
+    job_summary,
+    plan_summary,
+    read_only_profiles,
+)
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, UnknownEntityError
 from d365tool.store import open_store
@@ -195,7 +201,11 @@ def run(
         ),
     ] = False,
 ) -> None:
-    """Run a YAML job. A real run first does a dry run and asks before writing.
+    """Run a YAML job. A real run first does a dry run and asks before writing. On a
+    read-only environment it only does the dry run, and says so.
+
+    Every dry run writes the proposed changes (change files and a review workbook,
+    review.xlsx, with each record's current and new values).
 
     A local-only run (--local-only, or `local_only: true` in the job) runs straight away:
     it never writes to the environment, only to local files and change files.
@@ -256,16 +266,23 @@ def run(
             soft_wrap=True,
         )
         raise typer.Exit(_exit(rep))
+    if not dry_run and read_only_profiles(job, name, prof):
+        # A real run asked for on a read-only environment runs as a dry run.
+        opts.dry_reason = "read_only"
     try:
         preflight(job, name, prof, RunOptions(**{**opts.__dict__, "dry_run": dry_run}))
         rep = arun(_run(job, name, prof, opts))
     except JobRefused as e:
         raise fail(f"Refused: {e}") from None
     print_report(rep, console)
+    if rep.dry_reason == "read_only":
+        console.print(f"[bold yellow]{escape(read_only_notice(rep))}[/bold yellow]", soft_wrap=True)
+        raise typer.Exit(_exit(rep))
     if dry_run:
         console.print(
             f"Dry run: nothing written. Report: {Path(rep.log_dir) / 'dryrun.md'}", soft_wrap=True
         )
+        _print_review(rep)
         raise typer.Exit(_exit(rep))
     if not rep.ok:
         raise fail("the dry run found errors; nothing was written")
@@ -274,6 +291,7 @@ def run(
     if not yes:
         writes = plan_summary(job, rep, name, prof)
         _print_writes(writes)
+        _print_review(rep, "Review what it will change: ")
         if writes.problems:
             raise fail("nothing was written")
         typer.confirm(
@@ -286,7 +304,16 @@ def run(
     except JobRefused as e:
         raise fail(f"Refused: {e}") from None
     print_report(rep, console)
+    if rep.dry_reason == "read_only":
+        console.print(f"[bold yellow]{escape(read_only_notice(rep))}[/bold yellow]", soft_wrap=True)
+    else:
+        _print_review(rep)
     raise typer.Exit(_exit(rep))
+
+
+def _print_review(rep: JobReport, prefix: str = "Review: ") -> None:
+    if rep.review_file:
+        console.print(f"{prefix}{rep.review_file}", soft_wrap=True, markup=False)
 
 
 def _print_writes(writes: WriteSummary) -> None:

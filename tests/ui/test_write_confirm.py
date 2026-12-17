@@ -83,15 +83,27 @@ def test_job_confirm_names_the_writes_and_change_files_are_listed(client, jobs_d
     assert client.get(f"/runs/{plan_run}/changes/0?profile=dev").status_code == 200
 
 
-def test_job_without_change_files_lists_none(client, jobs_dir, world):
+def test_job_without_change_files_keeps_only_the_dry_runs(client, jobs_dir, world):
     writable()
     write(jobs_dir, "data/load.csv", "LastName\nLovelace\n")
     write(jobs_dir, "load.yaml", SIMPLE.replace("columns: {}", "columns:\n    lastname: LastName"))
-    html = wait_task(client, task_id(client.post("/jobs/run?job=load.yaml", headers=H).text))
+    world.post(BASE + "contacts/Microsoft.Dynamics.CRM.CreateMultiple").respond(
+        200, json={"Ids": [str(uuid.uuid4())]}
+    )
+    r = client.post("/jobs/run?job=load.yaml", headers=H)
+    plan = task_id(r.text)
+    html = wait_task(client, plan)
     assert "<code>contact</code>: 1 create &mdash;" in html
-    assert "Proposed changes" not in html
+    # Every dry run keeps its proposed changes and a review workbook.
+    assert "Proposed changes" in html and "Review workbook" in html
+    plan_run = re.search(r'href="/runs/(\d+)\?', html).group(1)
+    assert client.get(f"/runs/{plan_run}/changes/0?profile=dev").status_code == 200
+    r = client.post(f"/jobs/run/confirm?job=load.yaml&task={plan}", headers=H)
+    html = wait_task(client, task_id(r.text))
+    assert ">ok<" in html and "Changes sent" not in html
     run_id = re.search(r'href="/runs/(\d+)\?', html).group(1)
     assert client.get(f"/runs/{run_id}/changes/0?profile=dev").status_code == 404
+    assert client.get(f"/runs/{run_id}/review?profile=dev").status_code == 404
 
 
 FLOW = """\
@@ -103,20 +115,140 @@ tasks:
 """
 
 
-def test_flow_confirm_lists_writes_and_refuses_read_only_profiles(client, jobs_dir):
+def test_flow_confirm_lists_writes_and_read_only_profiles_run_dry(client, jobs_dir):
     job = SIMPLE.replace("columns: {}", "columns:\n    lastname: LastName")
     write(jobs_dir, "load.yaml", job)
     write(jobs_dir, "local.yaml", job.replace("profile: dev\n", "profile: dev\nlocal_only: true\n"))
     write(jobs_dir, "nightly.flow.yaml", FLOW)
+    writable()
     r = client.post("/flows/run?flow=nightly.flow.yaml", data={"dry": "0"}, headers=HX)
     assert r.status_code == 200
     assert "This run will write to Dataverse:" in r.text
     assert "<code>contact</code>: create" in r.text and "(task load)" in r.text
-    assert "environment org.crm.dynamics.com, profile dev" in r.text
+    assert "environment org.crm.dynamics.com, profile dev" in r.text and URL in r.text
     assert "task export: local files only" in r.text
-    # dev is read-only: no way to run it for real from here.
-    assert "d365 profile set dev --allow-writes" in r.text
-    assert "Yes, run it" not in r.text
-    writable()
-    r = client.post("/flows/run?flow=nightly.flow.yaml", data={"dry": "0"}, headers=HX)
     assert "Yes, run it" in r.text and "allow-writes" not in r.text
+    # dev read-only: Run does a dry run instead, and says so.
+    save_profiles({"dev": Profile(url=URL, auth=AuthMode.AZCLI)})
+    r = client.post("/flows/run?flow=nightly.flow.yaml", data={"dry": "0"}, headers=HX)
+    assert "Dry run (environment is read-only)" in r.text and "Yes, run it" not in r.text
+    t = client.app.state.flows.tasks.latest_for("nightly.flow.yaml")
+    t.wait(20)
+    assert t.report.dry_run and t.report.dry_reason == "read_only", (t.error, t.report)
+    html = client.get(f"/flows/task/{t.id}").text
+    assert "ran as a dry run. Nothing was written." in html
+
+
+UPDATE = """\
+job: contoso-names
+profile: dev
+sources:
+  input:
+    type: csv
+    path: data/names.csv
+destinations:
+- description: Fix names
+  entity: contact
+  from: input
+  action: update
+  match: {primary_key: contactid}
+  columns:
+    contactid: Id
+    lastname: LastName
+"""
+P1, P2 = "11111111-0000-0000-0000-000000000001", "11111111-0000-0000-0000-000000000002"
+
+
+def current_contacts(world) -> None:
+    world.get(BASE + "contacts").respond(
+        json={
+            "value": [
+                {"contactid": P1, "lastname": "Lovelace"},
+                {"contactid": P2, "lastname": "Hoper"},
+            ]
+        }
+    )
+
+
+def test_run_on_a_read_only_environment_is_a_dry_run_with_a_review(client, jobs_dir, world):
+    write(jobs_dir, "data/names.csv", f"Id,LastName\n{P1},Lovelace\n{P2},Hopper\n")
+    write(jobs_dir, "names.yaml", UPDATE)
+    current_contacts(world)
+    r = client.post("/jobs/run?job=names.yaml", headers=H)
+    assert "Dry run (environment is read-only)" in r.text
+    html = wait_task(client, task_id(r.text))
+    assert not [c for c in world.calls if c.request.method in WRITES]
+    assert "is read-only, so this ran as a dry run. Nothing was written." in html
+    assert "Yes, run it" not in html
+    # The review: download, summary and the first rows, a changed value emphasised.
+    run_id = re.search(r'href="/runs/(\d+)/review\?profile=dev"', html).group(1)
+    assert "Review workbook" in html and "Fix names" in html
+    assert (
+        '<td class="chg"><span class="was">Hoper</span> &rarr; <span class="will">Hopper</span>'
+        in html
+    )
+    assert '<span class="same">Lovelace</span>' in html
+    got = client.get(f"/runs/{run_id}/review?profile=dev")
+    assert got.status_code == 200 and got.content[:2] == b"PK"
+    page = client.get(f"/runs/{run_id}?profile=dev").text
+    assert "read-only, dry run" in page and "ran as a dry run. Nothing was written." in page
+    assert "Review workbook" in page and 'class="chg"' in page
+
+
+def test_a_real_run_needs_the_confirm_post(client, jobs_dir, world):
+    writable()
+    write(jobs_dir, "data/names.csv", f"Id,LastName\n{P1},Lovelace\n{P2},Hopper\n")
+    write(jobs_dir, "names.yaml", UPDATE)
+    current_contacts(world)
+    update = world.post(BASE + "contacts/Microsoft.Dynamics.CRM.UpdateMultiple").respond(204)
+    # Run plans (a dry run) and asks; nothing is written yet.
+    r = client.post("/jobs/run?job=names.yaml", headers=H)
+    plan = task_id(r.text)
+    html = wait_task(client, plan)
+    assert not update.called and "Yes, run it" in html
+    assert "(1 changed, 1 unchanged)" in html and URL in html
+    assert "Download review workbook" in html
+    # Without a finished plan of this job the confirm POST refuses.
+    for bad in ("nope", ""):
+        r = client.post(f"/jobs/run/confirm?job=names.yaml&task={bad}", headers=H)
+        assert "dry run first" in r.text
+    dry = task_id(client.post("/jobs/dryrun?job=names.yaml", headers=H).text)
+    wait_task(client, dry)
+    r = client.post(f"/jobs/run/confirm?job=names.yaml&task={dry}", headers=H)
+    assert "dry run first" in r.text and not update.called
+    # The confirm POST of the plan writes.
+    r = client.post(f"/jobs/run/confirm?job=names.yaml&task={plan}", headers=H)
+    html = wait_task(client, task_id(r.text))
+    assert update.called and ">ok<" in html
+
+
+def test_a_real_flow_run_needs_the_confirm_post(client, jobs_dir, world):
+    writable()
+    write(jobs_dir, "data/names.csv", f"Id,LastName\n{P1},Lovelace\n")
+    write(jobs_dir, "names.yaml", UPDATE)
+    write(
+        jobs_dir,
+        "names.flow.yaml",
+        "flow: contoso-names\nprofile: dev\ntasks:\n  - {name: load, type: job, job: names.yaml}\n",
+    )
+    current_contacts(world)
+    update = world.post(BASE + "contacts/Microsoft.Dynamics.CRM.UpdateMultiple").respond(204)
+    for data in ({"dry": "0"}, {"dry": "0", "confirm": "0"}, {}):
+        r = client.post("/flows/run?flow=names.flow.yaml", data=data, headers=HX)
+        assert "Yes, run it" in r.text and 'name="confirm" value="1"' in r.text
+    assert client.app.state.flows.tasks.latest_for("names.flow.yaml") is None
+    assert not update.called
+    assert "No dry run of this flow yet" in r.text
+    # A dry run, then the dialog links its review workbook.
+    client.post("/flows/run?flow=names.flow.yaml", data={"dry": "1"}, headers=HX)
+    t = client.app.state.flows.tasks.latest_for("names.flow.yaml")
+    t.wait(20)
+    assert t.report.review_file and not update.called
+    r = client.post("/flows/run?flow=names.flow.yaml", data={"dry": "0"}, headers=HX)
+    assert f"/runs/{t.run_id}/review?profile=dev" in r.text
+    r = client.post(
+        "/flows/run?flow=names.flow.yaml", data={"dry": "0", "confirm": "1"}, headers=HX
+    )
+    t = client.app.state.flows.tasks.latest_for("names.flow.yaml")
+    t.wait(20)
+    assert update.called and t.report.status == "succeeded", (t.error, t.report)

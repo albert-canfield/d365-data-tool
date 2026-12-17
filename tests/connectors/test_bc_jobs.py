@@ -132,9 +132,11 @@ async def test_dry_run_sends_nothing(bc, store, tmp_path):
     assert rep.destinations[0].counts == {"update": 2}
 
 
-async def test_writes_need_allow_writes(bc, store, tmp_path):
-    with pytest.raises(JobRefused, match="read-only"):
-        await go(JOB, store, tmp_path, bc_profile())
+async def test_a_read_only_profile_runs_dry(bc, store, tmp_path):
+    rep = await go(JOB, store, tmp_path, bc_profile())
+    assert rep.dry_run and rep.dry_reason == "read_only" and rep.read_only
+    assert rep.status == "planned", rep.errors
+    assert not [c for c in bc.calls if c.request.method != "GET"]
 
 
 async def test_wrong_kind_profile(bc, store, tmp_path):

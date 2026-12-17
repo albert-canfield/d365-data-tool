@@ -57,6 +57,12 @@
 </div>
 {% endif %}
 
+{% if report and report.dry_reason == 'read_only' %}
+<div class="msg warn ro-notice">{{ icon('lock') }} {{ (report.read_only or [profile]) | join(', ') }} {{ 'is' if (report.read_only or [1]) | length == 1 else 'are' }} read-only, so this ran as a dry run. Nothing was written.</div>
+{% endif %}
+{% if review %}
+<div class="card">{% with review_url = '/runs/' ~ run.id ~ '/review?profile=' ~ (profile | urlencode) %}{% include "_review.html" %}{% endwith %}</div>
+{% endif %}
 {% if report and report.change_files %}
 <div class="card">{% with rep = report %}{% include "_change_files.html" %}{% endwith %}</div>
 {% endif %}

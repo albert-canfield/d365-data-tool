@@ -1,11 +1,17 @@
 {% from "_ui.html" import icon %}
 <div class="msg warn confirm" role="alertdialog">
   {% include "_write_summary.html" %}
+  {% if review_url %}<p>Latest dry run of this flow (run {{ review_run }}): <a href="{{ review_url }}" download>{{ icon('download') }} Download review workbook</a> (each record's current and new values).</p>
+  {% else %}<p class="muted">No dry run of this flow yet: a dry run first gives a review workbook of what each job would change.</p>{% endif %}
   {% if writes and writes.problems %}
   <p>Flow <strong>{{ flow_name }}</strong> can't run for real until then. A dry run works on read-only profiles.</p>
-  <div class="row">
+  <form class="row" hx-post="/flows/run?flow={{ ref | urlencode }}{{ '&profile=' ~ (profile | urlencode) if profile }}" hx-target="#out">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="dry" value="1">
+    <input type="hidden" name="env" value="{{ env or '' }}"><input type="hidden" name="breakpoints" value="{{ breakpoints }}" data-bp-field>
+    {% if writes.read_only %}<input type="hidden" name="reason" value="read_only">
+    <button type="submit" class="secondary">Dry run (environment is read-only)</button>{% endif %}
     <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Close</button>
-  </div>
+  </form>
   {% else %}
   <p>Run flow <strong>{{ flow_name }}</strong> for real{% if env %} with environment <strong>{{ env }}</strong>{% endif %}{% if profile %} (run history on <strong>{{ profile }}</strong>){% endif %}?
     {% if jobs and not writes %}Its {{ jobs }} job task{{ '' if jobs == 1 else 's' }} write data.{% endif %} A dry run first shows what would happen.</p>

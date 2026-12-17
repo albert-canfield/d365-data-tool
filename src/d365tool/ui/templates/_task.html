@@ -1,6 +1,7 @@
 {% from "_ui.html" import icon %}
 {% set label = {'dryrun': 'Dry run', 'plan': 'Dry run before writing', 'run': 'Run'}[t.kind] %}
 {% if rep and rep.local_only and t.kind == 'run' %}{% set label = 'Run (local files only)' %}{% endif %}
+{% if t.reason == 'read_only' or (rep and rep.dry_reason == 'read_only') %}{% set label = 'Dry run (environment is read-only)' %}{% endif %}
 <div class="card task" id="task-{{ t.id }}">
   {% if t.run_id %}<span hidden data-debug-run="{{ t.run_id }}" data-profile="{{ t.profile }}" data-done="{{ '1' if t.done else '0' }}"></span>{% endif %}
   <div class="card-head"><h2>{{ label }} <small class="muted">{{ t.job_name }} on {{ t.profile }}</small>
@@ -15,8 +16,10 @@
   <pre class="events"{% if not t.done %} hx-get="/jobs/task/{{ t.id }}/log" hx-trigger="every 2s [this.closest('details').open]" hx-swap="innerHTML"{% endif %}>{% include "_run_log.html" %}</pre></details>
   {% endif %}
   {% if rep %}
+  {% if ro_notice %}<div class="msg warn ro-notice" role="status">{{ icon('lock') }} {{ ro_notice }}{% if review_url %} Review: <a href="{{ review_url }}" download>review.xlsx</a>{% endif %}</div>{% endif %}
   {% for e in rep.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
   {% for w in rep.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
+  {% if review %}{% include "_review.html" %}{% endif %}
   {% if rep.change_files %}{% include "_change_files.html" %}{% endif %}
   <p>{% if rep.dry_run %}Nothing was written.{% elif rep.local_only %}Nothing was written to {{ t.profile }}.{% endif %}
     Totals: {% for k, v in sums.totals.items() %}<strong>{{ k }} {{ v }}</strong>{{ ', ' if not loop.last }}{% else %}nothing to do{% endfor %}
@@ -53,9 +56,11 @@
     {% if rep.ok and sums.totals %}
     <div class="msg warn confirm" role="alertdialog">
       {% include "_write_summary.html" %}
+      {% if review_url %}<p>Based on this dry run: <a href="{{ review_url }}" download>{{ icon('download') }} Download review workbook</a> (each record's current and new values).</p>{% endif %}
       {% if writes and writes.problems %}
       <p>Nothing can be written until then.</p>
       <div class="row">
+        {% if writes.read_only and not writes.blocking %}<button class="secondary" hx-post="/jobs/run?job={{ ref | urlencode }}&profile={{ t.profile | urlencode }}" hx-target="#out">Dry run (environment is read-only)</button>{% endif %}
         <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Close</button>
       </div>
       {% else %}
