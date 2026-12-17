@@ -71,7 +71,7 @@
       <li><a class="row-link" href="/jobs/edit?job={{ e.ref | urlencode }}">
         <span class="row-icon">{{ icon('workflow') }}</span>
         <span class="row-main"><strong>{{ e.name }}</strong><small>{{ e.description or e.ref }}</small></span>
-        <span class="row-side">{% if j.run %}{{ status_badge(j.run.status) }}{% elif not e.enabled %}<span class="badge">disabled</span>{% endif %}<small class="muted">edited {{ j.mtime | ago }}</small></span>
+        <span class="row-side">{% if j.run %}{{ status_badge(j.run.status, j.run) }}{% elif not e.enabled %}<span class="badge">disabled</span>{% endif %}<small class="muted">edited {{ j.mtime | ago }}</small></span>
       </a></li>
       {% endfor %}
     </ul>
@@ -92,7 +92,7 @@
         <span class="row-icon">{{ icon('history') }}</span>
         <span class="row-main"><strong>{{ r.kind }}{% if r.target %} &middot; {{ r.target }}{% endif %}</strong>
           <small>run {{ r.id }} &middot; read {{ r.rows_read or 0 }} &middot; written {{ r.rows_written or 0 }}{% if r.rows_failed %} &middot; <span class="err-text">failed {{ r.rows_failed }}</span>{% endif %}</small></span>
-        <span class="row-side">{{ status_badge(r.status) }}<small class="muted">{{ r.started_at | ago }}</small></span>
+        <span class="row-side">{{ status_badge(r.status, r) }}<small class="muted">{{ r.started_at | ago }}</small></span>
       </a></li>
       {% endfor %}
     </ul>

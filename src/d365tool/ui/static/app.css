@@ -375,6 +375,9 @@ form.inline { display: inline; margin: 0; }
   line-height: 1; font-family: var(--font); }
 .badge.on { background: var(--warn-bg); color: var(--warn-fg); }
 .badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
+.badge.dry { background: var(--warn-bg); color: var(--warn-fg); }
+.badge.dry svg.i { width: 12px; height: 12px; }
+.stat.dry .v { color: var(--warn-fg); }
 .badge.bad { background: var(--err-bg); color: var(--err-fg); }
 .badge.local { background: var(--info-bg); color: var(--info-fg); }
 .badge.writes { background: var(--err-fg); color: var(--on-err); font-weight: 650; }

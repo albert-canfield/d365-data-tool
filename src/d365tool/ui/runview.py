@@ -153,6 +153,24 @@ def controls_for(store: Store, ids: list[int]) -> dict[int, dict[str, Any]]:
     }
 
 
+OK_STATES = ("ok", "planned", "succeeded")
+MARK_TITLES = {
+    "dry": "Dry run: nothing was written",
+    "local": "Local files only: nothing was written to Dynamics",
+}
+
+
+def run_mark(run: dict[str, Any]) -> str | None:
+    """'dry' or 'local' for a run that wrote nothing to Dynamics, else None."""
+    d = run.get("detail")
+    detail = _json(d) if isinstance(d, str) or d is None else d
+    if detail.get("dry_run"):
+        return "dry"
+    if detail.get("local_only"):
+        return "local"
+    return None
+
+
 def run_view(
     run: dict[str, Any], ctl: dict[str, Any] | None, resume: ResumeTask | None = None
 ) -> dict[str, Any]:
@@ -174,10 +192,14 @@ def run_view(
         and run["status"] not in FINISHED
         and (run["status"] in RESUMABLE_STATUS or state in ("stopped", "interrupted", "failed"))
     )
+    mark = "dry" if dry else "local" if local else None
+    quiet_ok = mark is not None and (shown or "") in OK_STATES
     return {
         **run,
         "state": shown or "",
-        "badge": BADGE.get(shown or "", ""),
+        "badge": "dry" if quiet_ok else BADGE.get(shown or "", ""),
+        "badge_title": MARK_TITLES[mark] if mark else "",
+        "mark": mark,
         "live": live,
         "controlled": ctl is not None,
         "can_pause": state == "running",

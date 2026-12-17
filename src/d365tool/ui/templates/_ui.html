@@ -40,6 +40,11 @@
 {% else %}<span class="pill-ro" title="{{ name }} can only read data">{{ icon('lock') }}<span>Read-only</span></span>{% endif %}
 {%- endmacro %}
 
-{% macro status_badge(status) -%}
+{% macro status_badge(status, run=None) -%}
+{%- set mark = run_mark(run) if run else None -%}
+{%- if mark and status in ('ok', 'planned', 'succeeded') -%}
+<span class="badge dry" title="{{ mark_titles[mark] }}">{{ icon('check') }} {{ status | replace('_', ' ') }}</span>
+{%- else -%}
 <span class="badge {{ status_class.get(status or '', '') }}">{{ (status or 'running') | replace('_', ' ') }}</span>
+{%- endif -%}
 {%- endmacro %}

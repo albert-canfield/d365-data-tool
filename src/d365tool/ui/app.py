@@ -48,7 +48,14 @@ from d365tool.store import open_store
 from d365tool.ui import cloud, errors, fieldhelp, shell
 from d365tool.ui.limits import QUERY_SECONDS, page_deadline, remote
 from d365tool.ui.querytasks import QueryTask, QueryTasks
-from d365tool.ui.runview import Resumes, change_file, detail_context, list_context
+from d365tool.ui.runview import (
+    MARK_TITLES,
+    Resumes,
+    change_file,
+    detail_context,
+    list_context,
+    run_mark,
+)
 from d365tool.ui.timing import RequestTiming
 
 HERE = Path(__file__).parent
@@ -111,6 +118,8 @@ class UI:
             r"\$\{([^}]*)\}", r"\1", str(s or "")
         ).rstrip("\n")
         self.templates.env.globals["status_class"] = shell.STATUS_CLASS
+        self.templates.env.globals["run_mark"] = run_mark
+        self.templates.env.globals["mark_titles"] = MARK_TITLES
         self.templates.env.globals["asset"] = asset_url
         self.templates.env.globals["help_entry"] = fieldhelp.help_for
         self.templates.env.globals["cloud_provider"] = cloud.PROVIDER
