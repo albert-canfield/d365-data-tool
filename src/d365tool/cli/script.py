@@ -377,7 +377,15 @@ def test(
         console.print(f"[dim]{escape(note)}[/dim]")
     for line in out.logs:
         console.print(f"[dim]log:[/dim] {escape(line)}")
-    if out.rows:
+    if out.rows and len(out.columns) * 8 > console.width:
+        # Too wide for a table: one block per row, empty values left out.
+        for n, r in enumerate(out.rows[: max(rows, 0)], 1):
+            filled = [(c, v) for c, v in zip(out.columns, r, strict=False) if v not in (None, "")]
+            empty = len(out.columns) - len(filled)
+            console.print(f"[bold]row {n}[/bold] [dim]({empty} empty)[/dim]")
+            for c, v in filled:
+                console.print(f"  {escape(c)}: {escape(str(v))}")
+    elif out.rows:
         t = Table(*out.columns, show_lines=False)
         for r in out.rows[: max(rows, 0)]:
             t.add_row(*["" if v is None else str(v) for v in r])
