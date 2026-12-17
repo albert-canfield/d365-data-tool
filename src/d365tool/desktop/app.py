@@ -18,11 +18,13 @@ from d365tool.desktop import (
     APP_NAME,
     DOCS_URL,
     ISSUES_URL,
+    RELEASES_URL,
     REPO_URL,
     TAGLINE,
     TRADEMARK_NOTE,
     default_jobs_dir,
     desktop_dir,
+    installer,
     is_frozen,
     lifecycle,
     logs_dir,
@@ -30,7 +32,7 @@ from d365tool.desktop import (
     shim,
     updates,
 )
-from d365tool.desktop.bridge import PAGE_JS, Api, banner_js, zoom_js
+from d365tool.desktop.bridge import PAGE_JS, Api, update_js, zoom_js
 from d365tool.desktop.server import ServerThread, http_get, running_jobs
 from d365tool.desktop.state import Settings, WindowState, next_zoom
 
@@ -120,6 +122,8 @@ class DesktopApp:
         self.asgi: Any = None
         self.indicator: native.BackgroundIndicator | None = None
         self.pending_release: updates.Release | None = None
+        self.update_view: dict[str, Any] | None = None
+        self._updating = False
         self.startup_problems: list[Exception] = []
         self._quitting = False
         self._closing_asked = False
@@ -174,6 +178,8 @@ class DesktopApp:
             ask_open_path=self.ask_open_path,
             jobs_dir=Path(self.jobs_dir),
             on_restart_engine=self.restart_engine,
+            on_install_update=self.install_update,
+            on_update_later=self.update_later,
         )
         kwargs: dict[str, Any] = {
             "width": self.state.width,
@@ -211,7 +217,8 @@ class DesktopApp:
             self.shutdown()
 
     def after_start(self) -> None:
-        threading.Thread(target=self.check_updates, name="update-check", daemon=True).start()
+        if is_frozen():
+            threading.Thread(target=self.check_updates, name="update-check", daemon=True).start()
         self.start_watchdog()
         if self.startup_problems:
             threading.Thread(
@@ -304,9 +311,8 @@ class DesktopApp:
             self.window.run_js(PAGE_JS)
             if abs(self.state.zoom - 1.0) > 1e-6:
                 self.window.run_js(zoom_js(self.state.zoom))
-            if self.pending_release is not None:
-                r = self.pending_release
-                self.window.run_js(banner_js(r.version, r.url))
+            if self.update_view is not None:
+                self.window.run_js(update_js(self.update_view))
         except Exception:
             log.exception("page script failed")
 
@@ -384,8 +390,10 @@ class DesktopApp:
     def menus(self) -> list[Any]:
         from webview.menu import Menu, MenuAction, MenuSeparator
 
+        # Updates are for the packaged app only; a copy run from source is updated by hand.
+        updates_item = [MenuAction("Check for Updates…", self.menu_check_updates)]
         app_items = [
-            MenuAction("Check for Updates…", self.menu_check_updates),
+            *(updates_item if is_frozen() else []),
             MenuAction("Install Command-Line Tool…", self.menu_install_cli),
             MenuAction("Open Data Folder", self.menu_open_data),
             MenuAction("Open Jobs Folder", lambda: open_path(self.jobs_dir)),
@@ -462,6 +470,8 @@ class DesktopApp:
         native.show_message("Command-line tool installed", result.message(), self.window)
 
     def menu_check_updates(self) -> None:
+        if not is_frozen() or self._updating:
+            return
         release = updates.check(self.settings, force=True)
         if release is None:
             native.show_message(
@@ -473,9 +483,11 @@ class DesktopApp:
             return
         self.show_update(release)
 
-    # updates
+    # updates (packaged app only; never installs without the user's click)
 
     def check_updates(self) -> None:
+        if not is_frozen():
+            return
         try:
             release = updates.check(self.settings)
         except Exception:
@@ -485,19 +497,113 @@ class DesktopApp:
             self.show_update(release)
 
     def show_update(self, release: updates.Release) -> None:
+        if not is_frozen() or self._updating:
+            return
         self.pending_release = release
+        reason = installer.unsupported_reason()
+        message = f"Version {release.version} is available (you have {__version__})."
+        if reason:
+            message += f"\n{reason}"
+        else:
+            message += " Update now? The app restarts when it's done."
+        self.set_update_view(
+            {
+                "stage": "offer",
+                "title": "Update available",
+                "message": message,
+                "version": release.version,
+                "url": release.url or RELEASES_URL,
+                "install": reason is None,
+            }
+        )
+
+    def set_update_view(self, view: dict[str, Any] | None) -> None:
+        self.update_view = view
         try:
-            self.window.run_js(banner_js(release.version, release.url))
+            self.window.run_js(update_js(view))
         except Exception:
-            log.exception("could not show the update banner")
+            log.exception("could not show the update panel")
+
+    def update_later(self) -> None:
+        if not self._updating:
+            self.pending_release = None
+            self.set_update_view(None)
 
     def dismiss_update(self, version: str) -> None:
-        self.pending_release = None
+        self.update_later()
         self.settings.skipped_version = version
         try:
             self.settings.save()
         except OSError:
             pass
+
+    def install_update(self) -> None:
+        """Update and restart: download, verify and install in a thread, then quit."""
+        release = self.pending_release
+        if release is None or self._updating or not is_frozen():
+            return
+        count = running_jobs(self.ui_app)
+        if count:
+            what = "A job is" if count == 1 else f"{count} jobs are"
+            self.update_failed(release, f"{what} still running. Update when it has finished.")
+            return
+        self._updating = True
+        threading.Thread(
+            target=self._install_update, args=(release,), name="update-install", daemon=True
+        ).start()
+
+    def _install_update(self, release: updates.Release) -> None:
+        url = release.url or RELEASES_URL
+        shown: list[int | None] = [-1]
+
+        def progress(done: int, total: int) -> None:
+            pct = min(100, done * 100 // total) if total else None
+            if pct == shown[0]:
+                return
+            shown[0] = pct
+            mb = done / 1_000_000
+            self.set_update_view(
+                {
+                    "stage": "downloading",
+                    "title": f"Downloading version {release.version}",
+                    "message": f"{pct}% of {total / 1_000_000:.0f} MB"
+                    if pct is not None
+                    else f"{mb:.0f} MB",
+                    "percent": pct,
+                    "url": url,
+                }
+            )
+
+        try:
+            path = installer.fetch_release(release, progress)
+            self.set_update_view(
+                {
+                    "stage": "installing",
+                    "title": f"Installing version {release.version}",
+                    "message": f"{APP_NAME} closes and opens again by itself.",
+                    "url": url,
+                }
+            )
+            installer.install(path)
+        except Exception as e:
+            log.exception("update to %s failed", release.version)
+            self._updating = False
+            msg = str(e) if isinstance(e, installer.UpdateError) else f"{type(e).__name__}: {e}"
+            self.update_failed(release, msg)
+            return
+        log.info("installing %s; quitting so the installer can replace the app", release.version)
+        self.quit(force=True)
+
+    def update_failed(self, release: updates.Release, reason: str) -> None:
+        self.set_update_view(
+            {
+                "stage": "error",
+                "title": "The update did not finish",
+                "message": f"{reason}\nThis copy is unchanged. You can download version "
+                f"{release.version} from the release page.",
+                "url": release.url or RELEASES_URL,
+            }
+        )
 
     # downloads
 

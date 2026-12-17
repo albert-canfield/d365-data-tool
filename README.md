@@ -180,6 +180,12 @@ The builds aren't code-signed yet, so the first launch needs one extra step:
 - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info → Run
   anyway**.
 
+**Updates:** the desktop app checks for a newer release when it starts (at most daily) and
+from **Check for Updates…**. Choose **Update and restart** and it downloads the file for
+your system, verifies it against the release's `SHA256SUMS.txt`, installs it and reopens;
+**Later** or **Skip this version** leave it alone. If the update can't finish, the current
+version stays as it was and the release page link lets you update by hand.
+
 **From source** (Python 3.12+ and [uv](https://docs.astral.sh/uv/)):
 
 ```sh

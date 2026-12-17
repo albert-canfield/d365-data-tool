@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import json
 
-from d365tool.desktop.bridge import PAGE_JS, Api, banner_js, safe_filename, zoom_js
+from d365tool.desktop.bridge import PAGE_JS, Api, safe_filename, update_js, zoom_js
 
 
 def test_save_download_writes_chosen_path(tmp_path):
@@ -37,10 +37,18 @@ def test_open_external_only_web_links():
 
 def test_dismiss_and_errors_forwarded():
     seen = []
-    api = Api(ask_save_path=lambda n: None, on_dismiss_update=seen.append, on_error=seen.append)
+    api = Api(
+        ask_save_path=lambda n: None,
+        on_dismiss_update=seen.append,
+        on_error=seen.append,
+        on_install_update=lambda: seen.append("install"),
+        on_update_later=lambda: seen.append("later"),
+    )
     api.dismiss_update("1.2.3")
     api.report_error("boom")
-    assert seen == ["1.2.3", "boom"]
+    api.install_update()
+    api.update_later()
+    assert seen == ["1.2.3", "boom", "install", "later"]
 
 
 def test_safe_filename():
@@ -50,8 +58,10 @@ def test_safe_filename():
 
 
 def test_scripts():
-    js = banner_js("1.2.0", 'https://x/"quoted"')
-    assert json.dumps({"version": "1.2.0", "url": 'https://x/"quoted"'}) in js
+    view = {"stage": "offer", "version": "1.2.0", "url": 'https://x/"quoted"'}
+    js = update_js(view)
+    assert json.dumps(view) in js and "install_update" in js and "update_later" in js
+    assert update_js(None).rstrip().endswith("(null);")
     assert zoom_js(1.1) == "document.documentElement.style.zoom = 1.1;"
     assert "save_download" in PAGE_JS and "open_external" in PAGE_JS
 

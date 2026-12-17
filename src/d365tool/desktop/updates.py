@@ -1,9 +1,10 @@
-"""Check GitHub Releases for a newer version. Never downloads or installs anything."""
+"""Check GitHub Releases for a newer version. Downloading and installing is in installer.py."""
 
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
@@ -12,7 +13,14 @@ from d365tool.desktop.state import Settings
 from d365tool.store.versions import version_key
 
 CHECK_INTERVAL = 24 * 3600
-__all__ = ["Release", "check", "fetch_latest", "is_newer", "version_key"]
+__all__ = ["Asset", "Release", "check", "fetch_latest", "is_newer", "version_key"]
+
+
+@dataclass
+class Asset:
+    name: str
+    url: str
+    size: int = 0
 
 
 @dataclass
@@ -20,6 +28,7 @@ class Release:
     version: str
     url: str
     name: str = ""
+    assets: list[Asset] = field(default_factory=list)
 
 
 def is_newer(candidate: str, current: str = __version__) -> bool:
@@ -27,6 +36,7 @@ def is_newer(candidate: str, current: str = __version__) -> bool:
 
 
 def due(settings: Settings, now: float | None = None) -> bool:
+    """`check_updates` is the "check on start" switch; checks are at most a day apart."""
     now = time.time() if now is None else now
     return settings.check_updates and now - settings.last_update_check >= CHECK_INTERVAL
 
@@ -56,7 +66,23 @@ def fetch_latest(url: str, timeout: float = 8.0) -> Release | None:
         version=str(data["tag_name"]).lstrip("vV"),
         url=str(data.get("html_url") or ""),
         name=str(data.get("name") or data["tag_name"]),
+        assets=_assets(data.get("assets")),
     )
+
+
+def _assets(raw: Any) -> list[Asset]:
+    out: list[Asset] = []
+    for a in raw if isinstance(raw, list) else []:
+        if isinstance(a, dict) and a.get("name") and a.get("browser_download_url"):
+            size = a.get("size")
+            out.append(
+                Asset(
+                    name=str(a["name"]),
+                    url=str(a["browser_download_url"]),
+                    size=size if isinstance(size, int) and size > 0 else 0,
+                )
+            )
+    return out
 
 
 def check(settings: Settings, *, force: bool = False, current: str = __version__) -> Release | None:

@@ -88,6 +88,7 @@ def next_zoom(z: float, direction: int) -> float:
 @dataclass
 class Settings:
     update_url: str = RELEASES_API
+    # Check for a newer version when the packaged app starts (at most once a day).
     check_updates: bool = True
     last_update_check: float = 0.0
     skipped_version: str | None = None
