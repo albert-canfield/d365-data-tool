@@ -57,7 +57,7 @@
     <textarea id="{{ id }}" name="{{ f.name }}" class="{{ 'sql' if f.kind in ('code', 'yaml', 'kv') }}" rows="{{ 8 if f.kind == 'code' else 3 }}" spellcheck="{{ 'true' if f.kind == 'prose' else 'false' }}">{{ f.text }}</textarea>{{ hint }}</label>
 {% else %}
   <label for="{{ id }}">{{ f.label }}{% if f.required %} <span class="req" aria-hidden="true">*</span>{% endif %}{{ qhelp }}
-    <input id="{{ id }}" name="{{ f.name }}" value="{{ f.text }}"
+    <input id="{{ id }}" name="{{ f.name }}" value="{{ f.text }}" autocomplete="off"
       {% if f.kind == 'int' %}inputmode="numeric" pattern="-?[0-9]*"{% elif f.kind == 'float' %}inputmode="decimal"{% endif %}
       {% if f.kind == 'litint' %}list="{{ id }}-dl" placeholder="{{ f.choices | join(' / ') }} or a number"{% elif f.key in lists %}list="{{ lists[f.key] }}"{% endif %}
       {% if f.kind not in ('litint',) and f.default is not none and f.default != '' %}placeholder="{{ f.default }}"{% endif %}>

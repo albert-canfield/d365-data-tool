@@ -16,6 +16,7 @@
   <pre class="events"{% if not t.done %} hx-get="/jobs/task/{{ t.id }}/log" hx-trigger="every 2s [this.closest('details').open]" hx-swap="innerHTML"{% endif %}>{% include "_run_log.html" %}</pre></details>
   {% endif %}
   {% if rep %}
+  {% if rep.environment_errors %}{% include "_env_mismatch.html" %}{% endif %}
   {% if ro_notice %}<div class="msg warn ro-notice" role="status">{{ icon('lock') }} {{ ro_notice }}{% if review_url %} Review: <a href="{{ review_url }}" download>review.xlsx</a>{% endif %}</div>{% endif %}
   {% for e in rep.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
   {% for w in rep.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}

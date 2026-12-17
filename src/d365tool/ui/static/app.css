@@ -1732,6 +1732,34 @@ details.runlog pre.events { margin-top: 6px; }
 .writes .split { color: var(--muted); }
 
 
+/* environment guard: mismatch banner, read / write environments, folder check */
+.msg.env-mismatch { white-space: normal; }
+.msg.env-mismatch p { margin: 0 0 var(--s2); }
+.msg.env-mismatch ul { margin: 0 0 var(--s2); padding-left: 1.2em; }
+.msg.env-mismatch svg.i, .envuses svg.i { width: 13px; height: 13px; vertical-align: -2px; }
+.envuse-head { margin: var(--s2) 0 var(--s1); }
+ul.envuses { list-style: none; margin: 0 0 var(--s3); padding: 0; }
+ul.envuses li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 3px 0; }
+ul.envuses li > svg.i { color: var(--muted); flex: none; }
+ul.envuses li > span { min-width: 0; overflow-wrap: anywhere; }
+.badge.env-other svg.i, .badge.warn svg.i, .badge.bad svg.i { width: 11px; height: 11px; }
+.envpin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 var(--s2); }
+.envpin .badge, .envuses .badge, .envcheck li .badge { max-width: 100%; min-width: 0; }
+.envpin .badge > span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.envpin small { flex: 1 1 14rem; min-width: 0; }
+.envcheck { white-space: normal; }
+.envcheck h3 { margin: var(--s3) 0 var(--s1); font-size: 13px; overflow-wrap: anywhere; }
+.envcheck ul { list-style: none; margin: 0; padding: 0; }
+.envcheck li { display: flex; gap: 6px; align-items: baseline; margin: 3px 0; }
+.envcheck li .badge { flex: none; }
+.envcheck li > span { min-width: 0; overflow-wrap: anywhere; }
+.envcheck .envcheck-sum { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.envcheck .card-head h2 svg.i, .envcheck h3 svg.i, .envcheck-badge svg.i { width: 13px; height: 13px; vertical-align: -2px; }
+.envcheck-form { flex-wrap: wrap; align-items: flex-end; gap: var(--s2); margin: var(--s2) 0; }
+.envcheck-form label { flex: 1 1 12rem; min-width: 0; }
+.envcheck-form select { width: 100%; }
+button.envcheck-badge { border: 0; cursor: pointer; font: inherit; font-size: 11.5px; }
+
 /* jobs page: folder sidebar and menus */
 .jf-layout { display: grid; grid-template-columns: minmax(14rem, 17rem) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
   gap: var(--gap); min-height: 0; }

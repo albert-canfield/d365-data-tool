@@ -1,4 +1,5 @@
 {%- if writes -%}
+{%- from "_ui.html" import icon -%}
 <div class="writesum">
   <p><strong>{{ writes.headline() }}</strong></p>
   {%- if writes.lines %}
@@ -12,6 +13,20 @@
   {%- endfor %}
   </ul>
   {%- endif %}
+  {%- if writes.environments %}
+  <p class="envuse-head"><strong>Environments this run reads and writes</strong></p>
+  <ul class="envuses">
+  {%- for u in writes.environments %}
+    <li data-env-role="{{ u.role }}">{{ icon('database' if u.role == 'reads' else 'target') }}
+      <span>{{ 'Reads from' if u.role == 'reads' else 'Writes to' }} <strong>{{ u.env.profile }}</strong>{% if u.env.host %} <small class="muted">{{ u.env.host }}</small>{% endif %}: {{ u.parts | join(', ') }}{% if u.task %} <span class="muted">(task {{ u.task }})</span>{% endif %}</span>
+      {%- if u.blocked %} <span class="badge bad">{{ icon('alert') }} another environment: refused</span>
+      {%- elif u.other %} <span class="badge warn" title="The job says cross_environment: true">{{ icon('alert') }} another environment</span>{% endif %}</li>
+  {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- for c in writes.crossing %}
+  <p><span class="badge warn">{{ icon('alert') }} other environment</span> {{ c }} <small class="muted">(cross_environment: true)</small></p>
+  {%- endfor %}
   {%- for p in writes.problems %}
   <p><span class="badge bad">can't write</span> {{ p }}</p>
   {%- endfor %}

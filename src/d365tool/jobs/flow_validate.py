@@ -104,6 +104,7 @@ class _Checker:
         self.base = base_dir
         self.conns = connections
         self.load_job = load_job
+        self.profiles: dict[str, Any] | None = None
         self.out: list[Finding] = []
         self.declared = set(flow.vars)
         self.params = set(flow.params)
@@ -212,7 +213,9 @@ class _Checker:
             self.tmpl(where, t.vars, names)
             for var in t.set:
                 self.target(where, var, local)
-            self.job_file(where, t.job)
+            job = self.job_file(where, t.job)
+            if job is not None:
+                self.environment(where, t, job)
         elif isinstance(t, FileTask):
             self.tmpl(where, [t.path, t.to], names)
             self.conn(where, t.connection, STORAGE_KINDS, "a file store")
@@ -257,18 +260,62 @@ class _Checker:
         for h in HANDLERS:
             self.tasks(getattr(t, h), f"{where}/{h}/", names, local)
 
-    def job_file(self, where: str, ref: str) -> None:
+    def job_file(self, where: str, ref: str) -> Any:
         path = (self.base / ref).expanduser()
         if not path.is_file():
             self.add("error", where, f"job file {ref} not found")
-            return
+            return None
         if self.load_job is None:
-            return
+            return None
         try:
-            self.load_job(path)
+            return self.load_job(path)
         except Exception as e:  # validation or YAML errors, reported as found
             first = str(e).splitlines()[0] if str(e) else type(e).__name__
             self.add("error", where, f"job file {ref}: {first}")
+            return None
+
+    def environment(self, where: str, t: JobTask, job: Any) -> None:
+        """A task (or the flow) naming another environment than the job's own."""
+        from d365tool.jobs import envguard as eg
+
+        own = eg.job_environment(job) if hasattr(job, "profile") else None
+        if not own:
+            return
+        if self.profiles is None:
+            self.profiles = eg.known_profiles()
+        env = eg.base_env(own, self.profiles)
+        task_p = (t.profile or "").strip()
+        if task_p:
+            tenv = eg.base_env(task_p, self.profiles)
+            if task_p.lower() == own.lower():
+                self.add("info", where, "names the job's own environment; the line can be removed")
+            elif eg.same_environment(tenv, env) or eg.other_system(tenv, env):
+                pass
+            elif getattr(job, "cross_environment", False):
+                self.add(
+                    "warning",
+                    where,
+                    f"runs job {job.job} on {tenv.label}, the job's environment is {env.label} "
+                    f"(allowed: {eg.OPT_IN})",
+                )
+            else:
+                self.add(
+                    "warning",
+                    where,
+                    f"runs job {job.job} on {tenv.label}, the job's environment is {env.label}; "
+                    f"a real run is refused unless the job says {eg.OPT_IN}",
+                )
+            return
+        flow_p = (self.flow.profile or "").strip()
+        if flow_p and flow_p.lower() != own.lower():
+            fenv = eg.base_env(flow_p, self.profiles)
+            if not eg.same_environment(fenv, env) and not eg.other_system(fenv, env):
+                self.add(
+                    "warning",
+                    where,
+                    f"the flow's profile {fenv.label} doesn't apply: job {job.job} runs on its "
+                    f"own environment {env.label}",
+                )
 
 
 def connection_kinds() -> dict[str, str] | None:

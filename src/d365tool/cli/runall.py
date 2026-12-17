@@ -533,6 +533,41 @@ class _lock:
             self._lock.release()
 
 
+def refuse_mismatches(plan: list[JobEntry], profile: str | None, done: set[str]) -> None:
+    """Refuse the whole real run, before any job starts, when a job (or a flow's job task)
+    would read or write another environment than its own (`jobs.envguard`)."""
+    from d365tool.jobs import envguard
+
+    lines: list[str] = []
+    for entry in plan:
+        if entry.name in done or not entry.enabled:
+            continue
+        if entry.flow is not None:
+            flow = entry.flow
+            tasks = envguard.flow_tasks(
+                flow, entry.path.resolve().parent, profile or flow.profile, override=profile
+            )
+            lines += [
+                f"{entry.name}, task {t.path}: {m.message}" for t in tasks for m in t.blocking
+            ]
+            continue
+        assert entry.job is not None
+        try:
+            name, prof = _job_profile(entry, profile)
+        except ConfigError:
+            continue
+        found = envguard.run_mismatches(
+            entry.job, name, base_dir=entry.path.resolve().parent, run_config=prof
+        )
+        lines += [f"{entry.name}: {m.message}" for m in envguard.blocking(entry.job, found)]
+    if lines:
+        raise OrchestrationError(
+            "environment mismatch, nothing was run:\n- "
+            + "\n- ".join(lines)
+            + f"\nA job that copies between environments on purpose says `{envguard.OPT_IN}`."
+        )
+
+
 def _execute(
     sources: list[Path],
     emit: Any,
@@ -577,6 +612,8 @@ def _execute(
             name = first
             prior, already = {}, set()
         plan = order(entries)
+        if not dry_run:
+            refuse_mismatches(plan, orch_profile, already)
     except (OrchestrationError, ConfigError) as e:
         raise fail(str(e)) from None
 

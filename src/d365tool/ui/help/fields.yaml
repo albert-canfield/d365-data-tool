@@ -67,6 +67,10 @@ job.todo:
           kind: expression
           reason: Uses a function with no equivalent here
           original: 'FirstName + " " + LastName'
+job.cross_environment:
+  text: On, this job intentionally reads or writes another environment (an environment-to-environment copy).
+  format: true or false. Off, a real run is refused when a source, destination, flow task or --profile names an environment other than the job's.
+  docs: /help/running-safely#uat-prod
 job.local_only: On never writes to the environment; its Dataverse destinations write change files (CSV) instead.
 job.change_files:
   text: On, real runs also write a change file (CSV) per destination and a review workbook.
@@ -1592,6 +1596,11 @@ project.files_folder:
   examples: [files, data/in, .]
   docs: /help/ssis#files-folder
 project.profile: Environment connection new jobs in this project use.
+project.environment:
+  text: The environment every job in this folder runs on; a real run of a job on any other one is refused.
+  format: A profile name, e.g. prod. Empty allows any.
+  examples: [uat, prod]
+  docs: /help/running-safely#uat-prod
 project.source:
   text: The SSIS project this folder was imported from; used by Re-import.
   format: A full path to an .slnx, .sln, .dtproj or .dtsx file, or a folder.

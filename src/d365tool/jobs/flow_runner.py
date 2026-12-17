@@ -317,6 +317,7 @@ def default_launcher(
             dry_reason=getattr(rep, "dry_reason", None),
         )
 
+    launch.profile_override = profile_override  # type: ignore[attr-defined]
     return launch
 
 
@@ -1836,11 +1837,29 @@ def take_flow_lock(flow: Flow, run: FlowRun) -> FileLock | None:
     )
 
 
+def refuse_mismatches(flow: Flow, run: FlowRun) -> None:
+    """Refuse a real run when a job task would read or write another environment than its
+    job's (or its folder's), before any task runs (`jobs.envguard`)."""
+    from d365tool.jobs import envguard
+
+    tasks = envguard.flow_tasks(
+        flow,
+        run.path.parent,
+        run.options.profile or flow.profile,
+        override=getattr(run.launcher, "profile_override", None),
+    )
+    why = envguard.flow_refusal(flow.flow, tasks)
+    if why:
+        raise FlowError(why)
+
+
 async def execute_flow(flow: Flow, run: FlowRun) -> FlowReport:
     """Run a flow recorded in the profile's run history (kind "flow"), under a
     `StoreRunControl` so other processes can pause / stop it and it can be resumed;
     without a profile store it runs under a `LocalRunControl`. A real run holds the flow
     lock (`flow_lock`) until it ends, however it ends."""
+    if not run.options.dry_run:
+        refuse_mismatches(flow, run)
     lock = take_flow_lock(flow, run)
     try:
         return await _execute_flow(flow, run, lock)

@@ -51,6 +51,11 @@ class ProjectSettings(BaseModel):
         description="Folder (inside the project) for the files jobs read and write.",
     )
     profile: str | None = Field(None, description="Default profile for new jobs.")
+    environment: str | None = Field(
+        None,
+        description="The environment (profile) every job here runs on; a real run of a job "
+        "on another one is refused.",
+    )
     source: str | None = Field(None, description="The SSIS project this was imported from.")
     imported_at: str | None = None
 
@@ -100,6 +105,21 @@ def save_settings(folder: Path, s: ProjectSettings) -> Path:
     p = settings_file(folder)
     atomic_write_text(p, text)
     return p
+
+
+def expected_environment(folder: Path, max_up: int = 12) -> tuple[str, Path] | None:
+    """(environment, folder of the settings file) from the nearest `d365-project.yaml` at or
+    above `folder` that sets `environment:`; None when none does (or it can't be read)."""
+    here = Path(folder).resolve()
+    for d in [here, *list(here.parents)[:max_up]]:
+        if not settings_file(d).is_file():
+            continue
+        try:
+            env = (load_settings(d).environment or "").strip()
+        except ProjectError:
+            return None
+        return (env, d) if env else None
+    return None
 
 
 def files_dir(folder: Path, s: ProjectSettings | None = None) -> Path:
@@ -360,6 +380,7 @@ def describe(e: ProjectEntry) -> dict[str, Any]:
         "added": e.added,
         "files_folder": s.files_folder,
         "profile": s.profile,
+        "environment": s.environment,
         "source": s.source,
         "error": error,
         **(counts(e.folder) if e.exists else {"jobs": 0, "flows": 0}),

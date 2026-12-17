@@ -176,6 +176,7 @@ PROD = "https://prod.crm.dynamics.com/api/data/v9.2/"
 COPY_JOB = """
 job: copy-contacts
 profile: dev
+cross_environment: true
 sources:
   rows:
     type: dataverse

@@ -33,6 +33,7 @@ PROFILES = {"uat": UAT, "test": TEST, "prod": READ_ONLY, "bc": BC}
 JOB = """
 job: contoso-load
 profile: uat
+cross_environment: true
 sources:
   input: {type: csv, path: in.csv}
 destinations:
@@ -95,7 +96,13 @@ def test_plan_summary_groups_lines_by_environment():
         " • account: 1,234 updates — environment contoso-uat.crm.dynamics.com, profile uat\n"
         " • contact: 5 creates — environment contoso-test.crm.dynamics.com, profile test\n"
         " • customers: 2 creates — environment sandbox (api.businesscentral.dynamics.com), "
-        "profile bc"
+        "profile bc\n"
+        "Environments:\n"
+        " • Writes to uat (contoso-uat.crm.dynamics.com): destinations[0]\n"
+        " • Writes to test (contoso-test.crm.dynamics.com): destinations[1] [another environment]\n"
+        " • Writes to bc (api.businesscentral.dynamics.com/sandbox): destinations[4]\n"
+        "Another environment, allowed: destination destinations[1] writes to environment test "
+        "(contoso-test.crm.dynamics.com), the job runs on uat (contoso-uat.crm.dynamics.com)"
     )
 
 

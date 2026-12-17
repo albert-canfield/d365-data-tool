@@ -1,0 +1,8 @@
+{# The banner of a dry run whose job reads or writes another environment than its own:
+   a real run is refused. Needs rep (a job report). #}
+{% from "_ui.html" import icon %}
+<div class="msg err env-mismatch" role="alert">
+  <p><strong>{{ icon('alert') }} Environment mismatch: a real run of this job is refused.</strong> This dry run still ran; nothing was written.</p>
+  <ul>{% for m in rep.environment_errors %}<li>{{ m }}</li>{% endfor %}</ul>
+  <p>Remove the <code>profile:</code> line that names the other environment, run the job on its own environment, or add <code>cross_environment: true</code> to the job if it copies between environments on purpose.</p>
+</div>

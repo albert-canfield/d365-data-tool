@@ -84,6 +84,7 @@
     {% for f in trail %}<li>{% if loop.last %}<span aria-current="location" tabindex="-1" id="jf-here">{{ 'Jobs' if not f.ref else f.name }}</span>{% else %}<a href="{{ folder_url(f.ref) }}">{{ 'Jobs' if not f.ref else f.name }}</a>{% endif %}</li>{% endfor %}
   </ol></nav>
   <span class="folder-note" title="{{ root }}">{{ icon('folder') }} <code>{{ root }}</code></span>
+  {% if env_check %}{% set ec = env_check %}<button type="button" class="badge envcheck-badge {{ 'bad' if ec.status == 'error' else 'warn' if ec.status == 'warning' else 'ok' }}" hx-get="/jobs/folders/check?folder={{ folder.ref | urlencode }}" hx-target="#project-out" hx-swap="innerHTML" title="Last environment check: {{ ec.summary }}. Click to check again." data-envcheck-badge>{{ icon('shield') }} {% if ec.status == 'error' %}{{ ec.errors }} environment error{{ 's' if ec.errors != 1 }}{% elif ec.status == 'warning' %}{{ ec.warnings }} environment warning{{ 's' if ec.warnings != 1 }}{% else %}environments ok{% endif %}</button>{% endif %}
 </div>
 {% set nflows = rows | selectattr('0.entry.kind', 'equalto', 'flow') | list | length %}
 {% set njobs = rows | length - nflows %}
