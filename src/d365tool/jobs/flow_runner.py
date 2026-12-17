@@ -88,6 +88,7 @@ from d365tool.jobs.flow_models import (
     coerce,
 )
 from d365tool.jobs.flow_validate import dependencies, order
+from d365tool.jobs.runstats import ProgressThrottle
 from d365tool.oscompat import FileLock, atomic_write_text, safe_name
 
 MAX_CAPTURE = 1_000_000
@@ -568,6 +569,7 @@ class FlowRunner:
         )
         self._log_fh: Any = None
         self._var_types = {k: s.type for k, s in flow.vars.items()}
+        self._throttle = ProgressThrottle()
 
     # plumbing
 
@@ -580,6 +582,11 @@ class FlowRunner:
 
     def emit(self, kind: str, node: str | None = None, **kw: Any) -> None:
         self.control.emit(RunEvent(run_id=self.control.run_id, kind=kind, node=node, **kw))
+
+    def _iterations(self, node: str, i: int, total: int | None, *, last: bool = False) -> None:
+        """Loop progress (iterations, not rows), at most a few per second."""
+        if self._throttle.due(node, force=last or i == 0):
+            self.emit("node_progress", node, rows=i, total=total, data={"unit": "iterations"})
 
     def snapshot(self) -> dict[str, Any]:
         skip = set(self.flow.params) | set(SYSTEM_VARS)
@@ -644,7 +651,13 @@ class FlowRunner:
             self.control.checkpoint("flow", {"started_at": rep.started_at, "env": self.opts.env})
         self.emit(
             "run_resumed" if rep.resumed else "run_started",
-            data={"flow": flow.flow, "dry_run": self.opts.dry_run, "env": self.opts.env},
+            data={
+                "flow": flow.flow,
+                "dry_run": self.opts.dry_run,
+                "env": self.opts.env,
+                "local_only": self.opts.local_only,
+                "nodes": [node_of(t.name) for t in order(flow.tasks)],
+            },
         )
         self.log(
             f"{'dry run' if self.opts.dry_run else 'run'} {self.control.run_id} of flow "
@@ -903,7 +916,7 @@ class FlowRunner:
             return False
         await self.control.gate(inode)
         before()
-        self.emit("node_progress", node_of(path), rows=i, total=total)
+        self._iterations(node_of(path), i, total)
         if not await self.run_list(t.tasks, ipath + "/", ckpt=ckpt):
             raise TaskFailed(f"iteration {i} failed")
         return True
@@ -934,7 +947,7 @@ class FlowRunner:
                 self.control.checkpoint(
                     node_of(f"{path}[{i}]"), {"status": "succeeded", "vars": self.snapshot()}
                 )
-        self.emit("node_progress", node_of(path), rows=len(items), total=len(items))
+        self._iterations(node_of(path), len(items), len(items), last=True)
         self.report.tasks[path].message = f"{len(items)} iteration(s)"
 
     async def loop_items(self, t: ForeachTask) -> list[Any]:
@@ -1011,7 +1024,7 @@ class FlowRunner:
                     node_of(f"{path}[{i}]"), {"status": "succeeded", "vars": self.snapshot()}
                 )
             i += 1
-        self.emit("node_progress", node_of(path), rows=i, total=i)
+        self._iterations(node_of(path), i, i, last=True)
         self.report.tasks[path].message = f"{i} iteration(s)"
 
     async def parallel(self, t: ParallelTask, path: str, ckpt: bool) -> None:

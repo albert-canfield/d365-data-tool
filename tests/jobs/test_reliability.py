@@ -365,7 +365,10 @@ async def test_progress_events_carry_totals(store, client, profile, tmp_path, se
     assert rep.sources["accounts"]["estimated_rows"] == N
     prog = [e for _, e in read_events(store, rep.run_id) if e.kind == "node_progress"]
     src = [e for e in prog if e.node == "source:accounts"]
-    assert [e.rows for e in src] == [25, 50, 75, 100, 120] and {e.total for e in src} == {N}
+    # Pages are throttled to a few events a second: the first and the last always show.
+    rows = [e.rows for e in src]
+    assert rows[0] == 25 and rows[-1] == 120 and rows == sorted(rows)
+    assert {e.total for e in src} == {N} and {e.data.get("phase") for e in src} == {"read"}
     dest = [e for e in prog if e.node == "dest:load"]
     assert dest[-1].rows == N and dest[-1].total == N
 
