@@ -1,7 +1,6 @@
 {% set label = {'dryrun': 'Dry run', 'plan': 'Dry run before writing', 'run': 'Run'}[t.kind] %}
 {% if rep and rep.local_only and t.kind == 'run' %}{% set label = 'Run (local files only)' %}{% endif %}
-<div class="card task" id="task-{{ t.id }}"
-  {% if not t.done %}hx-get="/jobs/task/{{ t.id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+<div class="card task" id="task-{{ t.id }}">
   {% if t.run_id %}<span hidden data-debug-run="{{ t.run_id }}" data-profile="{{ t.profile }}" data-done="{{ '1' if t.done else '0' }}"></span>{% endif %}
   <div class="card-head"><h2>{{ label }} <small class="muted">{{ t.job_name }} on {{ t.profile }}</small>
     {% if not t.done %}<span class="badge on"><span class="spinner" aria-hidden="true"></span>running&hellip;</span>
@@ -9,9 +8,10 @@
     {% elif rep %}<span class="badge {{ 'ok' if rep.ok and rep.status != 'completed_with_errors' else 'bad' }}">{{ rep.status }}</span>{% endif %}</h2>
     {% if rep %}<a class="btn ghost small" href="/runs/{{ rep.run_id }}?profile={{ t.profile | urlencode }}">Open run {{ rep.run_id }}</a>{% endif %}</div>
   {% if t.error %}<div class="msg err">{{ t.error }}</div>{% endif %}
+  {% if stats and (not t.done or stats.nodes) %}{% with sid = 'task-' ~ t.id, poll = '/jobs/task/' ~ t.id ~ '/stats', stats_every = none if t.done else '1s' %}{% include "_run_stats.html" %}{% endwith %}{% endif %}
   {% if not t.done or not rep %}
-  <pre class="events">{% for e in events %}{{ e }}
-{% endfor %}</pre>
+  <details class="runlog" aria-live="off"{% if t.done %} open{% endif %}><summary>Log <small class="muted">last {{ events | length }} lines</small></summary>
+  <pre class="events"{% if not t.done %} hx-get="/jobs/task/{{ t.id }}/log" hx-trigger="every 2s [this.closest('details').open]" hx-swap="innerHTML"{% endif %}>{% include "_run_log.html" %}</pre></details>
   {% endif %}
   {% if rep %}
   {% for e in rep.errors %}<div class="msg err">{{ e }}</div>{% endfor %}

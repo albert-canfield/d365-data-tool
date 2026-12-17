@@ -26,7 +26,7 @@ from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from d365tool.config import (
@@ -57,11 +57,13 @@ from d365tool.jobs.io import (
     write_text_atomic,
     yaml_load,
 )
+from d365tool.jobs.runstats import RunStats
 from d365tool.jobs.validate import Finding
 from d365tool.oscompat import is_dataless, request_download
 from d365tool.ui import flowdag
 from d365tool.ui.cloud import ensure_editable, off_loop
 from d365tool.ui.forms import FormErrors, describe, parse
+from d365tool.ui.tasks import LOG_LINES, control_state, stats_view, tee_events
 from d365tool.ui.workspace import JOB_SUFFIXES, PathError
 
 if TYPE_CHECKING:
@@ -225,6 +227,7 @@ class FlowTask:
     events: list[str] = field(default_factory=list)
     started: float = field(default_factory=time.time)
     thread: threading.Thread | None = None
+    stats: RunStats = field(default_factory=RunStats)
 
     @property
     def done(self) -> bool:
@@ -313,6 +316,8 @@ class FlowDesigner:
             Route("/flows/script/compile", self.script_compile, methods=["POST"]),
             Route("/flows/run", self.run, methods=["POST"]),
             Route("/flows/task/{task_id}", self.task),
+            Route("/flows/task/{task_id}/stats", self.task_stats),
+            Route("/flows/task/{task_id}/log", self.task_log),
             Route("/flows/yaml", self.yaml_view),
         ]
 
@@ -1103,6 +1108,7 @@ class FlowDesigner:
 
         async def work(task: FlowTask) -> Any:
             def got(control: Any) -> None:
+                tee_events(control, task.stats)
                 task.run_id = control.run_id
 
             return await execute_flow(
@@ -1126,13 +1132,42 @@ class FlowDesigner:
         return self.task_view(request, t)
 
     def task_view(self, request: Request, t: FlowTask) -> Response:
-        return self.ui.render(request, "_flow_task.html", t=t, rep=t.report, events=t.events[-15:])
+        return self.ui.render(
+            request, "_flow_task.html", t=t, rep=t.report, events=t.events[-LOG_LINES:],
+            stats=stats_view(t.stats, None, t.done),
+        )  # fmt: skip
 
-    async def task(self, request: Request) -> Response:
+    def _task_of(self, request: Request) -> FlowTask:
         t = self.tasks.get(request.path_params["task_id"])
         if t is None:
             raise HTTPException(404, "No such run")
-        return self.task_view(request, t)
+        return t
+
+    async def task(self, request: Request) -> Response:
+        return self.task_view(request, self._task_of(request))
+
+    async def task_stats(self, request: Request) -> Response:
+        """The Running stats panel of a flow run (polled every second), or JSON with
+        `?format=json`; once the run is done the whole card replaces itself."""
+        t = self._task_of(request)
+        done = t.done
+        state = None if done else await off_loop(control_state, t.profile, t.run_id)
+        stats = stats_view(t.stats, state, done)
+        if request.query_params.get("format") == "json":
+            return JSONResponse({"task": t.id, "done": done, "status": t.status, **stats})
+        if done:
+            resp = self.task_view(request, t)
+            resp.headers["HX-Retarget"] = f"#ftask-{t.id}"
+            resp.headers["HX-Reswap"] = "outerHTML"
+            return resp
+        return self.ui.render(
+            request, "_run_stats.html", stats=stats, sid=f"ftask-{t.id}",
+            poll=f"/flows/task/{t.id}/stats", stats_every="1s",
+        )  # fmt: skip
+
+    async def task_log(self, request: Request) -> Response:
+        t = self._task_of(request)
+        return self.ui.render(request, "_run_log.html", events=t.events[-LOG_LINES:])
 
     async def yaml_view(self, request: Request) -> Response:
         """The old read-only YAML page: the Code view replaces it."""

@@ -1,6 +1,5 @@
 {% from "_ui.html" import icon %}
-<div class="card task" id="ftask-{{ t.id }}"
-  {% if not t.done %}hx-get="/flows/task/{{ t.id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+<div class="card task" id="ftask-{{ t.id }}">
   {% if t.run_id is not none and t.profile %}<span hidden data-debug-run="{{ t.run_id }}" data-profile="{{ t.profile }}" data-done="{{ '1' if t.done else '0' }}"></span>{% endif %}
   <div class="card-head"><h2>{{ 'Dry run' if t.dry_run else 'Run' }} <small class="muted">{{ t.flow_name }}{% if t.env %} &middot; {{ t.env }}{% endif %}{% if t.profile %} on {{ t.profile }}{% endif %}</small>
     {% if not t.done %}<span class="badge on"><span class="spinner" aria-hidden="true"></span>running&hellip;</span>
@@ -8,6 +7,7 @@
     {% elif rep %}<span class="badge {{ 'ok' if rep.status == 'succeeded' else 'bad' }}">{{ rep.status }}</span>{% endif %}</h2>
     {% if t.run_id is not none and t.profile and t.run_id is number %}<a class="btn ghost small" href="/runs/{{ t.run_id }}?profile={{ t.profile | urlencode }}">Open run {{ t.run_id }}</a>{% endif %}</div>
   {% if t.error %}<div class="msg err">{{ t.error }}</div>{% endif %}
+  {% if stats and (not t.done or stats.nodes) %}{% with sid = 'ftask-' ~ t.id, poll = '/flows/task/' ~ t.id ~ '/stats', stats_every = none if t.done else '1s' %}{% include "_run_stats.html" %}{% endwith %}{% endif %}
   {% if rep %}
     {% for e in rep.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
     {% if rep.status == 'stopped' %}<div class="msg warn">Stopped. Resume it from the Runs page; done tasks and loop iterations are skipped.</div>{% endif %}
@@ -20,7 +20,7 @@
       {% endfor %}</tbody>
     </table></div>
   {% else %}
-  <pre class="events">{% for e in events %}{{ e }}
-{% endfor %}</pre>
+  <details class="runlog" aria-live="off"{% if t.done %} open{% endif %}><summary>Log <small class="muted">last {{ events | length }} lines</small></summary>
+  <pre class="events"{% if not t.done %} hx-get="/flows/task/{{ t.id }}/log" hx-trigger="every 2s [this.closest('details').open]" hx-swap="innerHTML"{% endif %}>{% include "_run_log.html" %}</pre></details>
   {% endif %}
 </div>

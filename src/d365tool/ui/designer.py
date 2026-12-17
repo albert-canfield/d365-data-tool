@@ -17,7 +17,7 @@ from ruamel.yaml.comments import CommentedMap
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from d365tool.config import (
@@ -108,7 +108,16 @@ from d365tool.ui.preview import (
     preview_source,
     preview_table,
 )
-from d365tool.ui.tasks import Task, Tasks, dryrun_markdown, summary, text_hash
+from d365tool.ui.tasks import (
+    LOG_LINES,
+    Task,
+    Tasks,
+    control_state,
+    dryrun_markdown,
+    stats_view,
+    summary,
+    text_hash,
+)
 from d365tool.ui.workspace import DATA_SUFFIXES, PathError, Workspace
 
 SOURCE_MODELS: dict[str, type] = {
@@ -1365,16 +1374,43 @@ class Designer:
             rep=rep,
             sums=summary(rep) if rep else None,
             md=dryrun_markdown(rep) if rep and rep.dry_run else None,
-            events=t.events[-15:],
+            events=t.events[-LOG_LINES:],
+            stats=stats_view(t.stats, None, t.done),
             profile=t.profile,
             ref=t.ref,
         )
 
-    async def task(self, request: Request) -> Response:
+    def _task_of(self, request: Request) -> Task:
         t = self.tasks.get(request.path_params["task_id"])
         if t is None:
             raise HTTPException(404, "No such task")
-        return self.task_view(request, t)
+        return t
+
+    async def task(self, request: Request) -> Response:
+        return self.task_view(request, self._task_of(request))
+
+    async def task_stats(self, request: Request) -> Response:
+        """The Running stats panel of a task (polled every second), or its numbers as JSON
+        with `?format=json`. Once the task is done the whole card replaces itself."""
+        t = self._task_of(request)
+        done = t.done
+        state = None if done else await off_loop(control_state, t.profile, t.run_id)
+        stats = stats_view(t.stats, state, done)
+        if request.query_params.get("format") == "json":
+            return JSONResponse({"task": t.id, "done": done, "status": t.status, **stats})
+        if done:
+            resp = self.task_view(request, t)
+            resp.headers["HX-Retarget"] = f"#task-{t.id}"
+            resp.headers["HX-Reswap"] = "outerHTML"
+            return resp
+        return self.render(
+            request, "_run_stats.html", stats=stats, sid=f"task-{t.id}",
+            poll=f"/jobs/task/{t.id}/stats", stats_every="1s",
+        )  # fmt: skip
+
+    async def task_log(self, request: Request) -> Response:
+        t = self._task_of(request)
+        return self.render(request, "_run_log.html", events=t.events[-LOG_LINES:])
 
     async def yaml_view(self, request: Request) -> Response:
         """The old read-only YAML page: the Code view replaces it."""
@@ -1849,6 +1885,8 @@ class Designer:
             Route("/jobs/run", self.run, methods=["POST"]),
             Route("/jobs/run/confirm", self.run_confirm, methods=["POST"]),
             Route("/jobs/task/{task_id}", self.task),
+            Route("/jobs/task/{task_id}/stats", self.task_stats),
+            Route("/jobs/task/{task_id}/log", self.task_log),
             Route("/jobs/yaml", self.yaml_view),
             Route("/jobs/download", self.download),
             Route("/jobs/mapping", self.mapping, methods=["GET"]),
