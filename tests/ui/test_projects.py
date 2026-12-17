@@ -363,7 +363,9 @@ def test_import_into_a_chosen_folder_and_reimport(client, user_home, tmp_path, j
     job = dest / "load-prices.yaml"
     job.write_text(job.read_text(encoding="utf-8") + "# my note\n", encoding="utf-8")
     page = client.get(f"/jobs?project={e.id}").text
-    assert f"/projects/confirm-reimport?project={e.id}" in page and "Re-import" in page
+    assert ">SSIS</span>" in page
+    menu = client.get(f"/jobs/folders/menu?folder=@{e.id}").text
+    assert f"/projects/confirm-reimport?project={e.id}" in menu and "Re-import" in menu
     assert "Import " in client.get(f"/projects/confirm-reimport?project={e.id}").text
     r = client.post(f"/projects/reimport?project={e.id}", headers=H)
     assert r.status_code == 200, r.text

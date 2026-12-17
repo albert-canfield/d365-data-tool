@@ -1726,10 +1726,36 @@ html.compact .jf-item { padding-top: 2px; padding-bottom: 2px; }
 .jf-count { flex: 0 0 auto; font-size: 11.5px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
 .jf-flag { flex: 0 0 auto; }
 .jf-item .jf-cloud svg.i { width: 13px; height: 13px; color: var(--warn-fg); }
-.jf-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding: 4px;
-  margin: 2px 4px 6px calc(var(--d, 0) * 14px + 24px); background: var(--surface-2); border-radius: var(--r); }
-.jf-actions:not(:has(> :not([hidden]))) { display: none; }
-.jf-actions .btn.small, .jf-foot .btn.small { height: 26px; padding: 0 8px; font-size: 12px; }
+.jf-item .badge.jf-badge { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  height: 16px; padding: 0 5px; font-size: 10.5px; font-weight: 500; }
+.jf-menu { flex: 0 0 auto; margin-right: 2px; }
+.jf-menu > summary.btn.jf-cog { width: 24px; height: 24px; min-width: 0; padding: 0; color: var(--muted); transition: opacity .1s; }
+.jf-cog { opacity: 0; }
+.jf-menu > summary.jf-cog svg.i { width: 15px; height: 15px; }
+.jf-menu > summary.btn.jf-cog:hover, .jf-menu[open] > summary.btn.jf-cog { color: var(--fg); background: var(--surface-3); }
+.jf-row:hover .jf-cog, .jf-row:focus-within .jf-cog, .jf-row.sel .jf-cog, .jf-menu[open] > .jf-cog { opacity: 1; }
+@media (hover: none), (max-width: 759.98px) { .jf-row .jf-cog { opacity: 1; } }
+.jf-mlist { min-width: 15rem; max-width: calc(100vw - 16px); font-weight: 400; }
+.jf-mload { padding: 6px 8px; }
+.jf-mitems { display: flex; flex-direction: column; gap: 1px; }
+.jf-mitems .menu-link[hidden] { display: none; }
+.jf-mitems .menu-link.danger { color: var(--err-fg); background: none; }
+.jf-mitems .menu-link.danger:hover { background: var(--err-bg); }
+.jf-mitems .menu-link.danger svg.i { color: var(--err-fg); }
+.jf-mitems .menu-link[aria-disabled=true] { color: var(--muted); cursor: not-allowed; }
+.jf-mitems .menu-link[aria-disabled=true]:hover { background: none; }
+.jf-mitems .menu-link[aria-disabled=true] svg.i { color: var(--muted); }
+.jf-why { display: block; padding: 0 8px 6px 31px; color: var(--muted); font-size: 11.5px; line-height: 1.35; max-width: 17rem; }
+.jf-merr { margin: 4px; }
+.jf-panel { width: min(22rem, calc(100vw - 32px)); padding: 6px 8px 8px; }
+.jf-phead { display: flex; align-items: center; gap: 6px; margin-left: -4px; }
+.jf-phead strong { font-size: 13.5px; min-width: 0; overflow-wrap: anywhere; }
+.jf-panel.popform { display: flex; flex-direction: column; gap: 10px; }
+.jf-panel label { margin: 0; }
+.jf-panel .row { margin: 0; }
+.jf-panel code { overflow-wrap: anywhere; }
+svg.i.rot-back { transform: rotate(180deg); }
+.jf-foot .btn.small { height: 26px; padding: 0 8px; font-size: 12px; }
 .jf-foot { display: flex; flex-direction: column; gap: 2px; margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); }
 .jf-foot details.pop { display: block; }
 .jf-foot details.pop > summary { width: 100%; justify-content: flex-start; color: var(--fg-2); }

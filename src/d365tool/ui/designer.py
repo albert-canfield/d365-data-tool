@@ -486,6 +486,75 @@ class Designer:
             return await self.workspace(request, error=f"New folder: {e}")
         return self.redirect(request, jf.href(f"{ref}/{name}" if ref else name))
 
+    async def folder_menu(self, request: Request) -> Response:
+        """The cog menu of a folder in the panel, or one of its forms (`?panel=`)."""
+        from d365tool.ui import jobfolders as jf
+
+        q = request.query_params
+        try:
+            t = await off_loop(jf.target, self.ws, q.get("folder"))
+        except jf.FolderError as e:
+            return self.render(request, "_job_folder_menu.html", t=None, error=str(e))
+        why = await off_loop(jf.kept_because, self.ws, t.ref) if t.kind == "folder" else None
+        panels = {"root": ("new",), "project": ("new", "settings"), "folder": ("new", "rename")}
+        panel = q.get("panel")
+        if t.missing or panel not in panels[t.kind]:
+            panel = None
+        return self.render(
+            request,
+            "_job_folder_menu.html",
+            t=t,
+            why=why,
+            panel=panel,
+            error=None,
+            menu_url=self.url("/jobs/folders/menu", folder=t.ref),
+        )
+
+    async def rename_folder(self, request: Request) -> Response:
+        from d365tool.ui import jobfolders as jf
+
+        form = await self.form(request)
+        ref = jf.norm_ref(request.query_params.get("folder"))
+        try:
+            new = await asyncio.to_thread(jf.rename, self.ws, ref, str(form.get("name") or ""))
+        except (jf.FolderError, OSError) as e:
+            return await self.workspace(request, error=f"Rename folder: {e}")
+        return self.redirect(request, jf.href(new))
+
+    async def confirm_delete_folder(self, request: Request) -> Response:
+        from d365tool.ui import jobfolders as jf
+
+        ref = jf.norm_ref(request.query_params.get("folder"))
+        try:
+            t = await off_loop(jf.target, self.ws, ref)
+            why = await off_loop(jf.kept_because, self.ws, ref) if t.kind == "folder" else None
+        except jf.FolderError as e:
+            return self.ui.error(request, f"Delete folder: {e}")
+        if t.kind != "folder":
+            return self.ui.error(
+                request, f"{t.name} is a top folder; only folders inside one can be deleted."
+            )
+        if why:
+            return self.ui.error(request, f"{t.name} can't be deleted. {why}.")
+        return self.render(
+            request,
+            "_confirm.html",
+            message=f"Delete the empty folder {t.name}? It holds no jobs, flows or other files.",
+            action=self.url("/jobs/folders/delete", folder=ref),
+            label="Delete folder",
+        )
+
+    async def delete_folder(self, request: Request) -> Response:
+        from d365tool.ui import jobfolders as jf
+
+        await self.form(request)
+        ref = jf.norm_ref(request.query_params.get("folder"))
+        try:
+            up = await asyncio.to_thread(jf.delete_empty, self.ws, ref)
+        except (jf.FolderError, OSError) as e:
+            return self.redirect(request, jf.href(ref, error=f"Delete folder: {e}"))
+        return self.redirect(request, jf.href(up))
+
     def project_profile(self, project: str | None) -> str | None:
         from d365tool import projects
 
@@ -1944,6 +2013,10 @@ class Designer:
             Route("/jobs", self.workspace),
             Route("/jobs/new", self.new_job, methods=["POST"]),
             Route("/jobs/folders/new", self.new_folder, methods=["POST"]),
+            Route("/jobs/folders/menu", self.folder_menu),
+            Route("/jobs/folders/rename", self.rename_folder, methods=["POST"]),
+            Route("/jobs/folders/confirm-delete", self.confirm_delete_folder),
+            Route("/jobs/folders/delete", self.delete_folder, methods=["POST"]),
             Route("/jobs/duplicate", self.duplicate, methods=["POST"]),
             Route("/jobs/confirm-delete", self.confirm_delete),
             Route("/jobs/delete", self.delete, methods=["POST"]),
