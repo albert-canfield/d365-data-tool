@@ -29,6 +29,7 @@ from d365tool.jobs.flow_runner import (
     load_flow,
 )
 from d365tool.jobs.flow_validate import connection_kinds, validate_flow
+from d365tool.jobs.writesummary import flow_summary
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -161,6 +162,15 @@ def run(
             console.print(f"[red]error[/red] {escape(f.where)}: {escape(f.message)}")
         raise fail(f"{len(errors)} error(s) in flow {flow.flow}; nothing was run")
     if not dry_run and not local_only and not yes:
+        writes = flow_summary(
+            flow,
+            base,
+            profile or (environment.profile if environment else None) or flow.profile,
+            override=profile,
+        )
+        console.print(writes.text(), soft_wrap=True, markup=False, highlight=False)
+        if writes.problems:
+            raise fail("nothing was run")
         typer.confirm(
             f"Run flow '{flow.flow}' for real"
             + (f" in environment '{env}'" if env else "")

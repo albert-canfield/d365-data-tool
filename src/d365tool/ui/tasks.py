@@ -41,6 +41,9 @@ class Task:
     thread: threading.Thread | None = None
     # The run's id in the profile store once it started (pause / stop / events use it).
     run_id: int | None = None
+    # What ran, for the write confirmation after a plan.
+    job: Job | None = None
+    profile_config: Profile | None = None
 
     @property
     def done(self) -> bool:
@@ -99,6 +102,8 @@ class Tasks:
                 job_name=job.job,
                 profile=profile_name,
                 text_hash=text_hash(text),
+                job=job,
+                profile_config=profile,
             )
             self._tasks[task.id] = task
             self._prune()

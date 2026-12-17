@@ -1,12 +1,15 @@
 {% from "_ui.html" import icon %}
 {% set cq = 'profile=' ~ (profile | urlencode) %}
 {% set cdests = rep.destinations | selectattr('change_file') | list %}
+{% if rep.dry_run %}{% set chead, cnote, cbadge = 'Proposed changes', 'proposed changes, nothing was written', 'dry' %}
+{% elif rep.local_only %}{% set chead, cnote, cbadge = 'Change files', 'what would have been sent; nothing reached the environment', 'local' %}
+{% else %}{% set chead, cnote, cbadge = 'Changes sent', 'changes sent, with each row’s result', 'ok' %}{% endif %}
 <div class="changefiles">
-  <h3>Change files <small class="muted">what would have been sent; nothing reached the environment</small></h3>
+  <h3>{{ chead }} <small class="muted">{{ cnote }}</small></h3>
   {% if cdests %}
   <ul class="postlist">
   {% for d in cdests %}
-    <li><span class="badge local">{{ d.change_rows }} row{{ '' if d.change_rows == 1 else 's' }}</span>
+    <li><span class="badge {{ cbadge }}">{{ d.change_rows }} row{{ '' if d.change_rows == 1 else 's' }}</span>
       <a href="/runs/{{ rep.run_id }}/changes/{{ d.index }}?{{ cq }}" download title="Download">{{ icon('download') }} {{ d.label }}</a>
       <code>{{ d.change_file }}</code></li>
     {% if d.rejected_file %}

@@ -57,7 +57,7 @@
 </div>
 {% endif %}
 
-{% if report and report.local_only and not report.dry_run %}
+{% if report and report.change_files %}
 <div class="card">{% with rep = report %}{% include "_change_files.html" %}{% endwith %}</div>
 {% endif %}
 

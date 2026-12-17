@@ -81,6 +81,7 @@ from d365tool.jobs.validate import (
     explain_step,
     validate_job,
 )
+from d365tool.jobs.writesummary import plan_summary
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, UnknownEntityError
 from d365tool.query_runner import explain_query
@@ -1358,6 +1359,9 @@ class Designer:
 
     def task_view(self, request: Request, t: Task) -> Response:
         rep = t.report
+        writes = None
+        if t.kind == "plan" and t.status == "done" and rep is not None and t.job is not None:
+            writes = plan_summary(t.job, rep, t.profile, t.profile_config)
         return self.render(
             request,
             "_task.html",
@@ -1368,6 +1372,7 @@ class Designer:
             events=t.events[-15:],
             profile=t.profile,
             ref=t.ref,
+            writes=writes,
         )
 
     async def task(self, request: Request) -> Response:

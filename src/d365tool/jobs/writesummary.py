@@ -1,0 +1,274 @@
+"""What a real run will write, and where: the summary a write confirmation shows.
+
+    This run will write to Dataverse:
+     • account: 1,234 updates, 5 creates — environment contoso-uat.crm.dynamics.com, profile uat
+
+A job's summary comes from its dry run's report (planned counts by action); a flow has no
+plan, so its summary lists each job task's enabled destinations with their action. Lines
+are grouped by the environment they write to (a destination's `profile:` override, else the
+job's profile). A profile that doesn't allow writes (or isn't configured) is a `problem`:
+the run would be refused, so it isn't offered.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+
+from d365tool.config import ConfigError, Profile
+from d365tool.jobs.models import DataverseDestination, Job, ODataDestination
+
+if TYPE_CHECKING:
+    from d365tool.jobs.runner import JobReport
+
+# Profile name -> (resolved name, profile), or None when there is no such profile.
+Resolve = Callable[[str], tuple[str, Profile] | None]
+KINDS = {"dataverse": "Dataverse", "fo": "Finance & Operations", "bc": "Business Central"}
+
+
+@dataclass
+class WriteLine:
+    table: str
+    what: str
+    kind: str = ""
+    profile: str = ""
+    where: str = ""
+    # Flow job task path.
+    task: str = ""
+    # False: listed for information only (a task that writes local files only, ...).
+    writes: bool = True
+
+    def text(self) -> str:
+        if not self.writes:
+            return f"task {self.task}: {self.what}" if self.task else self.what
+        out = f"{self.table}: {self.what}"
+        if self.task:
+            out += f" (task {self.task})"
+        return out + (f" — {self.where}" if self.where else "")
+
+
+@dataclass
+class WriteSummary:
+    lines: list[WriteLine] = field(default_factory=list)
+    # Why a real run would be refused (read-only or unknown profiles).
+    problems: list[str] = field(default_factory=list)
+    # Profiles that need writes switched on.
+    read_only: list[str] = field(default_factory=list)
+
+    @property
+    def writes(self) -> list[WriteLine]:
+        return [x for x in self.lines if x.writes]
+
+    @property
+    def kinds(self) -> list[str]:
+        return list(dict.fromkeys(x.kind for x in self.writes if x.kind))
+
+    def headline(self) -> str:
+        if not self.writes:
+            return "This run writes nothing to Dataverse, Finance & Operations or Business Central."
+        return f"This run will write to {_join(self.kinds)}:"
+
+    def text(self) -> str:
+        out = [self.headline(), *(f" • {x.text()}" for x in self.lines)]
+        return "\n".join(out + self.problems)
+
+    def _add(self, line: WriteLine, prof: Profile | None) -> None:
+        self.lines.append(line)
+        if not line.writes or not line.profile:
+            return
+        if prof is None:
+            msg = f"Profile '{line.profile}' is not configured."
+        elif not prof.allow_writes:
+            if line.profile in self.read_only:
+                return
+            self.read_only.append(line.profile)
+            msg = (
+                f"Profile '{line.profile}' is read-only; switch writes on first: "
+                f"d365 profile set {line.profile} --allow-writes"
+            )
+        else:
+            return
+        if msg not in self.problems:
+            self.problems.append(msg)
+
+    def _group(self) -> WriteSummary:
+        """Lines that write grouped by environment (first seen first), notes after."""
+        order = {w: i for i, w in reversed(list(enumerate(x.where for x in self.writes)))}
+        self.lines = sorted(self.writes, key=lambda x: order[x.where]) + [
+            x for x in self.lines if not x.writes
+        ]
+        return self
+
+
+def configured(name: str) -> tuple[str, Profile] | None:
+    from d365tool.config import get_profile
+
+    try:
+        return get_profile(name)
+    except ConfigError:
+        return None
+
+
+def environment(profile_name: str, profile: Profile | None) -> str:
+    """`environment <name> (<host>), profile <profile>` (the name only when the profile has
+    one, e.g. a Business Central environment)."""
+    if profile is None:
+        return f"profile {profile_name} (not configured)"
+    host = urlparse(profile.url).hostname or profile.url
+    name = f"{profile.environment} ({host})" if profile.environment else host
+    return f"environment {name}, profile {profile_name}"
+
+
+def counts_text(counts: dict[str, int]) -> str:
+    """`1,234 updates, 5 creates`."""
+    return ", ".join(f"{n:,} {op}{'' if n == 1 else 's'}" for op, n in counts.items() if n)
+
+
+def _join(items: list[str]) -> str:
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+class _Profiles:
+    def __init__(self, profile_name: str, profile: Profile | None, resolve: Resolve) -> None:
+        self.default = (profile_name, profile)
+        self.resolve = resolve
+        self.seen: dict[str, tuple[str, Profile | None]] = {}
+
+    def get(self, name: str | None) -> tuple[str, Profile | None]:
+        if not name or name.lower() == self.default[0].lower():
+            return self.default
+        key = name.lower()
+        if key not in self.seen:
+            got = self.resolve(name)
+            self.seen[key] = got if got is not None else (name, None)
+        return self.seen[key]
+
+
+def _kind(d: Any) -> str | None:
+    if isinstance(d, DataverseDestination):
+        return KINDS["dataverse"]
+    if isinstance(d, ODataDestination):
+        return KINDS.get(d.type)
+    return None
+
+
+def plan_summary(
+    job: Job,
+    report: JobReport,
+    profile_name: str,
+    profile: Profile | None,
+    resolve: Resolve = configured,
+) -> WriteSummary:
+    """From a dry run's report: one line per destination that plans writes, with its
+    planned counts by action."""
+    out = WriteSummary()
+    profiles = _Profiles(profile_name, profile, resolve)
+    for d in report.destinations:
+        dest = job.destinations[d.index] if 0 <= d.index < len(job.destinations) else None
+        kind = _kind(dest) if dest is not None else KINDS.get(d.type)
+        counts = {k: v for k, v in d.counts.items() if v}
+        if kind is None or not counts or (dest is not None and not dest.enabled):
+            continue
+        pname, prof = profiles.get(getattr(dest, "profile", None))
+        line = WriteLine(
+            table=d.target,
+            what=counts_text(counts),
+            kind=kind,
+            profile=pname,
+            where=environment(pname, prof),
+        )
+        out._add(line, prof)
+    return out._group()
+
+
+def job_summary(
+    job: Job,
+    profile_name: str,
+    profile: Profile | None,
+    resolve: Resolve = configured,
+    task: str = "",
+    out: WriteSummary | None = None,
+) -> WriteSummary:
+    """Without a plan: each enabled Dataverse / F&O / Business Central destination with its
+    action."""
+    out = out if out is not None else WriteSummary()
+    profiles = _Profiles(profile_name, profile, resolve)
+    for d in job.destinations:
+        kind = _kind(d)
+        if kind is None or not d.enabled:
+            continue
+        pname, prof = profiles.get(d.profile)
+        table = d.entity
+        line = WriteLine(
+            table=table,
+            what=d.action,
+            kind=kind,
+            profile=pname,
+            where=environment(pname, prof),
+            task=task,
+        )
+        out._add(line, prof)
+    return out
+
+
+def flow_summary(
+    flow: Any,
+    base_dir: Path,
+    flow_profile: str | None,
+    *,
+    override: str | None = None,
+    local_only: bool = False,
+    resolve: Resolve = configured,
+    load: Callable[[Path], Job] | None = None,
+) -> WriteSummary:
+    """Each enabled job task's writes, as the flow would run them: the job's profile is
+    `override` (`--profile`), else the task's, the job's own, then the flow's."""
+    from d365tool.jobs.flow_models import JobTask, walk
+    from d365tool.jobs.validate import PLACEHOLDER_PROFILE
+
+    if load is None:
+        from d365tool.jobs import load_job as load
+    out = WriteSummary()
+    off: list[str] = []
+    for path, t in walk(flow.tasks):
+        if any(path.startswith(p + "/") for p in off):
+            continue
+        if not t.enabled:
+            off.append(path)
+            continue
+        if not isinstance(t, JobTask):
+            continue
+
+        def note(what: str, path: str = path) -> None:
+            out.lines.append(WriteLine(table="", what=what, task=path, writes=False))
+
+        if t.dry_run:
+            note("dry run only, nothing written")
+            continue
+        if "{" in t.job:
+            note(f"job file {t.job} is chosen when the flow runs; its writes aren't listed")
+            continue
+        try:
+            job = load(base_dir / t.job)
+        except Exception as e:  # noqa: BLE001 - listed, the run reports it properly
+            note(f"can't read {t.job}: {e}")
+            continue
+        if local_only or job.local_only:
+            note("local files only")
+            continue
+        jp = (job.profile or "").strip()
+        name = override or t.profile or (jp if jp and jp != PLACEHOLDER_PROFILE else None)
+        name = name or flow_profile
+        if not name:
+            if any(_kind(d) and d.enabled for d in job.destinations):
+                note("no profile to write to")
+            continue
+        got = resolve(name)
+        pname, prof = got if got is not None else (name, None)
+        job_summary(job, pname, prof, resolve, task=path, out=out)
+    return out._group()

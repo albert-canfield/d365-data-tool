@@ -24,6 +24,7 @@ from d365tool.jobs.runner import (
     run_job,
 )
 from d365tool.jobs.validate import PLACEHOLDER_PROFILE, Finding, validate_job
+from d365tool.jobs.writesummary import WriteSummary, job_summary, plan_summary
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, UnknownEntityError
 from d365tool.store import open_store
@@ -216,6 +217,7 @@ def run(
         if dry_run:
             raise fail("--resume continues a real run; it can't be a --dry-run")
         if not yes and not local:
+            _print_writes(job_summary(job, name, prof))
             typer.confirm(
                 f"Continue run {resume} of job '{job.job}' on profile '{name}' (writes)?",
                 abort=True,
@@ -257,6 +259,10 @@ def run(
     totals = rep.totals()
     summary = ", ".join(f"{k} {v}" for k, v in totals.items() if v) or "nothing"
     if not yes:
+        writes = plan_summary(job, rep, name, prof)
+        _print_writes(writes)
+        if writes.problems:
+            raise fail("nothing was written")
         typer.confirm(
             f"Dry run planned: {summary}. Run job '{job.job}' for real on profile '{name}'?",
             abort=True,
@@ -268,6 +274,11 @@ def run(
         raise fail(f"Refused: {e}") from None
     print_report(rep, console)
     raise typer.Exit(_exit(rep))
+
+
+def _print_writes(writes: WriteSummary) -> None:
+    """What a real run will write and where, before asking to go ahead."""
+    console.print(writes.text(), soft_wrap=True, markup=False, highlight=False)
 
 
 def _explain(job: Job, base: Path, vars: dict[str, Any]) -> None:

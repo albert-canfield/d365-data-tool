@@ -68,8 +68,11 @@ job.todo:
           reason: Uses a function with no equivalent here
           original: 'FirstName + " " + LastName'
 job.local_only: On never writes to the environment; its Dataverse destinations write change files (CSV) instead.
+job.change_files:
+  text: On writes a change file (CSV) per Dataverse, F&O and Business Central destination on every run.
+  format: true or false. A dry run writes the proposed changes, a real run what was sent with each row's result.
 job.changes_folder:
-  text: Folder for the change files of a local-only run, relative to the job file (default ./output/changes).
+  text: Folder for change files (local-only runs, change_files), relative to the job file (default ./output/changes).
   format: A folder path; created when missing.
   examples:
     - ./output/changes

@@ -537,6 +537,10 @@ dl.keys dd { margin: 0; color: var(--fg); text-align: right; }
 .confirm[role=alertdialog] p { margin: 0 0 var(--s3); }
 .confirm[role=alertdialog] .row { justify-content: flex-end; margin: var(--s4) 0 0; flex-direction: row-reverse; }
 .confirm[role=alertdialog] label input { margin-top: 6px; }
+.confirm .writesum { white-space: normal; }
+.confirm .writesum p { margin: 0 0 var(--s2); }
+.confirm ul.writes { margin: 0 0 var(--s3); padding-left: 1.2em; }
+.confirm ul.writes li { margin: 2px 0; }
 
 /* loading */
 .spinner { display: inline-block; width: .9em; height: .9em; border: 2px solid var(--line-strong); border-top-color: var(--accent);
