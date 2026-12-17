@@ -107,6 +107,7 @@
       {% if not op.data.sources and not op.data.steps and not op.data.destinations %}
       <p class="dag-empty">This job is empty. Add a source from the palette, or use <a href="/wizard{{ '?profile=' ~ (profile | urlencode) if profile }}">New load</a>.</p>{% endif %}
     </div>
+    <div class="handle y dock-handle" role="separator" tabindex="0" aria-label="Resize the bottom panel" title="Drag to resize the bottom panel" data-pane="#dock" data-side="after" data-var-y="--dock-h" data-key="designer-dock"></div>
     <section class="card dock{{ '' if nproblems or task else ' collapsed' }}" id="dock" aria-label="Problems and output"{% if nproblems or task %} data-keep-open="1"{% endif %}>
       <div class="dock-head">
         <div class="tabs" role="tablist" aria-label="Problems and output">

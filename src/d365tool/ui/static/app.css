@@ -753,6 +753,11 @@ html.pal-collapsed .dpalette { display: none; }
   backdrop-filter: blur(6px); border-top: 1px solid var(--line); }
 .sticky-actions .spacer { flex: 1 1 auto; }
 .dock { flex: 0 1 auto; max-height: 42%; margin: 0; padding: 0; display: flex; flex-direction: column; }
+/* the bar between the diagram and the bottom panel: thinner, with less room than the side one */
+.dcanvas > .dock-handle { height: 6px; margin-block: -5px; }
+.dcanvas > .dock-handle::before { height: 2px; }
+.dcanvas > .dock-handle:has(+ .dock.collapsed) { display: none; }
+.dcanvas[style*="--dock-h"] > .dock:not(.collapsed) { flex: 0 0 var(--dock-h); max-height: none; min-height: 0; }
 .dock.collapsed > .dock-body { display: none; }
 .dock-head { display: flex; align-items: center; gap: 4px; padding: 0 6px 0 4px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
 .dock.collapsed .dock-head { border-bottom: 0; }
