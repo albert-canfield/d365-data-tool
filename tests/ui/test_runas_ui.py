@@ -180,9 +180,14 @@ def test_connection_test_shows_both_identities(client):
         router.get(BASE + f"systemusers({ME})").respond(200, json={"fullname": "Ana Lopez"})
         router.get(BASE + f"businessunits({TEAM})").respond(200, json={"name": "Contoso"})
         router.get(BASE + f"organizations({TEAM})").respond(200, json={"name": "Contoso"})
+        probe = router.get(BASE + f"systemusers({APP})").respond(200, json={"systemuserid": APP})
         r = client.post("/connections/dev/test", headers=H)
         sent = [c.request.headers.get("CallerObjectId") for c in who.calls]
-    assert sent == [None, OID]
+        probed = [c.request.headers.get("CallerObjectId") for c in probe.calls]
+    # WhoAmI answers for the signed-in user whatever the caller headers say, so only the
+    # probe read is sent as the Run as user.
+    assert sent == [None]
+    assert probed == [OID]
     assert "Connected as <strong>Ana Lopez</strong>" in r.text
     assert "Acting as <strong>Integration - Data Tools</strong>" in r.text
 

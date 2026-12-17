@@ -37,9 +37,11 @@ async def _test(profile: Any) -> dict[str, str | None]:
         except DataverseError:
             pass  # lookups are cosmetic; WhoAmI already proved the connection
         if profile.impersonate is not None:
-            # A request as the Run as user shows the signed-in user may act for it.
-            acting = await client.whoami()
-            info["acting_as"] = f"{profile.impersonate.label} ({acting.get('UserId')})"
+            # WhoAmI always answers for the signed-in user, so probe with a read that
+            # Dataverse refuses when the caller can't act for the Run as user.
+            ra = profile.impersonate
+            await client.get(f"systemusers({ra.id})", {"$select": "systemuserid"})
+            info["acting_as"] = f"{ra.label} ({ra.id})"
         return info
 
 

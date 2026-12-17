@@ -592,10 +592,12 @@ async def _whoami_info(factory: ClientFactory, prof: Profile) -> dict[str, str |
         except DataverseError:
             pass
         if prof.impersonate is not None:
-            # A request as the Run as user shows the signed-in user may act for it.
-            acting = await client.whoami()
-            info["acting_as"] = prof.impersonate.label
-            info["acting_as_id"] = acting.get("UserId")
+            # WhoAmI always answers for the signed-in user, so probe with a read that
+            # Dataverse refuses when the caller can't act for the Run as user.
+            ra = prof.impersonate
+            await client.get(f"systemusers({ra.id})", {"$select": "systemuserid"})
+            info["acting_as"] = ra.label
+            info["acting_as_id"] = ra.id
         return info
 
 
