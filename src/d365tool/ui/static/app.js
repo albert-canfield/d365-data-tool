@@ -502,6 +502,10 @@
     var trigger = d.querySelector(":scope > summary");
     if (!list || !trigger) return;
     list.classList.add("floating");
+    /* A filter or transform on an ancestor (the top bar's blur) moves the origin of
+       position: fixed away from the viewport; measure it and place against it. */
+    list.style.left = list.style.top = "0px";
+    var o = list.getBoundingClientRect();
     var r = trigger.getBoundingClientRect();
     var w = list.offsetWidth, h = list.offsetHeight;
     var vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
@@ -512,8 +516,8 @@
     var top = r.bottom + GAP;
     if (top + h > vh - MARGIN && r.top - GAP - h >= MARGIN) top = r.top - GAP - h;
     top = Math.max(MARGIN, Math.min(top, vh - h - MARGIN));
-    list.style.left = left + "px";
-    list.style.top = top + "px";
+    list.style.left = left - o.left + "px";
+    list.style.top = top - o.top + "px";
   }
   function reset(d) {
     var list = bodyOf(d);
