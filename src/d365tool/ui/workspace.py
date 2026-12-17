@@ -343,16 +343,28 @@ class Workspace:
         return self.ref(path)
 
     def duplicate(self, ref: str, name: str) -> str:
+        """Copy a job or a flow next to the original (so a flow's task paths still work)."""
         src = self.resolve(ref)
+        flow = src.name.lower().endswith((".flow.yaml", ".flow.yml"))
         folder = "" if self.is_draft(ref) else ref.rpartition("/")[0]
         new_ref = self.job_ref_for(name)
+        if flow:
+            new_ref = new_ref.removesuffix(".yaml").removesuffix(".flow") + ".flow.yaml"
         new_ref = f"{folder}/{new_ref}" if folder else new_ref
         dst = self.resolve(new_ref)
         if dst.exists():
             raise PathError(f"{new_ref} already exists")
         doc = JobDocument.open(src)
-        doc.doc["job"] = name.strip()
-        doc.save(dst, backup=False)
+        doc.doc["flow" if flow else "job"] = name.strip()
+        if not flow:
+            doc.save(dst, backup=False)
+            return self.ref(dst)
+        from d365tool.jobs.flow_runner import load_flow
+        from d365tool.jobs.io import write_text_atomic
+
+        text = doc.text()
+        load_flow(text)
+        write_text_atomic(dst, text, backup=False)
         return self.ref(dst)
 
     def delete(self, ref: str) -> None:

@@ -422,6 +422,25 @@ def test_duplicate_and_delete_stay_in_the_folder(client, tree):
     assert r.status_code == 204 and r.headers["hx-redirect"] == "/jobs?folder=Fabrikam"
 
 
+def test_duplicate_a_flow_next_to_it(client, tree):
+    page = client.get("/jobs?folder=Fabrikam/Spring%20prices").text
+    assert 'action="/jobs/duplicate?job=Fabrikam/Spring%20prices/run-all.flow.yaml"' in page
+    r = client.post(
+        "/jobs/duplicate?job=Fabrikam/Spring%20prices/run-all.flow.yaml",
+        data={"csrf": TOKEN, "name": "run-all copy"},
+        headers=HX,
+    )
+    copy = tree / "Fabrikam" / "Spring prices" / "run-all-copy.flow.yaml"
+    assert r.status_code == 204 and copy.read_text().startswith("flow: run-all copy")
+    assert r.headers["hx-redirect"].startswith("/flows/edit?flow=Fabrikam")
+    again = client.post(
+        "/jobs/duplicate?job=Fabrikam/Spring%20prices/run-all.flow.yaml",
+        data={"csrf": TOKEN, "name": "run-all copy"},
+        headers=HX,
+    )
+    assert "already exists" in again.text
+
+
 def test_cloud_only_folder_has_a_badge(client, tree, monkeypatch):
     write(tree, "Cloudy/later.yaml", job("later"))
     pretend_dataless(monkeypatch, {tree / "Cloudy"})

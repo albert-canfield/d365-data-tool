@@ -113,14 +113,14 @@
     <td data-label="{{ 'Path' if deep else 'File' }}"><code class="muted">{{ rel }}</code></td>
     <td class="actions" id="act-{{ loop.index }}">
       <a class="btn secondary small" href="{{ edit }}">{{ icon('pencil') }} Open</a>
-      {% if e.kind == 'job' %}<details class="pop pop-wide pop-float"><summary class="btn ghost small" title="Duplicate">{{ icon('copy') }}<span class="sr-only">Duplicate</span></summary>
+      <details class="pop pop-wide pop-float"><summary class="btn ghost small" title="Duplicate">{{ icon('copy') }}<span class="sr-only">Duplicate</span></summary>
         <form method="post" action="/jobs/duplicate?job={{ e.ref | urlencode }}" class="popform">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <label>Name of the copy <input name="name" required value="{{ e.name }}-copy" aria-label="Name of the copy"></label>
           <small class="help">Saved next to the original.</small>
           <div class="row"><button type="submit" class="small">Duplicate</button></div>
         </form>
-      </details>{% endif %}
+      </details>
       <button class="ghost small icon-only" title="Delete" aria-label="Delete {{ e.name }}" hx-get="/jobs/confirm-delete?job={{ e.ref | urlencode }}" hx-target="#confirm-{{ loop.index }}">{{ icon('trash') }}</button>
       <div id="confirm-{{ loop.index }}"></div>
     </td>

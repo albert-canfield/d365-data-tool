@@ -594,6 +594,8 @@ class Designer:
             new = self.ws.duplicate(ref, str(form.get("name") or "").strip())
         except (PathError, ValidationError, ValueError) as e:
             return await self.workspace(request, error="; ".join(validation_messages(e)))
+        if new.endswith((".flow.yaml", ".flow.yml")):
+            return self.redirect(request, self.url("/flows/edit", flow=new))
         return self.redirect(request, self.url("/jobs/edit", job=new))
 
     async def confirm_delete(self, request: Request) -> Response:
