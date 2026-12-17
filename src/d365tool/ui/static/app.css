@@ -1183,6 +1183,7 @@ a.badge:hover { text-decoration: none; filter: brightness(.97); }
 
 /* runs */
 .ok-text { color: var(--ok-fg); }
+.warn-text { color: var(--warn-fg); }
 @media (min-width: 760px) {
   body.fill .runs-live { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--gap); }
   body.fill .runs-live > * { margin-top: 0; margin-bottom: 0; }

@@ -276,6 +276,42 @@ def test_run_detail_checks_reconciliation_and_accounting(client, tmp_path):
     assert "check failed" in t and "Resume from checkpoint" in t
 
 
+def test_run_detail_shows_rows_not_used(client, tmp_path):
+    rep = json.loads(json.dumps(REPORT))
+    rep["row_usage"] = {
+        "lines": {"read": 5, "reached": 5, "unused": 0, "key": "x_lineid", "flagged": False,
+                  "expect_unused": False, "note": ""},
+        "frozen_lines": {"read": 26, "reached": 0, "unused": 26, "key": "x_lineid",
+                         "flagged": True, "expect_unused": False, "note": ""},
+        "products": {"read": 40, "reached": 3, "unused": 37, "key": "productid",
+                     "flagged": False, "expect_unused": True, "note": ""},
+        "idle": {"read": 2, "reached": None, "unused": None, "key": None, "flagged": False,
+                 "expect_unused": False, "note": "no destination reads it"},
+    }  # fmt: skip
+    rep["review_file"] = "review.xlsx"
+    rid = job_run_with_report(tmp_path, rep)
+    log_dir = tmp_path / "logs" / "contoso-accounts" / "1"
+    (log_dir / "review.xlsx").write_bytes(b"")
+    unused = [["frozen_lines", 26, 0, 26, "Warning: check the steps that read it"]]
+    preview = {
+        "mode": "Dry run: nothing was written",
+        "summary": {
+            "columns": ["Destination"],
+            "rows": [],
+            "unused": {"columns": [], "rows": unused, "flagged": ["frozen_lines"]},
+        },
+        "sheets": [],
+    }
+    (log_dir / "review.json").write_text(json.dumps(preview), encoding="utf-8")
+    t = client.get(f"/runs/{rid}?profile=dev").text
+    card = t.split("Rows not used", 1)[1].split("</table>", 1)[0]
+    assert "1 source flagged" in card and "expect_unused: true" in card
+    assert card.index("frozen_lines") < card.index("<td>lines")
+    assert "expected (expect_unused)" in card and "idle" not in card
+    # The review workbook's preview names the flagged source too.
+    assert "<strong>frozen_lines</strong> 0 of 26 rows reached an output" in t
+
+
 def test_reconciliation_failure_shows_cross(client, tmp_path):
     rep = json.loads(json.dumps(REPORT))
     rep["destinations"][0]["reconciled"] = False

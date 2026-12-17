@@ -84,6 +84,16 @@ job.changes_folder:
 job.compare:
   text: On (the default), dry runs show each record's current values beside the new ones.
   format: true or false. false skips reading the current records, for speed on big loads.
+job.unused_rows:
+  text: Sources whose rows reached no output give a warning, an error or nothing.
+  format: warn (the default), error (the run fails, so a dry run doesn't go on) or ignore (not checked).
+  docs: /help/running-safely#rows-not-used
+job.unused_rows_share:
+  text: Flag a source when at least this share of its rows reached no output.
+  format: A number above 0 up to 1. 1 (the default) flags only sources none of whose rows did.
+  examples:
+    - 1
+    - 0.5
 job.checks:
   text: Checks on any table, run as soon as the table exists.
   format: A YAML list like a table's checks, with `table:` naming the table checked.
@@ -219,6 +229,15 @@ source.columns:
   format: One column name per line.
   examples:
     - [accountnumber, name, emailaddress1]
+source.expect_unused:
+  text: On for a lookup or reference table, whose rows aren't all meant to reach an output.
+  format: true or false. On, the run doesn't flag this source's rows that reach no destination.
+  docs: /help/running-safely#rows-not-used
+source.dataverse.columns:
+  text: The staged table's column order; columns the query returns but not listed follow.
+  format: One column name per line, as the job names them (linked ones as alias.attribute).
+  examples:
+    - [accountid, name, primarycontact.fullname]
 source.csv.columns:
   text: Expected column names, to check the file; empty accepts any.
   format: One column name per line.
@@ -496,6 +515,11 @@ destination.columns:
   format: One output = input per line; empty writes every column.
   examples:
     - {Account number: accountnumber, Name: name, Email: emailaddress1}
+destination.review_columns:
+  text: Input columns shown beside the key in the change file and review workbook; not written.
+  format: One input column name per line.
+  examples:
+    - [product, customer_id, cohort]
 destination.dataverse.entity: Table to write, by logical name.
 destination.dataverse.action: What to do with each row.
 destination.dataverse.columns:

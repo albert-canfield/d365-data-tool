@@ -43,8 +43,8 @@ Every dry run keeps a trail of what it would do, whatever the job says:
 
   | Sheet | What it holds |
   |---|---|
-  | **Summary** | The run, job, environment URL and profile, dry or real, when it started; then one line per destination: table, sheet, planned counts by action, changed, unchanged and rejected rows, and the change file names. |
-  | **One per destination**, named after its table | `action`, the key column(s), then each column's `(was)` and `(will be)` side by side, then `changed` and `note`. A value that changes is shaded. The header row is frozen and filtered. Past Excel's 1,048,575 rows a destination continues on `<table> (2)`. |
+  | **Summary** | The run, job, environment URL and profile, dry or real, when it started; then one line per destination: table, sheet, planned counts by action, changed, unchanged and rejected rows, and the change file names; then **Rows not used**: per source, the rows read and how many reached an output, flagged sources first (see [Rows not used](#rows-not-used)). |
+  | **One per destination**, named after its table | `action`, the key column(s), the destination's [review columns](/help/jobs#review-columns) when it has any, then each column's `(was)` and `(will be)` side by side, then `changed` and `note`. A value that changes is shaded. The header row is frozen and filtered. Past Excel's 1,048,575 rows a destination continues on `<table> (2)`. |
   | **Rejected** | The rows that would not be sent, with the code and reason, when there are any. |
 
   A flow's dry run makes one workbook in the flow's run folder for all its job tasks (the Summary lists job, destination and table); each job run still has its own.
@@ -218,6 +218,36 @@ destinations:
 `count` checks that every written record id exists (using FetchXML aggregate requests); `sample` reads that many written records by id and compares the written values. `severity` (`error` by default, or `warn`) says whether a mismatch fails the run.
 
 Every write run keeps a folder of files: `operations.csv` (one row per record: what was done and the outcome), `rejected.csv` (rows that failed, in a shape you can fix and run again), `summary.csv` and a readable `run.log`.
+
+## Rows not used {#rows-not-used}
+
+Reconciliation counts the rows a destination was given. It can't see rows that never got there: a source whose rows a step dropped (a join on a column that shifted, a filter that was too strict) looks like a smaller load, not an error. So after every run, dry or real, each source's rows are traced to the destinations:
+
+- A source's rows are traced by an id: the Dataverse primary id when the source has it, else the first column whose values are all distinct GUIDs, else the first distinct, never-empty column named like a key (`...id`, `..._key`, `...code`).
+- A row **reached an output** when its id is in the input table of a destination that reads the source (through the steps), after that destination's `when:`. A GUID is found under any column name, so renaming the id in a step is fine; other ids only under their own name.
+- A source whose id doesn't reach any destination's input at all (no matching value and no column of that name) is "not measured", as is one with no id column; nothing is said about it. Disabled destinations don't count.
+
+A source whose rows were read but none reached an output is flagged: `source frozen_lines: 26 rows read, 0 reached an output`. The run report (`report.json`, the terminal, `dryrun.md`), the run's page and the review workbook's Summary show every source's counts, flagged ones first.
+
+| Job setting | Does |
+|---|---|
+| `unused_rows: warn` | The default: a flagged source is a warning. |
+| `unused_rows: error` | A flagged source fails the run, so a dry run doesn't go on to a real one. |
+| `unused_rows: ignore` | Not checked. |
+| `unused_rows_share: 0.5` | Flag a source when at least this share of its rows reached no output (default `1`: only when none did). |
+
+A lookup or reference source (a full product list, a CSV of rules, a code list) is not meant to have every row used: give it `expect_unused: true` and it is shown but never flagged (see [Jobs](/help/jobs#expect-unused)).
+
+```yaml
+job: order-line-status
+unused_rows: error        # a dry run that loses a source's rows stops here
+unused_rows_share: 0.5
+sources:
+  lines: {type: dataverse, fetchxml: ...}
+  rules: {type: csv, path: ./rules.csv, expect_unused: true}
+```
+
+The usual cause is SQL that combines tables by position; see [UNION and `*`](/help/jobs#union-columns).
 
 ## Rejected rows {#rejected}
 

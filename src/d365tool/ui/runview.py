@@ -432,6 +432,17 @@ def job_accounting(report: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def row_usage(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per source, how many of its rows reached an output (`JobReport.row_usage`), flagged
+    sources first; sources no destination reads are left out."""
+    out = [
+        {"source": name, **e}
+        for name, e in (report.get("row_usage") or {}).items()
+        if e.get("note") != "no destination reads it"
+    ]
+    return sorted(out, key=lambda e: not e.get("flagged"))
+
+
 def reconciled_flag(report: dict[str, Any] | None, detail: dict[str, Any]) -> bool | None:
     if report is not None:
         flags = [d.get("reconciled") for d in report.get("destinations") or []]
@@ -478,6 +489,7 @@ def detail_context(
         ctx.update(stats_context(store, run, ctl, view))
     checks: list[dict[str, Any]] = []
     accounting: list[dict[str, Any]] = []
+    usage: list[dict[str, Any]] = []
     tasks: list[dict[str, Any]] = []
     entries: list[dict[str, Any]] = []
     if run["kind"] == "job":
@@ -485,6 +497,7 @@ def detail_context(
         if report is not None and report.get("status") != "running":
             checks = list(report.get("checks") or [])
             accounting = job_accounting(report)
+            usage = row_usage(report)
         else:
             checks = checks_from_events(store_events(store, run_id))
     elif run["kind"] == "flow" and report is not None:
@@ -497,6 +510,8 @@ def detail_context(
     ctx.update(
         checks=checks,
         accounting=accounting,
+        row_usage=usage,
+        unused_flagged=sum(1 for e in usage if e.get("flagged")),
         account_cols=ACCOUNT_COLS,
         reconciled=reconciled_flag(report, detail) if run["kind"] == "job" else None,
         flow_tasks=tasks,

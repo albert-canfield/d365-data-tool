@@ -62,6 +62,20 @@ def change_files_note(rep: JobReport) -> str:
     return "changes sent"
 
 
+def reached_text(e: dict[str, Any] | None) -> str:
+    """A source's "reached an output" cell (`JobReport.row_usage`)."""
+    if not e:
+        return ""
+    if e.get("reached") is None:
+        return e.get("note") or ""
+    text = f"{e['reached']:,} of {e['read']:,}"
+    if e.get("flagged"):
+        return text + " (flagged)"
+    if e.get("expect_unused") and e.get("unused"):
+        return text + " (expected)"
+    return text
+
+
 def acting_label(rep: JobReport) -> str:
     a = rep.acting_as or {}
     return f"{a.get('name') or a.get('id')} ({a.get('id')})"
@@ -113,14 +127,23 @@ def render_markdown(rep: JobReport) -> str:
         "",
         "## Sources",
         "",
-        "| Source | Type | Rows | Keys | Requests |",
-        "|---|---|---|---|---|",
+        "| Source | Type | Rows | Keys | Requests | Reached an output |",
+        "|---|---|---|---|---|---|",
     ]
     for name, s in rep.sources.items():
         out.append(
             f"| {name} | {s.get('type', '')} | {s.get('rows', '')} | {s.get('keys', '')} | "
-            f"{s.get('pages', '')} |"
+            f"{s.get('pages', '')} | {_cell(reached_text(rep.row_usage.get(name)))} |"
         )
+    flagged = [(n, e) for n, e in rep.row_usage.items() if e.get("flagged")]
+    if flagged:
+        out += ["", "## Rows not used", ""]
+        out += [
+            f"- **{_cell(n)}**: {e['read']:,} rows read, {e['reached']:,} reached an output "
+            f"(traced by `{_cell(e.get('key') or '')}`). Check the steps that read it; a "
+            "lookup or reference source can say `expect_unused: true`."
+            for n, e in flagged
+        ]
     out += ["", "## Steps", "", "| Step | Rows |", "|---|---|"]
     out += [f"| {k} | {v} |" for k, v in rep.steps.items()]
     out += [
@@ -308,14 +331,22 @@ def print_report(rep: JobReport, console: Console) -> None:
             soft_wrap=True,
         )
     src = Table(title=f"{kind} {rep.run_id} of {rep.job} ({rep.profile}): sources and steps")
-    for c in ("Table", "Kind", "Rows", "Requests"):
+    for c in ("Table", "Kind", "Rows", "Requests", "Reached an output"):
         src.add_column(c, justify="right" if c in ("Rows", "Requests") else "left")
     for name, s in rep.sources.items():
+        e = rep.row_usage.get(name)
+        reached = escape(reached_text(e))
+        if e and e.get("flagged"):
+            reached = f"[yellow]{reached}[/yellow]"
         src.add_row(
-            name, f"source ({s.get('type')})", str(s.get("rows", "")), str(s.get("pages", ""))
+            name,
+            f"source ({s.get('type')})",
+            str(s.get("rows", "")),
+            str(s.get("pages", "")),
+            reached,
         )
     for name, n in rep.steps.items():
-        src.add_row(name, "step", str(n), "")
+        src.add_row(name, "step", str(n), "", "")
     console.print(src)
     if rep.acting_as:
         console.print(f"Acting as {escape(acting_label(rep))} (Run as on the profile)")

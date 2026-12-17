@@ -11,6 +11,8 @@
     <thead><tr>{% for c in sm.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
     <tbody>{% for r in sm.rows %}<tr>{% for v in r %}<td>{{ '' if v is none else v }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{ sm.columns | length }}" class="muted">No destination wrote changes.</td></tr>{% endfor %}</tbody>
   </table></div>
+  {% if sm.unused and sm.unused.flagged %}{% set flagged = sm.unused.rows | selectattr('0', 'in', sm.unused.flagged) | list %}
+  <p class="warn-text">{{ icon('alert') }} Rows not used: {% for r in flagged %}<strong>{{ r[0] }}</strong> {{ r[2] }} of {{ r[1] }} rows reached an output{{ '; ' if not loop.last }}{% endfor %}. See the workbook's Summary.</p>{% endif %}
   {% for s in review.sheets %}
   <details class="review-sheet"{% if loop.first %} open{% endif %}>
     <summary><strong>{{ s.name }}</strong> <small class="muted">{% if s.job %}{{ s.job }} &middot; {% endif %}{{ s.destination }} &middot; {{ s.total }} row{{ '' if s.total == 1 else 's' }}{% if s.total > s.body | length %}, first {{ s.body | length }} shown{% endif %}</small></summary>

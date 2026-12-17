@@ -386,8 +386,10 @@ class DestinationReport(BaseModel):
     change_rows: int = 0
     rejected_file: str | None = None
     rejected_rows: int = 0
-    # The change file's key columns (the review workbook puts them first).
+    # The change file's key columns (the review workbook puts them first), and its context
+    # columns (`review_columns`, shown after the key).
     change_keys: list[str] = Field(default_factory=list)
+    change_context: list[str] = Field(default_factory=list)
     # Before -> after (`write.compare`): whether the current values were read, the rows
     # where some value differs and those where none does, and how long the reads took.
     compared: bool = False
@@ -441,6 +443,8 @@ class JobReport(BaseModel):
     # files.
     review_file: str | None = None
     review_copy: str | None = None
+    # Source -> how many of its rows reached a destination's input (`jobs.rowusage`).
+    row_usage: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -1114,10 +1118,10 @@ class JobRunner:
         job = self.job
         if node.startswith("dest["):
             obj: Any = job.destinations[int(node[5:-1])]
-            skip = {"description", "notes", "verify", "todo"}
+            skip = {"description", "notes", "verify", "todo", "review_columns"}
         elif node in self._sources_low:
             obj = job.sources[self._sources_low[node]]
-            skip = {"description", "checks"}
+            skip = {"description", "checks", "expect_unused"}
         else:
             obj = self._steps_low[node]
             skip = {"description", "checks", "todo"}
@@ -1380,6 +1384,8 @@ class JobRunner:
             node_id = None
             self._run_due_checks(final=True)
             if not rep.errors:
+                await self._row_usage()
+            if not rep.errors:
                 where = "post"
                 await self._post()
         except _Stop:
@@ -1416,6 +1422,36 @@ class JobRunner:
                     self._log_error("saving the delta tokens", e, None)
             self._finish(interrupted=cancelled)
         return rep
+
+    async def _row_usage(self) -> None:
+        """How many rows of each source reached a destination's input (`jobs.rowusage`);
+        sources whose rows reached none are a warning, or an error (`unused_rows`)."""
+        from d365tool.jobs import rowusage
+
+        rep = self.report
+        assert rep is not None and self.db is not None
+        if self.job.unused_rows == "ignore":
+            return
+        try:
+            ids: dict[str, str | None] = {}
+            for name, src in self.job.sources.items():
+                entity = rep.sources.get(name, {}).get("entity") or rowusage.entity_of(src)
+                if entity:
+                    meta = await self._entity(entity, self.conn(getattr(src, "profile", None)))
+                    ids[name] = meta.primary_id_attribute if meta is not None else None
+            usage = rowusage.measure(self.db, self.job, self.vars, ids, self.log)
+        except Exception as e:  # noqa: BLE001 - the run's outcome doesn't depend on it
+            self.log(f"warning: rows not used: not measured: {type(e).__name__}: {e}")
+            return
+        rep.row_usage = usage
+        error = self.job.unused_rows == "error"
+        for name, e in usage.items():
+            if not rowusage.flag(self.job, {name: e}):
+                continue
+            msg = rowusage.message(name, e)
+            (rep.errors if error else rep.warnings).append(msg)
+            self.log(f"{'error' if error else 'warning'}: {msg}")
+            self._ev("warning", f"source:{name}", message=msg)
 
     def _write_report(self) -> None:
         """report.json as it stands (status "running" until the run ends)."""
@@ -2362,7 +2398,7 @@ class JobRunner:
             ]
         else:
             texts = [ET.tostring(root, encoding="unicode")]
-        columns = list(shape.columns)
+        columns = dvsource.order_columns(list(shape.columns), src.columns)
         start = {"text": 0, "page": 1, "cookie": None, "rows": 0}
         cp = self._cp(node)
         if cp and not cp.get("done") and cp.get("hash") == self._node_hash(name.lower()):
@@ -2481,7 +2517,27 @@ class JobRunner:
         if paging is not None:
             self._sort_staged(name, paging)
             staged = self._count(name)
+        if src.columns:
+            self._declared_order(name, src.columns)
         return staged
+
+    def _declared_order(self, table: str, declared: list[str]) -> None:
+        """Put a staged table's columns in the order the source's `columns:` lists them
+        (others after); rewritten only when they aren't already (e.g. all-attributes)."""
+        assert self.db is not None
+        have = self._columns(table)
+        want = dvsource.declared_order(have, declared)
+        if want == have:
+            return
+        tmp = f"{table}__order"
+        self.db.execute(f"DROP TABLE IF EXISTS {q(tmp)}")
+        self.db.execute(
+            f"CREATE TABLE {q(tmp)} AS SELECT {', '.join(q(c) for c in want)} "
+            f"FROM {q(table)} ORDER BY rowid"
+        )
+        self.db.execute(f"DROP TABLE {q(table)}")
+        self.db.execute(f"ALTER TABLE {q(tmp)} RENAME TO {q(table)}")
+        self.db.commit()
 
     def _sort_staged(self, table: str, plan: fetchpaging.PagingPlan) -> None:
         """Rewrite a staged table in the query's original order (de-duplicated for DISTINCT),
@@ -2570,6 +2626,23 @@ class JobRunner:
             return None
         return {"input": cp.get("input"), "tables": cp.get("tables")}
 
+    def _check_set_columns(self, node: str, step: Any) -> None:
+        """Warn when a UNION / INTERSECT / EXCEPT over `*` combines tables whose columns
+        differ in name or order (they are combined by position)."""
+        from d365tool.jobs.sqlcheck import star_set_mismatches
+
+        assert self.db is not None and self.report is not None
+        try:
+            found = star_set_mismatches(step.sql, self.db, self.vars)
+        except Exception as e:  # noqa: BLE001 - a lint must never stop the run
+            self.log(f"{node}: set operations not checked: {type(e).__name__}: {e}")
+            return
+        for m in found:
+            msg = f"step {step.name}: {m.message(columns=True)}"
+            self.report.warnings.append(msg)
+            self.log(f"warning: {msg}")
+            self._ev("warning", node, message=msg)
+
     async def _step(self, step: Any) -> None:
         assert self.db is not None and self.report is not None
         node = f"step:{step.name}"
@@ -2588,6 +2661,8 @@ class JobRunner:
         await self.gate(node)
         self._ev("node_started", node)
         quality.before_step(self.db, self.store, self.job, step)
+        if step.sql is not None:
+            self._check_set_columns(node, step)
         script_key = f"{node}/script"
         resume = self._script_resume(step, script_key) if step.script is not None else None
         if resume is not None:
@@ -3570,7 +3645,18 @@ class JobRunner:
             compare=compare,
             sets=sets,
             primary_name=meta.primary_name_attribute if meta else None,
+            context=self._review_columns(d, dr, input_cols),
         )
+
+    def _review_columns(self, d: Any, dr: DestinationReport, input_cols: list[str]) -> list[str]:
+        """A destination's `review_columns` that its input has (a warning for the others)."""
+        low = {c.lower() for c in input_cols}
+        missing = [c for c in d.review_columns if c.lower() not in low]
+        if missing:
+            msg = f"review_columns not in '{d.from_}': {', '.join(missing)}"
+            dr.warnings.append(msg)
+            self.log(f"warning: {dr.label}: {msg}")
+        return [c for c in d.review_columns if c.lower() in low]
 
     async def _lookup_sets(self, meta: EntityMeta, mapped: list[str], conn: Conn) -> dict[str, str]:
         """Target table -> entity set, for the mapped lookups (metadata already read)."""
@@ -3637,6 +3723,7 @@ class JobRunner:
         n, bad = changes.close()
         dr.change_file, dr.change_rows = str(changes.changes.path), n
         dr.change_keys = list(changes.keys)
+        dr.change_context = [h for h, _ in changes.context]
         if isinstance(changes, DataverseChanges) and changes.compare is not None:
             dr.changed_rows, dr.unchanged_rows = changes.changed_rows, changes.unchanged_rows
         self.report.change_files.append(dr.change_file)
@@ -4519,6 +4606,7 @@ class JobRunner:
                 input_columns=self._columns(table),
                 sent=self.changes_kind == "sent",
                 action=d.action,
+                context=self._review_columns(d, dr, self._columns(table)),
             )
         dr.target = entity.name
         try:
