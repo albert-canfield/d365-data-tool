@@ -13,6 +13,7 @@ from d365tool.jobs.expressions import (
     Untranslatable,
     compile_expression,
 )
+from d365tool.jobs.rounding import SQL_FUNCTIONS
 from d365tool.jobs.sqlfuncs import FUNCTIONS, NULL_AWARE, connect
 
 COLS = ["name", "amount", "created", "payload", "code"]
@@ -114,7 +115,7 @@ def test_functions_stay_inside_the_safe_model():
 
 def test_every_function_is_documented_and_registered():
     documented = " ".join(f"{sig} {desc}" for _, sig, desc in FUNCTION_DOCS)
-    registered = set(FUNCTIONS) | set(NULL_AWARE) | {"new_guid"}
+    registered = set(FUNCTIONS) | set(NULL_AWARE) | set(SQL_FUNCTIONS) | {"new_guid", "clamp"}
     for name, (sql_name, _, _, _) in JOB_FUNCTIONS.items():
         assert name in documented, name
         assert sql_name in registered, sql_name

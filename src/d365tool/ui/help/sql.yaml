@@ -158,6 +158,20 @@ sections:
       - title: STRING_AGG
         where: local
         snippet: SELECT address1_city, STRING_AGG(name, ', ') AS names FROM account GROUP BY address1_city
+  - title: Rounding and prices (job steps)
+    items:
+      - title: Decimal-safe rounding
+        text: In job SQL steps and expressions (not Dataverse queries). ROUND_HALF_UP, ROUND_HALF_EVEN, ROUND_HALF_DOWN, ROUND_UP (toward +infinity), ROUND_DOWN (toward -infinity), ROUND_TOWARD_ZERO, ROUND_AWAY_FROM_ZERO round to a step (default 0.01) in decimal, so 1.175 half up is 1.18.
+        snippet: SELECT ROUND_HALF_UP(${price}, ${0.05}) AS price FROM lines
+      - title: Add a percent or an amount
+        text: ADD_PCT(x, pct, mode, step) and ADD_AMOUNT(x, amount, mode, step) add and round in one go; 1.10 + 10% rounded up is 1.21, not 1.22.
+        snippet: SELECT ADD_PCT(${price}, ${5}, 'up', 0.01) AS new_price FROM lines
+      - title: Price endings
+        text: ROUND_TO_ENDING(x, ending, mode) moves 2.31 to 2.39 (up), 2.29 (down) or the nearest with ending 0.09; 0.99 gives 2.99 or 1.99.
+        snippet: SELECT ROUND_TO_ENDING(${price}, ${0.99}, 'up') AS shelf_price FROM lines
+      - title: Caps and changes
+        text: CLAMP(x, low, high) keeps x in range (an empty bound is no bound); PCT_CHANGE(old, new) is the change in percent; ROUND_TO_STEP(x, step, mode) takes the mode as text.
+        snippet: SELECT CLAMP(${new_price}, 0, ${100}) AS capped, PCT_CHANGE(old_price, new_price) AS pct FROM priced
   - title: Where it runs
     items:
       - title: Server first

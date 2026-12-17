@@ -435,6 +435,50 @@
   {{ check('t.ignore_case', t.ignore_case, 'Ignore case') }}
   {{ check('t.normalize_numbers', t.normalize_numbers is not sameas false, "Numeric text compares like the number ('5.00' like 5)") }}
   {{ check('t.empty_as_null', t.empty_as_null is not sameas false, 'Empty text is like an empty value') }}
+
+{% elif p.ttype == 'adjust' %}
+  {{ tablepick('t.rules', t.rules, 'Rules table (one rule per row)') }}
+  {% set rcols = p.cols.get(t.rules) or [] %}
+  <p class="muted">Each row gets the rule whose match cells equal its values; an empty cell (or <code>*</code>) matches anything. Adds <code>{{ t.output or ((t.value or 'value') ~ '_new') }}</code>, the matched rule, the change and a note. <a href="/help/jobs#t-adjust" target="_blank" rel="noopener">Worked example</a></p>
+  <fieldset class="sub"><legend>Match (rules column = input column){{ field_help('step.transform.adjust.match', title='Match columns') }}</legend>
+  <div data-rows class="rows">
+  {% for a, b in (t.adjust_match_rows or [('', '')]) %}
+    <div class="rowedit">{{ colpick('t.am.rule', a, rcols, True, 'rules column') }}<span>=</span>{{ colpick('t.am.in', b, incols, True, 'input column') }}{{ delbtn() }}</div>
+  {% endfor %}
+  </div>{{ rowbtn('Column') }}</fieldset>
+  <div class="grid">
+  <label>Value to adjust{{ field_help('step.transform.adjust.value', title='Value') }}{{ colpick('t.value', t.value, incols, True, 'value column') }}</label>
+  <label>New column (blank: value_new){{ field_help('step.transform.adjust.output', title='New column') }}<input name="t.output" value="{{ t.output or '' }}" placeholder="{{ (t.value or 'value') ~ '_new' }}"></label>
+  </div>
+  {{ check('t.specific_first', t.specific_first is not sameas false, 'The most specific rule wins (off: the first matching rule)') }}
+  <div class="grid">
+  <label>Two rules equally specific{{ field_help('step.transform.adjust.on_tie', title='Equally specific') }}<select name="t.on_tie">{% for v, l in [('error', 'fail the step'), ('first', 'use the one listed first')] %}<option value="{{ v }}" {{ 'selected' if (t.on_tie or 'error') == v }}>{{ l }}</option>{% endfor %}</select></label>
+  </div>
+  {{ check('t.ignore_case', t.ignore_case is not sameas false, 'Ignore case when matching text') }}
+  <fieldset class="sub"><legend>Rules table columns{{ field_help('step.transform.adjust.kind_column', title='Kinds') }}</legend>
+  <div class="grid">
+  <label>Kind (add, percent, set, none, pence){{ colpick('t.kind_column', t.kind_column or 'kind', rcols, False, 'kind column') }}</label>
+  <label>Amount or percent{{ colpick('t.amount_column', t.amount_column or 'amount', rcols, False, 'amount column') }}</label>
+  <label>Unit (optional){{ field_help('step.transform.adjust.unit_column', title='Unit') }}{{ colpick('t.unit_column', t.unit_column, rcols, True, 'unit column') }}</label>
+  <label>Rounding (optional){{ colpick('t.rounding_column', t.rounding_column, rcols, True, 'rounding column') }}</label>
+  <label>Step (optional){{ colpick('t.step_column', t.step_column, rcols, True, 'step column') }}</label>
+  <label>Price ending (optional){{ field_help('step.transform.adjust.ending_column', title='Price ending') }}{{ colpick('t.ending_column', t.ending_column, rcols, True, 'ending column') }}</label>
+  <label>Lowest result (optional){{ colpick('t.min_column', t.min_column, rcols, True, 'min column') }}</label>
+  <label>Highest result (optional){{ colpick('t.max_column', t.max_column, rcols, True, 'max column') }}</label>
+  </div></fieldset>
+  <fieldset class="sub"><legend>Defaults for rules without their own</legend>
+  <div class="grid">
+  <label>Rounding{{ field_help('step.transform.adjust.rounding', title='Rounding') }}<select name="t.rounding">{% for v, l in t.choices.rounding %}<option value="{{ v }}" {{ 'selected' if (t.rounding or 'half_up') == v }}>{{ l }}</option>{% endfor %}</select></label>
+  <label>Step{{ field_help('step.transform.adjust.step', title='Step') }}<input name="t.step" value="{{ t.step if t.step is not none else 0.01 }}" inputmode="decimal" class="narrow"></label>
+  <label>Amount unit{{ field_help('step.transform.adjust.amount_unit', title='Amount unit') }}<input name="t.amount_unit" value="{{ t.amount_unit if t.amount_unit is not none else 1 }}" inputmode="decimal" class="narrow"></label>
+  <label>Price ending (blank: none){{ field_help('step.transform.adjust.ending', title='Price ending') }}<input name="t.ending" value="{{ t.ending if t.ending is not none else '' }}" inputmode="decimal" class="narrow" placeholder="0.99"></label>
+  </div></fieldset>
+  {{ check('t.keep_unmatched', t.keep_unmatched is not sameas false, 'Rows without a rule keep their value (off: empty)') }}
+  <div class="grid">
+  <label>Rule column<input name="t.rule_column" value="{{ t.rule_column or 'adjust_rule' }}"></label>
+  <label>Change column<input name="t.change_column" value="{{ t.change_column or 'adjust_change' }}"></label>
+  <label>Note column<input name="t.note_column" value="{{ t.note_column or 'adjust_note' }}"></label>
+  </div>
 {% endif %}
 </fieldset>
 

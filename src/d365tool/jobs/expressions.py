@@ -754,6 +754,41 @@ FUNCTION_DOCS: list[tuple[str, str, str]] = [
     ("REVERSE", "REVERSE(text)", "Characters in reverse order."),
     ("REPLICATE", "REPLICATE(text, n)", "text repeated n times."),
     ("ROUND", "ROUND(number, digits)", "Round to digits decimals."),
+    (
+        "ROUND_HALF_UP",
+        "ROUND_HALF_UP(number, 0.01)",
+        "Decimal-safe rounding to a step (default 0.01); halves away from zero: 1.175 gives "
+        "1.18. ROUND_HALF_EVEN, ROUND_HALF_DOWN too.",
+    ),
+    (
+        "ROUND_UP",
+        "ROUND_UP(number, 0.05)",
+        "Round up (toward +infinity) to a step; ROUND_DOWN: toward -infinity; "
+        "ROUND_TOWARD_ZERO, ROUND_AWAY_FROM_ZERO too.",
+    ),
+    (
+        "ROUND_TO_STEP",
+        "ROUND_TO_STEP(number, step, 'half_up')",
+        "Round in a mode given as text: half_up, half_even, half_down, up, down, toward_zero, "
+        "away_from_zero or none.",
+    ),
+    (
+        "ROUND_TO_ENDING",
+        "ROUND_TO_ENDING(price, 0.09, 'up')",
+        "Price ending: 2.31 gives 2.39 (up), 2.29 (down) or the nearest; optional period.",
+    ),
+    ("CLAMP", "CLAMP(number, low, high)", "number kept between low and high; empty: no bound."),
+    ("PCT_CHANGE", "PCT_CHANGE(old, new)", "Change in percent: (new - old) / old * 100."),
+    (
+        "ADD_PCT",
+        "ADD_PCT(number, pct, 'half_up', 0.01)",
+        "number plus pct percent, rounded (mode and step optional): ADD_PCT(2.00, 5) is 2.1.",
+    ),
+    (
+        "ADD_AMOUNT",
+        "ADD_AMOUNT(number, amount, 'half_up', 0.01)",
+        "number plus amount in decimal, rounded (mode and step optional).",
+    ),
     ("ABS", "ABS(number)", "Absolute value."),
     ("CEILING", "CEILING(number)", "Smallest integer not below number (FLOOR: largest not above)."),
     ("POWER", "POWER(number, exponent)", "number raised to exponent (SQRT, EXP, LN, LOG too)."),
@@ -990,6 +1025,38 @@ JOB_FUNCTIONS: dict[str, tuple[str, str, int, int | None]] = {
     "TO_HIRAGANA": ("to_hiragana", STR, 1, 1),
     "TO_KATAKANA": ("to_katakana", STR, 1, 1),
     "BYTE_REVERSE": ("byte_reverse", STR, 1, 1),
+    "ROUND_HALF_UP": ("round_half_up", NUM, 1, 2),
+    "ROUND_HALF_EVEN": ("round_half_even", NUM, 1, 2),
+    "ROUND_HALF_DOWN": ("round_half_down", NUM, 1, 2),
+    "ROUND_UP": ("round_up", NUM, 1, 2),
+    "ROUND_DOWN": ("round_down", NUM, 1, 2),
+    "ROUND_TOWARD_ZERO": ("round_toward_zero", NUM, 1, 2),
+    "ROUND_AWAY_FROM_ZERO": ("round_away_from_zero", NUM, 1, 2),
+    "ROUND_TO_STEP": ("round_to_step", NUM, 2, 3),
+    "ROUND_TO_ENDING": ("round_to_ending", NUM, 2, 4),
+    "CLAMP": ("clamp", NUM, 3, 3),
+    "PCT_CHANGE": ("pct_change", NUM, 2, 2),
+    "ADD_PCT": ("add_pct", NUM, 2, 4),
+    "ADD_AMOUNT": ("add_amount", NUM, 2, 4),
+}
+
+# Rounding functions: (position of the step argument, position of the mode argument).
+_ROUNDING_ARGS: dict[str, tuple[int | None, int | None]] = {
+    **dict.fromkeys(
+        (
+            "ROUND_HALF_UP",
+            "ROUND_HALF_EVEN",
+            "ROUND_HALF_DOWN",
+            "ROUND_UP",
+            "ROUND_DOWN",
+            "ROUND_TOWARD_ZERO",
+            "ROUND_AWAY_FROM_ZERO",
+        ),
+        (1, None),
+    ),
+    "ROUND_TO_STEP": (1, 2),
+    "ADD_PCT": (3, 2),
+    "ADD_AMOUNT": (3, 2),
 }
 
 
@@ -1030,10 +1097,47 @@ def job_function(fn: str, a: list[Node]) -> Node:
         raise Untranslatable("UUID5: namespace must be dns, url, oid, x500 or a GUID")
     if fn == "JSON_VALUE" and lit(1) is not None and ef.json_path(lit(1) or "") is None:
         raise Untranslatable(f"JSON_VALUE: '{lit(1)}' is not a JSON path like $.a.b[0]")
+    if fn in _ROUNDING_ARGS or fn == "ROUND_TO_ENDING":
+        _check_rounding(fn, a)
     if fn in ("GREATEST", "LEAST"):
         kinds = {x.kind for x in a if not _is_null(x)}
         kind = kinds.pop() if len(kinds) == 1 else ANY
     return Func(kind=kind, name=name, args=a)
+
+
+def _literal_number(n: Node) -> str | None:
+    if isinstance(n, Atom) and _is_number(n.sql):
+        return n.sql
+    return None
+
+
+def _check_rounding(fn: str, a: list[Node]) -> None:
+    """A step, mode, ending or period written as a literal is checked when compiling."""
+    from d365tool.jobs import rounding as rd
+
+    def lit_num(i: int) -> str | None:
+        return _literal_number(a[i]) if i < len(a) else None
+
+    def lit_text(i: int) -> str | None:
+        return _literal_text(a[i]) if i < len(a) else None
+
+    try:
+        if fn == "ROUND_TO_ENDING":
+            mode = lit_text(2)
+            if mode is not None:
+                rd.mode_name(fn, mode, rd.ENDING_MODES)
+            ending, period = lit_num(1), lit_num(3)
+            if ending is not None and (len(a) < 4 or period is not None):
+                rd.round_to_ending(0, ending, "nearest", period)
+            return
+        step_at, mode_at = _ROUNDING_ARGS[fn]
+        step = None if step_at is None else lit_num(step_at) or lit_text(step_at)
+        if step is not None:
+            rd.step_value(fn, step)
+        if mode_at is not None and lit_text(mode_at) is not None:
+            rd.mode_name(fn, lit_text(mode_at))
+    except rd.RoundingError as e:
+        raise Untranslatable(str(e)) from None
 
 
 def value_kind(v: Any) -> str:

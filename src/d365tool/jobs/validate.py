@@ -62,7 +62,7 @@ from d365tool.jobs.runner import (
     q,
 )
 from d365tool.jobs.sqlcheck import star_set_mismatches
-from d365tool.jobs.sqlfuncs import connect
+from d365tool.jobs.sqlfuncs import connect, error_text
 from d365tool.jobs.steps import StepError, compile_step, execute_step, row_count_vars
 from d365tool.jobs.transforms import transform_inputs
 from d365tool.metadata.models import EntityMeta, InMemoryMetadata
@@ -516,7 +516,7 @@ def check_structure(
                 if upstream_unknown:
                     warn(where, f"not checked (an input's columns are unknown): {e}")
                 else:
-                    err(where, str(e))
+                    err(where, error_text(e))
                 for o in s.outputs():
                     known[o.lower()] = None
                     make(o, [])

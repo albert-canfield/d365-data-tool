@@ -1226,6 +1226,69 @@ step.transform.net_changes.snapshot:
   format: Letters, digits and underscores; empty uses the step name.
   examples: [products]
 step.transform.net_changes.detect_deletes: Rows missing from the input are deleted; off for partial extracts.
+step.transform.adjust.rules:
+  text: Table of rules, one per row, e.g. a price rules spreadsheet.
+  docs: /help/jobs#t-adjust
+step.transform.adjust.match:
+  text: Rules columns compared with input columns to pick each row's rule.
+  details: >-
+    An empty rule cell (or *) matches any value. With specific_first, the rule naming the
+    most columns wins, so a rule for one SKU overrides the rule for its product group.
+  format: A list of names both tables have, or a YAML mapping of rules column to input column.
+  examples:
+    - [cohort, product_group, sku]
+    - {product_group: product_group, item: sku}
+  docs: /help/jobs#t-adjust
+step.transform.adjust.value: Input column to adjust, e.g. the current price.
+step.transform.adjust.output: New column for the result; empty uses the value name plus _new.
+step.transform.adjust.specific_first: The rule naming the most columns wins; off, the first matching rule.
+step.transform.adjust.on_tie: Two equally specific rules match a row; fail, or use the first listed.
+step.transform.adjust.ignore_case: Match text in rules and input without regard to case.
+step.transform.adjust.kind_column:
+  text: Rules column saying what each rule does.
+  details: >-
+    add adds the amount, percent adds that percent, set replaces the value, none leaves it.
+    pence and cents add the amount in hundredths (6 adds 0.06).
+  format: A rules column name; its cells are add, percent, set, none, pence or cents.
+  examples: [kind, increase_type]
+  docs: /help/jobs#t-adjust
+step.transform.adjust.amount_column: Rules column with the amount, percent or new value.
+step.transform.adjust.unit_column:
+  text: Rules column with each amount's unit; 0.01 reads 6 as 0.06.
+  details: Percent rules ignore the unit.
+step.transform.adjust.amount_unit:
+  text: Unit of amounts without their own; 0.01 reads 6 as 0.06.
+  format: A positive number.
+  examples: [1, 0.01]
+step.transform.adjust.rounding_column: Rules column with each rule's rounding; empty cells use the default.
+step.transform.adjust.rounding:
+  text: How results are rounded to the step.
+  details: >-
+    half_up: halves away from zero (1.175 to 1.18); half_even: halves to the even
+    neighbour (1.165 to 1.16); half_down: halves toward zero; up: toward +infinity; down:
+    toward -infinity; toward_zero; away_from_zero; none: no rounding. Arithmetic is
+    decimal, so 1.10 + 10% rounded up is 1.21.
+  docs: /help/jobs#rounding
+step.transform.adjust.step_column: Rules column with each rule's rounding step; empty cells use the default.
+step.transform.adjust.step:
+  text: Results are rounded to a multiple of this.
+  format: A positive number.
+  examples: [0.01, 0.05, 0.1, 1]
+step.transform.adjust.ending_column:
+  text: Rules column with a price ending each result is moved to.
+  details: >-
+    0.09 moves 2.31 to 2.39 when rounding up, 2.29 when rounding down, else the nearest;
+    0.99 moves it to 2.99 or 1.99.
+step.transform.adjust.ending:
+  text: Price ending of rules without their own; empty for none.
+  format: A number below the next place up, e.g. 0.09 or 0.99.
+  examples: [0.99, 0.09]
+step.transform.adjust.min_column: Rules column with the lowest result allowed; empty for no minimum.
+step.transform.adjust.max_column: Rules column with the highest result allowed; empty for no maximum.
+step.transform.adjust.keep_unmatched: Rows without a rule keep their value; off, the result is empty.
+step.transform.adjust.rule_column: Column naming the matched rule, e.g. product_group=Cream.
+step.transform.adjust.change_column: Column with the result minus the original value.
+step.transform.adjust.note_column: Column with a note such as no rule or capped at max.
 
 # Checks (the checks: editor)
 
