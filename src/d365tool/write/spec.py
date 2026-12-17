@@ -333,6 +333,12 @@ def check_action_params(action: Action | str, p: ActionParams) -> None:
 class WriteOptions(_Strict):
     batch_size: int = Field(100, ge=1, le=MAX_BATCH_SIZE)
     concurrency: Literal["auto"] | int = "auto"
+    max_concurrency: int | None = Field(
+        None,
+        ge=1,
+        le=MAX_CONCURRENCY,
+        description="Most requests at once with concurrency auto (default 52).",
+    )
     bypass: list[Bypass] = Field(default_factory=list)
     # Hard cap on records written by one plan; None means no cap.
     max_records: int | None = Field(None, ge=1)

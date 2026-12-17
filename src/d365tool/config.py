@@ -76,6 +76,93 @@ class RunAs(BaseModel):
         return self.name or self.id
 
 
+# Same values as write.spec MAX_CONCURRENCY / MAX_BATCH_SIZE (not imported: import cycle).
+PACING_MAX_PARALLEL = 52
+PACING_MAX_BATCH = 1000
+PACING_MAX_RETRIES = 50
+
+
+class Pacing(BaseModel):
+    """Throttling and retries for one connection. Every field is optional; empty means the
+    built-in default. A job's own explicit settings (a destination's batch size or
+    concurrency, a source's concurrency, the job's `resilience:`) win over these.
+    Which fields a connection kind uses: `PACING_FIELDS`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_parallel: int | None = Field(
+        None,
+        ge=1,
+        le=PACING_MAX_PARALLEL,
+        description="Most requests at once: the ceiling of automatic parallelism, or the "
+        "fixed number when adaptive is off.",
+    )
+    adaptive: bool | None = Field(
+        None, description="Adapt parallelism to throttling (default: on)."
+    )
+    batch_size: int | None = Field(
+        None, ge=1, le=PACING_MAX_BATCH, description="Default rows per write batch."
+    )
+    requests_per_minute: int | None = Field(
+        None, ge=1, description="Hard cap on requests sent per minute, for the whole client."
+    )
+    max_retries: int | None = Field(
+        None,
+        ge=0,
+        le=PACING_MAX_RETRIES,
+        description="Retries of a request after a 5xx, 408, timeout or dropped connection.",
+    )
+    max_throttle_retries: int | None = Field(
+        None,
+        ge=0,
+        le=PACING_MAX_RETRIES,
+        description="Retries of a request the service throttled (429).",
+    )
+    max_backoff: float | None = Field(
+        None, gt=0, le=300, description="Longest wait (seconds) between two retries."
+    )
+    outage_wait: float | None = Field(
+        None,
+        ge=0,
+        le=86400,
+        description="Seconds to keep retrying a page or batch while the service is "
+        "unreachable (0: stop at once).",
+    )
+
+    def is_empty(self) -> bool:
+        return not self.model_dump(exclude_none=True)
+
+
+def _no_empty_pacing(v: Pacing | None) -> Pacing | None:
+    return None if v is None or v.is_empty() else v
+
+
+_RETRIES = ("max_retries", "max_throttle_retries", "max_backoff", "outage_wait")
+# The pacing fields each kind of connection uses (profiles: dataverse, fo, bc; data
+# connections: the rest). File stores and mail servers have none.
+PACING_FIELDS: dict[str, tuple[str, ...]] = {
+    "dataverse": ("max_parallel", "adaptive", "batch_size", "requests_per_minute", *_RETRIES),
+    "fo": ("batch_size", "requests_per_minute", *_RETRIES),
+    "bc": ("batch_size", "requests_per_minute", *_RETRIES),
+    "http": ("requests_per_minute", *_RETRIES),
+    "oauth": ("requests_per_minute", *_RETRIES),
+    "sqlserver": ("batch_size",),
+    "postgres": ("batch_size",),
+    "mysql": ("batch_size",),
+    "oracle": ("batch_size",),
+}
+
+
+def _check_pacing(v: Pacing | None, kind: str) -> None:
+    if v is None:
+        return
+    allowed = PACING_FIELDS.get(kind, ())
+    extra = [k for k in v.model_dump(exclude_none=True) if k not in allowed]
+    if extra:
+        what = ", ".join(f"pacing.{k}" for k in extra)
+        raise ValueError(f"{what} doesn't apply to a {kind} connection")
+
+
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -109,6 +196,8 @@ class Profile(BaseModel):
     account: str | None = None
     # Dataverse: every request acts on behalf of this system user ("Run as").
     impersonate: RunAs | None = None
+    # Throttling and retries for every request to this environment.
+    pacing: Pacing | None = None
     # Set for profiles built from environment variables; never written to profiles.yaml.
     from_env: bool = Field(default=False, exclude=True)
     client_secret: SecretStr | None = Field(default=None, exclude=True, repr=False)
@@ -119,6 +208,11 @@ class Profile(BaseModel):
         if isinstance(data, dict) and str(data.get("kind", "")) == "bc" and not data.get("url"):
             return {**data, "url": BC_API_HOST}
         return data
+
+    @field_validator("pacing")
+    @classmethod
+    def _pacing(cls, v: Pacing | None) -> Pacing | None:
+        return _no_empty_pacing(v)
 
     @field_validator("url")
     @classmethod
@@ -141,6 +235,7 @@ class Profile(BaseModel):
             raise ValueError("cross_company applies to fo profiles only")
         if self.impersonate is not None and self.kind != ProfileKind.DATAVERSE:
             raise ValueError("impersonate applies to dataverse profiles only")
+        _check_pacing(self.pacing, self.kind.value)
         return self
 
     @property
@@ -513,6 +608,14 @@ class DataConnection(BaseModel):
         "sharepoint); default: the job's profile.",
     )
     from_address: str | None = Field(None, description="Sender address (smtp).")
+    pacing: Pacing | None = Field(
+        None, description="Throttling and retries (the fields the kind uses: PACING_FIELDS)."
+    )
+
+    @field_validator("pacing")
+    @classmethod
+    def _pacing(cls, v: Pacing | None) -> Pacing | None:
+        return _no_empty_pacing(v)
 
     @model_validator(mode="before")
     @classmethod
@@ -545,6 +648,7 @@ class DataConnection(BaseModel):
                 raise ValueError("auth: basic needs a user")
         else:
             self._check_other(k)
+        _check_pacing(self.pacing, k)
         for f in ("password", "passphrase", "refresh_token"):
             v = getattr(self, f)
             if v and not is_secret_ref(v):

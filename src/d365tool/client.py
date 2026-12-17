@@ -18,8 +18,9 @@ import httpx
 
 from d365tool import runas, trace, writeguard
 from d365tool.auth import TokenProvider, build_token_provider
-from d365tool.config import ConfigError, Profile, ProfileKind, RunAs
+from d365tool.config import ConfigError, Pacing, Profile, ProfileKind, RunAs
 from d365tool.fetchpaging import PagingLimitError, page_size_of, stopped_at_legacy_limit
+from d365tool.pacing import RateLimiter, outage_delays
 
 API_PATH = "/api/data/v9.2/"
 RETRY_STATUS = {429, 503}
@@ -71,15 +72,28 @@ class RetryPolicy:
     def outage_delays(self) -> list[float]:
         """The waits between outage retries (15 s, doubling up to 2 min) within
         `outage_wait`."""
-        out: list[float] = []
-        total, step = 0.0, 15.0
-        while total + step <= self.outage_wait:
-            out.append(step)
-            total += step
-            step = min(step * 2, 120.0)
-        if self.outage_wait - total >= 1.0:
-            out.append(round(self.outage_wait - total, 3))
-        return out
+        return outage_delays(self.outage_wait)
+
+    @classmethod
+    def from_pacing(cls, pacing: Pacing | None) -> RetryPolicy:
+        """The defaults, with what a connection's `pacing` sets."""
+        policy = cls()
+        if pacing is None:
+            return policy
+        for ours, theirs in RETRY_FIELDS.items():
+            value = getattr(pacing, theirs)
+            if value is not None:
+                setattr(policy, ours, type(getattr(policy, ours))(value))
+        return policy
+
+
+# RetryPolicy field -> Pacing (and jobs.models.Resilience) field.
+RETRY_FIELDS = {
+    "max_retries": "max_retries",
+    "max_throttle_retries": "max_throttle_retries",
+    "max_delay": "max_backoff",
+    "outage_wait": "outage_wait",
+}
 
 
 class DataverseError(Exception):
@@ -152,7 +166,7 @@ class DataverseClient:
         profile: Profile,
         *,
         token_provider: TokenProvider | Any | None = None,
-        max_retries: int = 5,
+        max_retries: int | None = None,
         page_size: int = 5000,
         http2: bool = True,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -164,9 +178,21 @@ class DataverseClient:
         self.read_only = False
         self.base_url = profile.url.rstrip("/") + API_PATH
         self._tokens = token_provider or build_token_provider(profile)
-        self._max_retries = max_retries
-        # A client made not to retry (max_retries=0) does not wait out outages either.
-        self.retry = RetryPolicy(max_retries=max_retries, outage_wait=600.0 if max_retries else 0.0)
+        # Retry limits: max_retries given here, else the profile's pacing, else the defaults.
+        self.retry = RetryPolicy.from_pacing(profile.pacing)
+        # A client made not to retry (max_retries=0) retries nothing, outages included.
+        self._no_retry = max_retries == 0
+        if max_retries is not None:
+            self.retry.max_retries = max_retries
+        if self._no_retry:
+            self.retry.outage_wait = 0.0
+        self._max_retries = self.retry.max_retries
+        rpm = profile.pacing.requests_per_minute if profile.pacing else None
+        # The profile's requests-per-minute cap, shared by every request of this client.
+        self.limiter: RateLimiter | None = RateLimiter(rpm) if rpm else None
+        # The parallelism Dataverse last recommended (x-ms-dop-hint), and who wants to know.
+        self.dop_hint: int | None = None
+        self.on_dop_hint: Callable[[int], None] | None = None
         self._page_size = page_size
         self._sleep = sleep
         # Called as on_retry(status, delay_seconds) before each retry sleep; status 0 means
@@ -383,6 +409,9 @@ class DataverseClient:
                 **acting,
                 **(headers or {}),
             }
+            if self.limiter is not None:
+                with trace.waiting(f"{what}: pacing ({self.limiter.per_minute} a minute)"):
+                    await self.limiter.wait(self._sleep)
             try:
                 with trace.waiting(what):
                     resp = await self._http.request(
@@ -404,6 +433,7 @@ class DataverseClient:
                 attempt += 1
                 await self._retry_wait(what, 0, delay, attempt, self._max_retries, why, None)
                 continue
+            self._note_dop_hint(resp)
             if resp.status_code < 400:
                 return resp
             if resp.status_code == 401 and refreshes < 2:
@@ -450,9 +480,23 @@ class DataverseClient:
             raise err
 
     def _max_throttle_retries(self) -> int:
-        if not self._max_retries:
+        if self._no_retry:
             return 0
-        return max(self.retry.max_throttle_retries, self._max_retries)
+        return self.retry.max_throttle_retries
+
+    def _note_dop_hint(self, resp: httpx.Response) -> None:
+        raw = resp.headers.get("x-ms-dop-hint")
+        if not raw:
+            return
+        try:
+            hint = int(raw)
+        except ValueError:
+            return
+        if hint < 1:
+            return
+        self.dop_hint = hint
+        if self.on_dop_hint is not None:
+            self.on_dop_hint(hint)
 
     async def _retry_wait(
         self,

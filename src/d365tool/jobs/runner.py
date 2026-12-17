@@ -84,7 +84,7 @@ import time
 import traceback
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import aclosing, asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from datetime import time as dtime
 from pathlib import Path
@@ -98,6 +98,7 @@ from d365tool.asyncutil import finish
 from d365tool.client import (
     MORE_RECORDS_KEY,
     PAGING_COOKIE_KEY,
+    RETRY_FIELDS,
     DataverseClient,
     DataverseError,
     RetryPolicy,
@@ -171,6 +172,13 @@ from d365tool.jobs.transforms import table_ref
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, MetadataProvider, UnknownEntityError
 from d365tool.oscompat import FileLock, atomic_output, atomic_write_text, safe_name, user_path
+from d365tool.pacing import (
+    connection_pacing,
+    paced_batch_size,
+    paced_concurrency,
+    paced_write_options,
+)
+from d365tool.pacing import describe as describe_pace
 from d365tool.sql import SqlTranslationError, translate
 from d365tool.store import Store
 from d365tool.write import logic
@@ -654,18 +662,37 @@ class JobRunner:
         self._retry_prev = []
 
     def _set_retry(self, client: Any) -> None:
-        """Give a Dataverse client the job's `resilience` settings (when the job has them)."""
+        """Give a client the retry limits the job's `resilience:` sets. Field by field, the
+        job wins over the connection's pacing (already in `client.retry`), which wins over
+        the defaults."""
         if "resilience" not in self.job.model_fields_set or not hasattr(client, "set_retry"):
             return
         r = self.job.resilience
-        self._retry_prev.append((client, client.retry))
+        given = r.model_fields_set
+        was: RetryPolicy = client.retry
+        self._retry_prev.append((client, was))
         client.set_retry(
-            RetryPolicy(
-                max_retries=r.max_retries,
-                max_throttle_retries=r.max_throttle_retries,
-                max_delay=r.max_backoff,
-                outage_wait=r.outage_wait,
+            replace(
+                was,
+                **{
+                    ours: getattr(r, theirs)
+                    for ours, theirs in RETRY_FIELDS.items()
+                    if theirs in given
+                },
             )
+        )
+
+    @staticmethod
+    def _pace(conn: Conn, options: Any) -> str:
+        """The pace a Dataverse destination writes at (job options, then the profile's
+        pacing, then the defaults), for run.log."""
+        o = paced_write_options(options, conn.profile.pacing)
+        limiter = getattr(conn.client, "limiter", None)
+        return describe_pace(
+            concurrency=o.concurrency,
+            max_concurrency=o.max_concurrency,
+            batch_size=o.batch_size,
+            requests_per_minute=limiter.per_minute if limiter is not None else None,
         )
 
     def plan_only(self, d: Any) -> bool:
@@ -808,6 +835,7 @@ class JobRunner:
             except ConfigError as e:
                 raise JobRefused(f"{where}: profile '{name}': {e}") from None
             self._guard(conn.client)
+            self._set_retry(conn.client)
             self._odata[key] = conn
         conn = self._odata[key]
         if conn.profile.kind.value != kind:
@@ -2013,7 +2041,7 @@ class JobRunner:
                 operations=[AUDIT_OPERATIONS[o] for o in src.operations],
                 attributes=src.attributes,
                 details=src.details,
-                concurrency=src.concurrency,
+                concurrency=paced_concurrency(src, conn.profile.pacing),
                 stats=stats,
             ):
                 yield list(dvconn.AUDIT_COLUMNS), rows
@@ -2103,7 +2131,7 @@ class JobRunner:
             exists=exists,
             template=src.path_template,
             overwrite=src.overwrite,
-            concurrency=src.concurrency,
+            concurrency=paced_concurrency(src, conn.profile.pacing),
             gate=lambda: self.gate(node),
         )
         failed = sum(1 for r in res.rows if r["status"] == "failed")
@@ -3037,6 +3065,7 @@ class JobRunner:
             await self._dv_outputs_changes(d, dr, conn, wm, plans, input_cols, {})
             self._fail(dr, refuse, stop=True)
         folder = self.run_dir / (wm.spec.job or "dataverse")
+        self.log(f"{dr.label}: {self._pace(conn, wm.spec.options)}")
         results: dict[int, RunResult] = {}
         async with self._logic_off(d, dr, conn):
             stop_why = await self._write_chunks(
@@ -3984,7 +4013,7 @@ class JobRunner:
                     columns=header,
                     mode=d.mode,
                     keys=d.keys,
-                    batch_size=d.batch_size,
+                    batch_size=paced_batch_size(d, connection_pacing(d.connection)),
                 )
             except BaseException:
                 conn.close()
@@ -4003,7 +4032,7 @@ class JobRunner:
                     columns=header,
                     mode=d.mode,
                     keys=d.keys,
-                    batch_size=d.batch_size,
+                    batch_size=paced_batch_size(d, connection_pacing(d.connection)),
                 )
             except BaseException:
                 conn.close()
@@ -4310,7 +4339,7 @@ class JobRunner:
                 data,
                 action=d.action,
                 keys=d.keys,
-                batch_size=d.batch_size,
+                batch_size=paced_batch_size(d, oc.profile.pacing, client.max_batch),
                 errors=d.errors.mode,
                 max_errors=max_errors,
                 company=company,

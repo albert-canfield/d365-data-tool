@@ -1,0 +1,28 @@
+{# Throttling and retries (ui.pacingform). Set `pacing_kind` to the data connection's kind;
+   leave it unset on the environment form, where each field shows for the products that use it
+   (data-when on the Product select). `v` holds the form values. #}
+{% from "_fieldhelp.html" import field_help %}
+{% set pfields = pacing_form.fields_for(pacing_kind or none) %}
+{% if pfields %}
+<fieldset class="sub pacing" id="pacing">
+  <legend>Throttling and retries</legend>
+  <small class="help">How fast requests go and how hard failed ones are tried again. Leave a field empty for the default; a job's own settings win over these.</small>
+  <div class="grid">
+  {% for f in pfields %}
+    {% set fid = 'pc-' ~ f.key | replace('_', '-') %}
+    <label for="{{ fid }}"{% if not pacing_kind %} data-when="kind={{ pacing_form.profile_kinds(f) }}"{% endif %}>{{ f.label }}{{ field_help('pacing.' ~ f.key, fid, title=f.label) }}
+    {% if f.kind == 'mode' %}
+      <select id="{{ fid }}" name="{{ f.name }}">
+        <option value="" {{ 'selected' if v.get(f.name) != 'fixed' }}>Automatic (adapts to throttling)</option>
+        <option value="fixed" {{ 'selected' if v.get(f.name) == 'fixed' }}>Fixed</option>
+      </select>
+    {% else %}
+      <input id="{{ fid }}" name="{{ f.name }}" type="number" min="{{ f.low | int }}"{% if f.high %} max="{{ f.high | int }}"{% endif %} step="1" inputmode="numeric" placeholder="default" value="{{ v.get(f.name, '') }}">
+    {% endif %}
+    {% if pacing_kind %}<small class="help">{{ f.help(pacing_kind) }}</small>
+    {% else %}{% for kinds, text in pacing_form.profile_helps(f) %}<small class="help" data-when="kind={{ kinds }}">{{ text }}</small>{% endfor %}{% endif %}
+    </label>
+  {% endfor %}
+  </div>
+</fieldset>
+{% endif %}

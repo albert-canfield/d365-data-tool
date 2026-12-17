@@ -18,6 +18,7 @@ from d365tool.config import (
     is_secret_ref,
     secret_ref_for,
 )
+from d365tool.ui import pacingform
 
 # (kind, label, icon, one-line description) by group, in menu order
 KIND_GROUPS: list[tuple[str, list[tuple[str, str, str, str]]]] = [
@@ -355,6 +356,7 @@ def from_form(
             data["headers"] = parse_headers(str(form.get("headers") or ""))
         else:
             data[f.key] = _s(form, f.key)
+    data["pacing"] = pacingform.from_form(form, kind)
     data = {k: v for k, v in data.items() if v is not None and v != {}}
     return DataConnection.model_validate(data), out
 
@@ -402,6 +404,7 @@ def form_values(c: DataConnection) -> dict[str, Any]:
         elif f.key not in ("auth",):
             val = getattr(c, f.key, None)
             v[f.key] = "" if val is None or (f.key == "timeout" and val == 30) else val
+    v.update(pacingform.form_values(c.pacing))
     return v
 
 

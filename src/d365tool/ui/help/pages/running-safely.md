@@ -210,7 +210,7 @@ Long runs meet throttling, timeouts and short outages. None of these ends a run 
 | Still failing after those retries | A Dataverse source page (FetchXML or SQL) or a write batch is tried again after 15 s, 30 s, 1 min, 2 min, ... for up to 10 minutes in all; a page with the same paging cookie, so none is skipped or read twice. Only then does the run end (failed), and it can be resumed. |
 | One `$batch` request refused, or one bad row in a batch | The batch is split until the bad row is alone; the others are written. What happens to the bad row follows the destination's `errors` mode. |
 
-Every retry is a line in `run.log` and in the run's journal (see [Tracing an incident](#trace)). The limits can be changed per job:
+Every retry is a line in `run.log` and in the run's journal (see [Tracing an incident](#trace)). The limits can be set once for a connection (see [Throttling and retries per connection](#pacing)) or per job:
 
 ```yaml
 resilience:
@@ -222,6 +222,59 @@ resilience:
 ```
 
 Rows that fail for a reason of their own (a validation error, a record that doesn't exist) are not retried: they follow the destination's `errors` mode and never stop the other rows unless the mode is `fail` or `max_errors` is reached.
+
+## Throttling and retries per connection {#pacing}
+
+Out of the box every run paces itself: it waits as long as the service asks, backs off after errors, sends fewer requests at once when it is throttled, waits out short outages and then stops in a way that can be resumed. Nothing needs setting for that.
+
+Dataverse applies service protection limits per user, over a sliding 5-minute window:
+
+| Limit | Per user, per 5 minutes |
+|---|---|
+| Requests | 6,000 |
+| Combined execution time | 20 minutes |
+| Concurrent requests | 52 |
+
+Past a limit, requests are answered **429** with a `Retry-After`. Dataverse also sends an `x-ms-dop-hint` header with the number of parallel requests it recommends; in automatic mode a write never goes above it, and the write log says when it lowered the ceiling.
+
+To pace one environment or data connection differently, open it (**Environments**, then **Edit**), expand **Advanced** and fill in **Throttling and retries**. Empty fields keep the defaults; the form shows only the fields that kind of connection uses.
+
+| Field | Default | Used by |
+|---|---|---|
+| Most requests at once (`max_parallel`) | automatic: starts at 4, up to 52 | Dataverse (writes; also caps audit detail and file download requests) |
+| Parallel requests (`adaptive`) | automatic | Dataverse |
+| Rows per write batch (`batch_size`) | 100 (Dataverse), 50 (F&O, Business Central), 1,000 (databases) | Dataverse, F&O, Business Central, SQL Server, PostgreSQL, MySQL, Oracle |
+| Requests per minute (`requests_per_minute`) | no cap | Dataverse, F&O, Business Central, HTTP, OAuth |
+| Retries after an error (`max_retries`) | 5 (HTTP: the step's `retries`, 3) | Dataverse, F&O, Business Central, HTTP, OAuth |
+| Retries when throttled (`max_throttle_retries`) | 10 (HTTP: counted with the other retries) | Dataverse, F&O, Business Central, HTTP, OAuth |
+| Longest wait between retries (`max_backoff`) | 30 seconds | Dataverse, F&O, Business Central, HTTP, OAuth |
+| Wait out an outage for (`outage_wait`) | 600 seconds (HTTP: 0) | Dataverse, F&O, Business Central, HTTP, OAuth |
+
+The same settings in `profiles.yaml` (or `connections.yaml`), or with `d365 profile set NAME --max-parallel 6 --fixed --batch-size 100 --requests-per-minute 600`:
+
+```yaml
+profiles:
+  contoso-prod:
+    url: https://contoso.crm.dynamics.com
+    pacing:
+      max_parallel: 6
+      adaptive: false        # always 6 at a time
+      batch_size: 100
+      requests_per_minute: 600
+      outage_wait: 900
+```
+
+**Which setting wins**, field by field:
+
+1. what the job itself sets: a destination's `batch_size` or `concurrency`, a source's `concurrency`, an HTTP step's `retries`, the job's `resilience:` block;
+2. then the connection's throttling and retries;
+3. then the defaults above.
+
+A job that leaves out a batch size or concurrency uses the connection's. Pacing never changes what may be written: a read-only environment stays read-only.
+
+Each Dataverse destination writes the pace it used to `run.log` and its write log, e.g. `pace: auto from 4 up to 8 parallel, batches of 200, at most 600 requests a minute`.
+
+**For a busy production environment**, prefer a fixed, modest pace over automatic: 4 to 8 requests at once and batches of 100 to 200, so other users and integrations keep their share of the limits. Schedule large loads for quiet hours, and give long runs a generous outage wait.
 
 ## If a run is interrupted {#interrupted}
 

@@ -173,6 +173,39 @@ def set_(
     no_impersonate: Annotated[
         bool, typer.Option("--no-impersonate", help="Run as the signed-in user again")
     ] = False,
+    max_parallel: Annotated[
+        int | None,
+        typer.Option(help="Pacing: most requests at once (ceiling of auto, or fixed with --fixed)"),
+    ] = None,
+    adaptive: Annotated[
+        bool | None,
+        typer.Option(
+            "--adaptive/--fixed",
+            help="Pacing: adapt parallelism to throttling, or always use --max-parallel",
+        ),
+    ] = None,
+    batch_size: Annotated[
+        int | None, typer.Option(help="Pacing: default rows per write batch (1-1000)")
+    ] = None,
+    requests_per_minute: Annotated[
+        int | None, typer.Option(help="Pacing: send at most this many requests a minute")
+    ] = None,
+    max_retries: Annotated[
+        int | None, typer.Option(help="Pacing: retries after a 5xx, timeout or lost connection")
+    ] = None,
+    max_throttle_retries: Annotated[
+        int | None, typer.Option(help="Pacing: retries after a 429 (throttled)")
+    ] = None,
+    max_backoff: Annotated[
+        float | None, typer.Option(help="Pacing: longest wait between two retries (seconds)")
+    ] = None,
+    outage_wait: Annotated[
+        float | None,
+        typer.Option(help="Pacing: seconds to wait out an outage before stopping (0: fail fast)"),
+    ] = None,
+    clear_pacing: Annotated[
+        bool, typer.Option("--clear-pacing", help="Back to the default throttling and retries")
+    ] = False,
 ) -> None:
     """Change settings on an existing profile."""
     profiles = _load()
@@ -183,11 +216,29 @@ def set_(
     changes = {k: v for k, v in {"allow_writes": allow_writes, "url": url}.items() if v is not None}
     if url is not None and url.rstrip("/").lower() != profiles[name].url.lower():
         changes["impersonate"] = None
+    pacing = {
+        k: v
+        for k, v in {
+            "max_parallel": max_parallel,
+            "adaptive": adaptive,
+            "batch_size": batch_size,
+            "requests_per_minute": requests_per_minute,
+            "max_retries": max_retries,
+            "max_throttle_retries": max_throttle_retries,
+            "max_backoff": max_backoff,
+            "outage_wait": outage_wait,
+        }.items()
+        if v is not None
+    }
+    if clear_pacing or pacing:
+        old = profiles[name].pacing
+        base = {} if clear_pacing or old is None else old.model_dump(exclude_none=True)
+        changes["pacing"] = {**base, **pacing} or None
     run_as_change = impersonate is not None or no_impersonate
     if not changes and not run_as_change:
         raise fail(
-            "Nothing to change; pass --allow-writes, --read-only, --url, --impersonate or "
-            "--no-impersonate."
+            "Nothing to change; pass --allow-writes, --read-only, --url, --impersonate, "
+            "--no-impersonate or a pacing option (see --help)."
         )
     try:
         new = Profile.model_validate(profiles[name].model_dump() | changes)
@@ -200,6 +251,10 @@ def set_(
     writes = "on" if new.allow_writes else "off"
     runs_as = f", runs as {new.impersonate.label}" if new.impersonate else ""
     console.print(f"Updated profile [bold]{name}[/bold] (writes {writes}{runs_as}).")
+    if "pacing" in changes:
+        paced = new.pacing.model_dump(exclude_none=True) if new.pacing else {}
+        shown = ", ".join(f"{k}={v}" for k, v in paced.items()) or "defaults"
+        console.print(f"Pacing: {shown}")
 
 
 def _run_as_change(name: str, prof: Profile, text: str | None) -> RunAs | None:

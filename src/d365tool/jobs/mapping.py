@@ -178,6 +178,9 @@ def build_write_mapping(
     cap = o.max_records
     if max_records is not None:
         cap = max_records if cap is None else min(cap, max_records)
+    # Batch size and concurrency the job leaves unset come from the connection's pacing
+    # (write.engine.plan_write), so only explicit ones are passed on.
+    pace = {k: getattr(o, k) for k in ("batch_size", "concurrency") if k in o.model_fields_set}
     try:
         spec = WriteSpec.model_validate(
             {
@@ -186,8 +189,7 @@ def build_write_mapping(
                 "match": match,
                 "columns": columns,
                 "options": {
-                    "batch_size": o.batch_size,
-                    "concurrency": o.concurrency,
+                    **pace,
                     "bypass": bypass,
                     "max_records": cap,
                     "empty_as_null": o.empty_as_null,

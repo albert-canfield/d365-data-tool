@@ -17,6 +17,13 @@ import httpx
 from d365tool.config import get_data_connection
 from d365tool.connectors import jsonpath
 from d365tool.connectors.secrets import expand_all
+from d365tool.pacing import (
+    RateLimiter,
+    connection_pacing,
+    explicit,
+    outage_delays,
+    shared_limiter,
+)
 
 RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504}
 Sleep = Callable[[float], Awaitable[None]]
@@ -34,6 +41,42 @@ def _retry_after(resp: httpx.Response) -> float | None:
     return retry_after(resp)
 
 
+@dataclass
+class HttpPace:
+    """How an HTTP read or write retries and paces its requests: the step's own `retries`
+    when it sets them, else its data connection's `pacing`, else the defaults (3 retries,
+    429s counted with the others, waits up to 30 s, no outage wait, no rate cap)."""
+
+    retries: int = 3
+    # Retries of a 429 on their own; None: they count against `retries`.
+    throttle_retries: int | None = None
+    max_backoff: float = 30.0
+    # Seconds to keep trying, after the retries, while the server is unavailable.
+    outage_wait: float = 0.0
+    limiter: RateLimiter | None = None
+
+    @classmethod
+    def of(cls, step: Any) -> HttpPace:
+        name = getattr(step, "connection", None)
+        url = str(getattr(step, "url", "") or "")
+        if url.startswith(CONNECTION_PREFIX):
+            name = url[len(CONNECTION_PREFIX) :].partition("/")[0]
+        retries = int(getattr(step, "retries", 3))
+        pacing = connection_pacing(name)
+        if pacing is None:
+            return cls(retries=retries)
+        if pacing.max_retries is not None and not explicit(step, "retries"):
+            retries = pacing.max_retries
+        rpm = pacing.requests_per_minute
+        return cls(
+            retries=retries,
+            throttle_retries=pacing.max_throttle_retries,
+            max_backoff=pacing.max_backoff or 30.0,
+            outage_wait=pacing.outage_wait or 0.0,
+            limiter=shared_limiter(f"http:{name}", rpm) if rpm else None,
+        )
+
+
 async def send(
     http: httpx.AsyncClient,
     method: str,
@@ -41,26 +84,50 @@ async def send(
     *,
     retries: int,
     sleep: Sleep = asyncio.sleep,
+    pace: HttpPace | None = None,
     **kw: Any,
 ) -> httpx.Response:
-    """One request, retried with backoff on 429 / 5xx / network errors."""
-    attempt = 0
+    """One request, retried with backoff on 429 / 5xx / network errors (`pace`: the limits
+    and rate cap of the step's connection)."""
+    pace = pace or HttpPace(retries=retries)
+    retries = pace.retries
+    waits = outage_delays(pace.outage_wait) if pace.outage_wait else []
+    attempt = throttled = outage = 0
     while True:
+        if pace.limiter is not None:
+            await pace.limiter.wait(sleep)
         try:
             resp = await http.request(method, url, **kw)
         except (httpx.TransportError, httpx.TimeoutException) as e:
-            if attempt >= retries:
-                raise HttpError(f"{method} {url}: {e or type(e).__name__}") from e
-            await sleep(min(2.0**attempt, 30.0))
-            attempt += 1
-            continue
+            if attempt < retries:
+                await sleep(min(2.0**attempt, pace.max_backoff))
+                attempt += 1
+                continue
+            if outage < len(waits):
+                await sleep(waits[outage])
+                outage += 1
+                attempt = throttled = 0
+                continue
+            raise HttpError(f"{method} {url}: {e or type(e).__name__}") from e
         if resp.status_code < 400:
             return resp
-        if resp.status_code in RETRY_STATUS and attempt < retries:
-            delay = _retry_after(resp)
-            await sleep(min(2.0**attempt, 30.0) if delay is None else delay)
-            attempt += 1
-            continue
+        if resp.status_code in RETRY_STATUS:
+            own = resp.status_code == 429 and pace.throttle_retries is not None
+            if own and throttled < (pace.throttle_retries or 0):
+                delay = _retry_after(resp)
+                await sleep(min(2.0**throttled, pace.max_backoff) if delay is None else delay)
+                throttled += 1
+                continue
+            if not own and attempt < retries:
+                delay = _retry_after(resp)
+                await sleep(min(2.0**attempt, pace.max_backoff) if delay is None else delay)
+                attempt += 1
+                continue
+            if outage < len(waits):
+                await sleep(waits[outage])
+                outage += 1
+                attempt = throttled = 0
+                continue
         raise HttpError(
             f"{method} {url}: HTTP {resp.status_code} {resp.text.strip()[:300]}", resp.status_code
         )
@@ -229,6 +296,7 @@ async def _authed_send(
     *,
     retries: int,
     sleep: Sleep,
+    pace: HttpPace | None = None,
     **kw: Any,
 ) -> httpx.Response:
     """`send`, with the auth applied; an OAuth 401 gets one fresh token and one retry."""
@@ -236,13 +304,14 @@ async def _authed_send(
     h = dict(headers)
     await apply_auth(http, auth, tokens, h, params)
     target = str(httpx.URL(url).copy_merge_params(params)) if params else url
+    opts: dict[str, Any] = {"retries": retries, "sleep": sleep, "pace": pace, "headers": h}
     try:
-        return await send(http, method, target, retries=retries, sleep=sleep, headers=h, **kw)
+        return await send(http, method, target, **opts, **kw)
     except HttpError as e:
         if e.status != 401 or auth is None or not auth.type.startswith("oauth_"):
             raise
     await apply_auth(http, auth, tokens, h, params, force=True)
-    return await send(http, method, target, retries=retries, sleep=sleep, headers=h, **kw)
+    return await send(http, method, target, **opts, **kw)
 
 
 async def test_connection(
@@ -323,6 +392,7 @@ async def iter_http(
     auth = getattr(src, "auth", None) or connection_auth(getattr(src, "connection", None), src.url)
     tokens = tokens or TokenCache()
     warnings = warnings if warnings is not None else []
+    pace = HttpPace.of(src)
     headers = {"Accept": "application/json", **expanded}
     params: dict[str, Any] = dict(src.params)
     pg = src.pagination
@@ -351,7 +421,16 @@ async def iter_http(
             target = str(httpx.URL(url).copy_merge_params(p))
             hdrs = kw.pop("headers")
             resp = await _authed_send(
-                http, src.method, target, auth, tokens, hdrs, retries=src.retries, sleep=sleep, **kw
+                http,
+                src.method,
+                target,
+                auth,
+                tokens,
+                hdrs,
+                retries=pace.retries,
+                sleep=sleep,
+                pace=pace,
+                **kw,
             )
             pages += 1
             try:
@@ -417,6 +496,7 @@ async def send_http(
         getattr(dest, "connection", None), dest.url
     )
     tokens = tokens or TokenCache()
+    pace = HttpPace.of(dest)
     headers = {"Content-Type": "application/json", **expanded}
     result: list[tuple[str, int | None, str | None]] = [("not_sent", None, None)] * len(rows)
     out = SendOutcome(result)
@@ -431,8 +511,9 @@ async def send_http(
                     auth,
                     tokens,
                     headers,
-                    retries=dest.retries,
+                    retries=pace.retries,
                     sleep=sleep,
+                    pace=pace,
                     content=json.dumps(body, default=str).encode("utf-8"),
                 )
             except HttpError as e:

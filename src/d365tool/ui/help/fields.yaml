@@ -1641,6 +1641,45 @@ dataconn.secret_ref:
   text: Use a secret you stored yourself instead of pasting it.
   format: 'keychain:<service>/<name>, or env:NAME for an environment variable.'
   examples: ['keychain:d365tool/contoso-sftp', 'env:CONTOSO_SFTP_PASSWORD']
+pacing.max_parallel:
+  text: Most requests this connection sends at once.
+  format: 'A whole number from 1 to 52. Automatic mode starts at 4, adds one after a run of successes, halves when throttled, and never goes above this (or the parallelism Dataverse recommends). Fixed mode always uses it.'
+  examples: [4, 8]
+  docs: /help/running-safely#pacing
+pacing.adaptive:
+  text: Adapt parallel requests to throttling, or keep them fixed.
+  format: 'Automatic (default) or Fixed. Fixed suits a busy production environment: a steady, predictable load.'
+  docs: /help/running-safely#pacing
+pacing.batch_size:
+  text: Rows per write batch when the job doesn't set one.
+  format: 'A whole number from 1 to 1,000. Dataverse writes are capped at 1,000, F&O and Business Central at 100 per $batch.'
+  examples: [100, 200]
+  docs: /help/running-safely#pacing
+pacing.requests_per_minute:
+  text: A hard cap on requests sent per minute.
+  format: 'A whole number. Requests are spaced evenly; 600 means one every 0.1 seconds. A $batch counts as one request here, though Dataverse counts each request inside it.'
+  examples: [600, 1200]
+  docs: /help/running-safely#pacing
+pacing.max_retries:
+  text: Retries of a request after a server error, timeout or dropped connection.
+  format: 'A whole number from 0 to 50. Waits double from 1 second, up to the longest wait.'
+  examples: [5]
+  docs: /help/running-safely#resilience
+pacing.max_throttle_retries:
+  text: Retries of a request the service throttled (HTTP 429).
+  format: 'A whole number from 0 to 50. Each retry waits as long as the reply asks (Retry-After), at most 5 minutes.'
+  examples: [10]
+  docs: /help/running-safely#resilience
+pacing.max_backoff:
+  text: Longest wait between two retries of one request.
+  format: 'Seconds, from 1 to 300.'
+  examples: [30]
+  docs: /help/running-safely#resilience
+pacing.outage_wait:
+  text: How long a run keeps retrying while the service is unreachable.
+  format: 'Seconds. A source page or write batch is tried again after 15 s, 30 s, 1 min, 2 min, ... until this runs out; then the run stops and can be resumed. 0 stops at once.'
+  examples: [600, 0]
+  docs: /help/running-safely#resilience
 
 # Integrations > MCP
 
