@@ -15,7 +15,6 @@ from d365tool.jobs import load_job
 from d365tool.jobs.runner import (
     LOCAL_ONLY_REPORT,
     PLACEHOLDER_PREFIX,
-    JobRefused,
     RunOptions,
     is_placeholder,
     preflight,
@@ -246,8 +245,8 @@ async def test_local_only_runs_on_a_read_only_profile(
     job, store, client, meta, workdir, tmp_path, recorder
 ):
     ro = Profile(url=URL, allow_writes=False)
-    with pytest.raises(JobRefused):
-        preflight(job, "dev", ro, RunOptions())
+    # A real run on a read-only profile runs dry (the runner), so preflight lets it through.
+    preflight(job, "dev", ro, RunOptions())
     preflight(job, "dev", ro, RunOptions(local_only=True))
     job.local_only = True
     preflight(job, "dev", ro, RunOptions())
@@ -289,13 +288,13 @@ async def test_the_run_makes_its_clients_refuse_writes(
     assert client.read_only is False
 
 
-async def test_a_dry_run_of_a_local_only_job_writes_no_change_files(
+async def test_a_dry_run_of_a_local_only_job_writes_dry_run_change_files(
     job, store, client, meta, workdir, tmp_path, recorder
 ):
     job.local_only = True
     rep = await go(job, store, client, meta, workdir, tmp_path, dry_run=True)
-    assert rep.status == "planned" and rep.local_only and not rep.change_files
-    assert not (workdir / "output").exists()
+    assert rep.status == "planned" and rep.local_only and rep.change_files
+    assert all(" (dry run)" in f for f in rep.change_files)
 
 
 def _changes(tmp_path, **kw):

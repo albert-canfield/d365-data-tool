@@ -350,9 +350,9 @@ def test_post_routes_require_csrf(client, jobs_dir, chained):
     assert sorted(p.name for p in jobs_dir.iterdir()) == ["data", "people.yaml"]
 
 
-def test_run_refuses_read_only_profile(client, chained):
+def test_run_on_a_read_only_profile_is_a_dry_run(client, chained):
     r = client.post("/jobs/run?job=people.yaml", headers=H)
-    assert "read-only" in r.text and "d365 profile set dev --allow-writes" in r.text
+    assert "Dry run (environment is read-only)" in r.text
     assert "Yes, run it" not in r.text
     r = client.post("/jobs/run/confirm?job=people.yaml&task=nope", headers=H)
     assert "dry run first" in r.text

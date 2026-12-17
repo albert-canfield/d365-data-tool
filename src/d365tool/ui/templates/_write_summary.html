@@ -5,7 +5,7 @@
   <ul class="writes">
   {%- for w in writes.lines %}
     {%- if w.writes %}
-    <li><code>{{ w.table }}</code>: {{ w.what }}{% if w.task %} <span class="muted">(task {{ w.task }})</span>{% endif %} &mdash; {{ w.where }}</li>
+    <li><code>{{ w.table }}</code>: {{ w.what }}{% if w.split %} <span class="split">({{ w.split }})</span>{% endif %}{% if w.task %} <span class="muted">(task {{ w.task }})</span>{% endif %} &mdash; {{ w.where }}{% if w.url %} <small class="muted">{{ w.url }}</small>{% endif %}</li>
     {%- else %}
     <li class="muted">task {{ w.task }}: {{ w.what }}</li>
     {%- endif %}

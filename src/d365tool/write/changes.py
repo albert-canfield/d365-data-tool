@@ -9,6 +9,9 @@ Each destination's rows go to `<folder>/<job> - <destination>.csv` (a dry run's 
   destinations can refer to it) and alternate-key / match-field values;
 - every mapped column with the value that would be sent, after coercion: lookups as
   `entityset(id)`, choices as their value plus `<column>_label` when the input held a label;
+- with the before values (`compare`, dry runs): a `<column> (was)` column before each mapped
+  column with the record's current value (`write.compare`), and `changed`, the columns
+  whose value differs (rows where none does are noted `unchanged`);
 - `note`: placeholder id, unchanged, ...;
 - a real run's file (`sent`) also has `result` (ok, failed, not_sent, skipped, unchanged)
   and `error` for every row.
@@ -36,10 +39,15 @@ DRY_RUN_SUFFIX = " (dry run)"
 # The folder in a run's log folder that keeps a copy of each of its change files.
 CHANGES_DIR = "changes"
 NOTE = "note"
+CHANGED = "changed"
+WAS = " (was)"
+NAME_SUFFIX = "_name"
+LABEL_SUFFIX = "_label"
 RESULT = "result"
 ERROR = "error"
 # Outcomes of a sent row that are not a success; anything else written is `ok`.
 NOT_OK = frozenset({"failed", "not_sent", "skipped", "unchanged", "invalid", "error"})
+_GUID = re.compile(r"\{?[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?")
 _KEY_PART = re.compile(r"([A-Za-z_][\w.]*)=('(?:[^']|'')*'|[^,)]+)")
 
 
@@ -136,11 +144,13 @@ class ChangeFile:
         columns: list[str],
         input_columns: list[str],
         sent: bool = False,
+        compared: bool = False,
     ) -> None:
         self.table = table
         self.sent = sent
         self.keys = list(dict.fromkeys(keys))
-        tail = [NOTE, RESULT, ERROR] if sent else [NOTE]
+        tail = [CHANGED] if compared else []
+        tail += [NOTE, RESULT, ERROR] if sent else [NOTE]
         self.changes = _Sheet(path, ["action", "table", *self.keys], tail)
         self.changes.expect([c for c in columns if c not in self.keys])
         self.rejected = _Sheet(rejected, ["action", "table", "row"], ["code", "reason"])
@@ -233,7 +243,11 @@ def record_values(rec: dict[str, Any]) -> dict[str, Any]:
 
 
 class DataverseChanges(ChangeFile):
-    """Change rows of a Dataverse destination, added a planned chunk at a time."""
+    """Change rows of a Dataverse destination, added a planned chunk at a time.
+
+    `compare` (column -> attribute, see `write.compare.column_attrs`) adds each mapped
+    column's current value (`<column> (was)`) and `changed`; `add` then takes the chunk's
+    current values. `sets` names the entity set of a lookup's target table."""
 
     def __init__(
         self,
@@ -247,6 +261,9 @@ class DataverseChanges(ChangeFile):
         input_columns: list[str],
         choices: set[str] | None = None,
         sent: bool = False,
+        compare: dict[str, Any] | None = None,
+        sets: dict[str, str] | None = None,
+        primary_name: str | None = None,
     ) -> None:
         self.primary_id = primary_id.lower()
         # Choice (option set, two-option) attributes: their input may be a label.
@@ -255,14 +272,26 @@ class DataverseChanges(ChangeFile):
         # attribute -> input column it is read from
         self.sources = {a.split(":", 1)[0].lower(): c for c, a in mapping.items()}
         mapped = [a for a in self.sources if a != self.primary_id]
+        self.compare = compare
+        self.sets = sets or {}
+        self.fields = [a for a in mapped if a not in self.match_keys]
+        name = (primary_name or "").lower()
+        self.primary_name = name if name and name not in (self.primary_id, *mapped) else None
+        # Rows compared with the current record: some column differs / none does.
+        self.changed_rows = 0
+        self.unchanged_rows = 0
+        columns = mapped
+        if compare is not None:
+            columns = [c for a in mapped for c in ((a + WAS, a) if a in self.fields else (a,))]
         super().__init__(
             path,
             rejected,
             table=entity,
             keys=[self.primary_id, *self.match_keys],
-            columns=mapped,
+            columns=columns,
             input_columns=input_columns,
             sent=sent,
+            compared=compare is not None,
         )
 
     def _source(self, row: dict[str, Any], attr: str) -> Any:
@@ -272,12 +301,23 @@ class DataverseChanges(ChangeFile):
             col = low.get(attr)
         return row.get(col) if col is not None else None
 
+    def _column(self, key: str) -> str:
+        """A planned value's column: with `compare`, a lookup bound through a navigation
+        property goes under its attribute's name."""
+        if self.compare is None:
+            return key
+        a = self.compare.get(key.lower())
+        return a.logical_name if a is not None else key
+
     def add(
         self,
         rows: list[dict[str, Any]],
         outcome: list[tuple[str, Any, Any, Any, Any]],
         records: list[dict[str, Any]],
+        current: dict[int, Any] | None = None,
     ) -> None:
+        """`current`: input row -> the record's current values (None: not found), for the
+        rows that were looked up."""
         by_row: dict[int, dict[str, Any]] = {}
         for rec in records:
             by_row.setdefault(int(rec["row"]), rec)
@@ -285,6 +325,8 @@ class DataverseChanges(ChangeFile):
             row = rows[k] if k < len(rows) else {}
             rec = by_row.get(k + 1)
             if res == "unchanged":
+                if self.compare is not None:
+                    self.unchanged_rows += 1
                 self.change("none", {self.primary_id: rid}, ["unchanged"], "unchanged")
                 continue
             if res in ("invalid", "skipped", "error", "failed") and not (self.sent and rec):
@@ -293,7 +335,7 @@ class DataverseChanges(ChangeFile):
             if rec is None:
                 continue
             action = str(rec.get("op") or res.removeprefix("would_"))
-            values = record_values(rec)
+            values = {self._column(c): v for c, v in record_values(rec).items()}
             keys = key_values(rec.get("key_path"))
             out: dict[str, Any] = {self.primary_id: rid}
             values.pop(self.primary_id, None)
@@ -304,15 +346,26 @@ class DataverseChanges(ChangeFile):
                     out[mk] = keys[mk]
                 else:
                     out[mk] = self._source(row, mk)
+            notes = []
+            if self.compare is not None:
+                notes += self._compare(action, k + 1, values, out, current)
+                cur = current.get(k + 1) if current is not None else None
+                if cur and is_placeholder(rid) and cur.get(self.primary_id):
+                    # Found by its alternate key: the record's own id, not a placeholder.
+                    rid = out[self.primary_id] = cur[self.primary_id]
             for attr, v in values.items():
                 out[attr] = v
-                if attr.lower() in self.choices:
-                    raw = self._source(row, attr.lower())
+                low = attr.lower()
+                raw = self._source(row, low)
+                if low in self.choices:
                     if isinstance(raw, str) and raw.strip() and not _is_number(raw):
-                        out[f"{attr}_label"] = raw
-            notes = []
+                        out[f"{attr}{LABEL_SUFFIX}"] = raw
+                elif self.compare is not None and isinstance(raw, str) and raw.strip():
+                    a = self.compare.get(low)
+                    if a is not None and a.is_lookup and not _GUID.fullmatch(raw.strip()):
+                        out[f"{attr}{NAME_SUFFIX}"] = raw
             if is_placeholder(rid) and not rec.get("record_id"):
-                notes.append("placeholder id")
+                notes.insert(0, "placeholder id")
             if rec.get("also_ids"):
                 notes.append("also " + ", ".join(rec["also_ids"]))
             if not self.sent:
@@ -320,6 +373,43 @@ class DataverseChanges(ChangeFile):
                 continue
             error = f"{code}: {msg}" if code and msg else msg or code
             self.change(action, out, notes, sent_result(res), error)
+
+    def _compare(
+        self,
+        action: str,
+        row: int,
+        values: dict[str, Any],
+        out: dict[str, Any],
+        current: dict[int, Any] | None,
+    ) -> list[str]:
+        """Fill the `(was)` columns and `changed` of one row; returns its notes."""
+        from d365tool.write.compare import compare_values
+
+        assert self.compare is not None
+        looked = current is not None and row in current
+        cur = current.get(row) if current is not None else None
+        delete = action == "delete"
+        extra = [*self.fields, *([self.primary_name] if self.primary_name else [])]
+        if self.primary_name and delete:
+            self.changes.expect([self.primary_name + WAS])
+        notes: list[str] = []
+        if looked:
+            was, changed = compare_values(
+                self.compare, values, cur, self.sets, delete=delete, extra=extra if delete else []
+            )
+            for col, v in was.items():
+                out[col + WAS] = v
+            if cur is None:
+                notes.append("new record" if action == "upsert" else "record not found")
+        else:
+            changed = [c for c, v in values.items() if v not in (None, "")]
+        out[CHANGED] = ", ".join(changed)
+        if looked and cur is not None and not changed:
+            self.unchanged_rows += 1
+            notes.append("unchanged")
+        else:
+            self.changed_rows += 1
+        return notes
 
 
 class ODataChanges(ChangeFile):

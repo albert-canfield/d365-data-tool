@@ -6,13 +6,12 @@ import json
 import uuid
 
 import httpx
-import pytest
 import respx
 from jobfixtures import BASE, metadata
 
 from d365tool.config import Profile
 from d365tool.jobs import load_job
-from d365tool.jobs.runner import JobRefused, RunOptions, run_job
+from d365tool.jobs.runner import RunOptions, run_job
 from d365tool.write import logic
 
 W1 = "77777777-0000-0000-0000-000000000001"
@@ -112,13 +111,13 @@ async def test_workflows_are_off_while_writing_and_values_are_cleaned(tmp_path, 
 
 
 @respx.mock
-async def test_read_only_profile_refuses_before_switching(tmp_path, client, store):
+async def test_read_only_profile_runs_dry_and_switches_nothing(tmp_path, client, store):
     _, switch = mock_workflows()
     create = respx.post(BASE + "x_lines/Microsoft.Dynamics.CRM.CreateMultiple").mock(
         side_effect=created
     )
-    with pytest.raises(JobRefused, match="read-only"):
-        await run(tmp_path, client, store, writes=False)
+    rep = await run(tmp_path, client, store, writes=False)
+    assert rep.dry_run and rep.dry_reason == "read_only"
     assert switch.call_count == 0 and create.call_count == 0
 
 

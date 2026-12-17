@@ -43,7 +43,7 @@
 {% macro status_badge(status, run=None) -%}
 {%- set mark = run_mark(run) if run else None -%}
 {%- if mark and status in ('ok', 'planned', 'succeeded') -%}
-<span class="badge dry" title="{{ mark_titles[mark] }}">{{ icon('check') }} {{ status | replace('_', ' ') }}</span>
+<span class="badge dry" title="{{ mark_titles[mark] }}">{{ icon('check') }} {{ status | replace('_', ' ') }}{% if mark == 'readonly' %} &middot; read-only, dry run{% endif %}</span>
 {%- else -%}
 <span class="badge {{ status_class.get(status or '', '') }}">{{ (status or 'running') | replace('_', ' ') }}</span>
 {%- endif -%}

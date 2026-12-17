@@ -102,7 +102,9 @@ async def test_a_dry_run_sends_no_write_although_the_profile_allows_writes(
     # disable_plugins is only previewed (a read).
     assert any("would switch off" in w for w in dest(rep, "create_line").warnings)
     assert client.read_only is False
-    assert not rep.change_files and not (workdir / "output").exists()
+    # Every dry run keeps its proposed changes, with or without change_files.
+    assert rep.change_files and rep.review_file
+    assert (folder(workdir) / "line-fix - create_line (dry run).csv").exists()
 
 
 async def test_a_dry_run_makes_every_client_refuse_writes_until_it_ends(

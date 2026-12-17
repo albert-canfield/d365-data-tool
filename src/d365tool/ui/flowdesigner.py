@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from markupsafe import Markup
 from pydantic import ValidationError
@@ -63,6 +64,7 @@ from d365tool.oscompat import is_dataless, request_download
 from d365tool.ui import flowdag
 from d365tool.ui.cloud import ensure_editable, off_loop
 from d365tool.ui.forms import FormErrors, describe, parse
+from d365tool.ui.runview import review_context
 from d365tool.ui.tasks import LOG_LINES, control_state, stats_view, tee_events
 from d365tool.ui.workspace import JOB_SUFFIXES, PathError
 
@@ -228,6 +230,8 @@ class FlowTask:
     started: float = field(default_factory=time.time)
     thread: threading.Thread | None = None
     stats: RunStats = field(default_factory=RunStats)
+    # Why a run asked for is a dry run ("read_only": an environment it writes to is).
+    reason: str | None = None
 
     @property
     def done(self) -> bool:
@@ -257,15 +261,30 @@ class FlowTasks:
     def running(self) -> list[FlowTask]:
         return [t for t in self._tasks.values() if not t.done]
 
+    def latest_review(self, ref: str, profile: str | None) -> FlowTask | None:
+        """The latest finished dry run of the flow on `profile` that made a review workbook."""
+        ts = [
+            t
+            for t in self._tasks.values()
+            if t.ref == ref
+            and t.done
+            and t.dry_run
+            and t.profile == profile
+            and isinstance(t.run_id, int)
+            and getattr(t.report, "review_file", None)
+        ]
+        return max(ts, key=lambda t: t.started) if ts else None
+
     def start(
         self, ref: str, flow: Flow, work: Callable[[FlowTask], Any], *, profile: str | None,
-        dry_run: bool, env: str | None,
+        dry_run: bool, env: str | None, reason: str | None = None,
     ) -> FlowTask:  # fmt: skip
         with self._lock:
             busy = next((t for t in self._tasks.values() if t.ref == ref and not t.done), None)
             if busy is not None:
                 return busy
             task = FlowTask(secrets.token_hex(8), ref, flow.flow, profile, dry_run, env)
+            task.reason = reason if dry_run else None
             self._tasks[task.id] = task
             done = sorted((t for t in self._tasks.values() if t.done), key=lambda t: t.started)
             for old in done[: max(0, len(self._tasks) - 50)]:
@@ -1084,25 +1103,37 @@ class FlowDesigner:
             return self.ui.render(request, "_error.html", message=str(e))
         if environment and environment.profile and not request.query_params.get("profile"):
             prof = environment.profile
-        if not dry and not confirmed:
+        reason = "read_only" if dry and str(form.get("reason") or "") == "read_only" else None
+        if not dry:
+            # A real run always goes through the confirmation (the confirm POST); on a
+            # read-only environment Run does a dry run instead.
             from d365tool.jobs.writesummary import flow_summary
 
             shown = op.flow
             writes = await off_loop(lambda: flow_summary(shown, base, prof or shown.profile))
-            return self.ui.render(
-                request,
-                "_flow_confirm.html",
-                ref=ref,
-                env=env,
-                profile=prof,
-                flow_name=op.flow.flow,
-                breakpoints=",".join(bps),
-                jobs=sum(1 for _ in _job_tasks(op.flow)),
-                writes=writes,
-            )
+            if writes.read_only and not writes.blocking:
+                dry, reason = True, "read_only"
+            elif not confirmed or writes.problems:
+                last = self.tasks.latest_review(ref, prof)
+                return self.ui.render(
+                    request,
+                    "_flow_confirm.html",
+                    ref=ref,
+                    env=env,
+                    profile=prof,
+                    flow_name=op.flow.flow,
+                    breakpoints=",".join(bps),
+                    jobs=sum(1 for _ in _job_tasks(op.flow)),
+                    writes=writes,
+                    review_url=f"/runs/{last.run_id}/review?profile={quote(str(prof))}"
+                    if last is not None and prof
+                    else None,
+                    review_run=last.run_id if last is not None else None,
+                )
         flow = op.flow
         opts = FlowOptions(
             dry_run=dry,
+            dry_reason=reason,
             env=env,
             base_dir=base,
             log_root=self.designer.logs,
@@ -1129,7 +1160,7 @@ class FlowDesigner:
                 ),
             )
 
-        t = self.tasks.start(ref, flow, work, profile=prof, dry_run=dry, env=env)
+        t = self.tasks.start(ref, flow, work, profile=prof, dry_run=dry, env=env, reason=reason)
         for _ in range(40):
             if t.run_id is not None or t.done:
                 break
@@ -1137,9 +1168,17 @@ class FlowDesigner:
         return self.task_view(request, t)
 
     def task_view(self, request: Request, t: FlowTask) -> Response:
+        rep = t.report
+        review = review_url = None
+        if rep is not None and getattr(rep, "review_file", None):
+            review = review_context(rep.log_dir)
+            if isinstance(t.run_id, int) and t.profile:
+                review_url = f"/runs/{t.run_id}/review?profile={quote(t.profile)}"
+            else:
+                review = None
         return self.ui.render(
-            request, "_flow_task.html", t=t, rep=t.report, events=t.events[-LOG_LINES:],
-            stats=stats_view(t.stats, None, t.done),
+            request, "_flow_task.html", t=t, rep=rep, events=t.events[-LOG_LINES:],
+            stats=stats_view(t.stats, None, t.done), review=review, review_url=review_url,
         )  # fmt: skip
 
     def _task_of(self, request: Request) -> FlowTask:

@@ -163,16 +163,18 @@ def controls_for(store: Store, ids: list[int]) -> dict[int, dict[str, Any]]:
 OK_STATES = ("ok", "planned", "succeeded")
 MARK_TITLES = {
     "dry": "Dry run: nothing was written",
+    "readonly": "The environment is read-only, so this ran as a dry run: nothing was written",
     "local": "Local files only: nothing was written to Dynamics",
 }
 
 
 def run_mark(run: dict[str, Any]) -> str | None:
-    """'dry' or 'local' for a run that wrote nothing to Dynamics, else None."""
+    """'dry', 'readonly' (a dry run because the environment is read-only) or 'local' for a
+    run that wrote nothing to Dynamics, else None."""
     d = run.get("detail")
     detail = _json(d) if isinstance(d, str) or d is None else d
     if detail.get("dry_run"):
-        return "dry"
+        return "readonly" if detail.get("dry_reason") == "read_only" else "dry"
     if detail.get("local_only"):
         return "local"
     return None
@@ -200,6 +202,8 @@ def run_view(
         and (run["status"] in RESUMABLE_STATUS or state in ("stopped", "interrupted", "failed"))
     )
     mark = "dry" if dry else "local" if local else None
+    if dry and detail.get("dry_reason") == "read_only":
+        mark = "readonly"
     quiet_ok = mark is not None and (shown or "") in OK_STATES
     return {
         **run,
@@ -218,6 +222,7 @@ def run_view(
         "resuming": resuming,
         "resume": resume,
         "dry_run": dry,
+        "dry_reason": detail.get("dry_reason"),
         "local_only": local,
     }
 
@@ -337,6 +342,26 @@ def _report(log_dir: str | None) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def review_file(store: Store, run_id: int) -> Path | None:
+    """A job or flow run's review workbook (`jobs.review`), in its run folder."""
+    from d365tool.jobs.review import REVIEW_FILE
+
+    run = store.get_run(run_id)
+    if run is None or run["kind"] not in ("job", "flow"):
+        return None
+    folder = run_folder(store, run)
+    path = folder / REVIEW_FILE if folder is not None else None
+    return path if path is not None and path.is_file() else None
+
+
+def review_context(folder: str | Path | None) -> dict[str, Any] | None:
+    """The review workbook's preview of a run folder (`jobs.review.preview_view`)."""
+    from d365tool.jobs.review import load_preview, preview_view
+
+    data = load_preview(folder)
+    return preview_view(data) if data is not None else None
+
+
 def change_file(store: Store, run_id: int, index: int, rejected: bool) -> Path | None:
     """A job run's change file (or rejected-rows file) of destination `index`, as its report
     names it: the copy in the run folder (`changes/`), which later runs leave alone, else
@@ -429,6 +454,8 @@ def detail_context(
     detail = {**_json(ctl["detail"] if ctl else None), **_json(run.get("detail"))}
     report = _report(detail.get("log_dir")) if run["kind"] in ("job", "flow") else None
     ctx: dict[str, Any] = {"rv": view, "rdetail": detail, "report": report}
+    if run["kind"] in ("job", "flow") and report is not None and report.get("review_file"):
+        ctx["review"] = review_context(detail.get("log_dir"))
     ctx.update(events_page(store, run_id, ev_page))
     if run["kind"] in ("job", "flow"):
         ctx.update(stats_context(store, run, ctl, view))

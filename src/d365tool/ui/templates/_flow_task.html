@@ -1,7 +1,7 @@
 {% from "_ui.html" import icon %}
 <div class="card task" id="ftask-{{ t.id }}">
   {% if t.run_id is not none and t.profile %}<span hidden data-debug-run="{{ t.run_id }}" data-profile="{{ t.profile }}" data-done="{{ '1' if t.done else '0' }}"></span>{% endif %}
-  <div class="card-head"><h2>{{ 'Dry run' if t.dry_run else 'Run' }} <small class="muted">{{ t.flow_name }}{% if t.env %} &middot; {{ t.env }}{% endif %}{% if t.profile %} on {{ t.profile }}{% endif %}</small>
+  <div class="card-head"><h2>{{ ('Dry run (environment is read-only)' if t.reason == 'read_only' else 'Dry run') if t.dry_run else 'Run' }} <small class="muted">{{ t.flow_name }}{% if t.env %} &middot; {{ t.env }}{% endif %}{% if t.profile %} on {{ t.profile }}{% endif %}</small>
     {% if not t.done %}<span class="badge on"><span class="spinner" aria-hidden="true"></span>running&hellip;</span>
     {% elif t.status == 'error' %}<span class="badge bad">error</span>
     {% elif rep %}<span class="badge {{ 'ok' if rep.status == 'succeeded' else 'bad' }}">{{ rep.status }}</span>{% endif %}</h2>
@@ -9,7 +9,9 @@
   {% if t.error %}<div class="msg err">{{ t.error }}</div>{% endif %}
   {% if stats and (not t.done or stats.nodes) %}{% with sid = 'ftask-' ~ t.id, poll = '/flows/task/' ~ t.id ~ '/stats', stats_every = none if t.done else '1s' %}{% include "_run_stats.html" %}{% endwith %}{% endif %}
   {% if rep %}
+    {% if rep.dry_reason == 'read_only' %}<div class="msg warn ro-notice" role="status">{{ icon('lock') }} An environment this flow writes to is read-only, so this ran as a dry run. Nothing was written.{% if review_url %} Review: <a href="{{ review_url }}" download>review.xlsx</a>{% endif %}</div>{% endif %}
     {% for e in rep.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
+    {% for w in rep.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
     {% if rep.status == 'stopped' %}<div class="msg warn">Stopped. Resume it from the Runs page; done tasks and loop iterations are skipped.</div>{% endif %}
     <div class="tablewrap"><table class="ftasks">
       <thead><tr><th>Task</th><th>Type</th><th>Status</th><th class="num">Tries</th><th>Message</th></tr></thead>
@@ -19,6 +21,7 @@
           <td class="num">{{ r.attempts or '' }}</td><td>{{ r.message }}{% for j in r.job_runs %} <a href="/runs/{{ j }}{{ '?profile=' ~ (t.profile | urlencode) if t.profile }}">job run {{ j }}</a>{% endfor %}</td></tr>
       {% endfor %}</tbody>
     </table></div>
+    {% if review %}{% include "_review.html" %}{% endif %}
   {% else %}
   <details class="runlog" aria-live="off"{% if t.done %} open{% endif %}><summary>Log <small class="muted">last {{ events | length }} lines</small></summary>
   <pre class="events"{% if not t.done %} hx-get="/flows/task/{{ t.id }}/log" hx-trigger="every 2s [this.closest('details').open]" hx-swap="innerHTML"{% endif %}>{% include "_run_log.html" %}</pre></details>

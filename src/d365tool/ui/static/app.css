@@ -1718,6 +1718,20 @@ details.runlog pre.events { margin-top: 6px; }
   .rstats-node { min-width: 0; }
 }
 
+/* Review workbook preview (jobs.review): changed values by weight and colour, no borders. */
+.review { margin-top: var(--s4); }
+.review-head { display: flex; gap: var(--s2); align-items: baseline; justify-content: space-between; flex-wrap: wrap; margin-bottom: var(--s2); }
+.review-head h3 { margin: 0; }
+.review table { font-size: 12.5px; }
+.review-sheet { margin-top: var(--s2); }
+.review-sheet > summary { cursor: pointer; padding: var(--s1) 0; }
+.review-rows td.chg .will { font-weight: 650; color: var(--accent); }
+.review-rows td.chg .was { color: var(--muted); }
+.review-rows .same { color: var(--muted); }
+.ro-notice { font-weight: 600; }
+.writes .split { color: var(--muted); }
+
+
 /* jobs page: folder sidebar and menus */
 .jf-layout { display: grid; grid-template-columns: minmax(14rem, 17rem) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
   gap: var(--gap); min-height: 0; }

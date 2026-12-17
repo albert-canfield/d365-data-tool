@@ -55,6 +55,7 @@ from d365tool.ui.runview import (
     change_file,
     detail_context,
     list_context,
+    review_file,
     run_folder,
     run_mark,
     trace_context,
@@ -554,6 +555,27 @@ class UI:
         media = "application/json" if fname.endswith(".json") else "application/x-ndjson"
         return FileResponse(path, filename=f"run-{run_id}-{fname}", media_type=media)
 
+    async def run_review(self, request: Request) -> Response:
+        """A job or flow run's review workbook (review.xlsx in its run folder)."""
+        run_id = int(request.path_params["run_id"])
+        try:
+            name, _ = self._runs_profile(request)
+        except ConfigError as e:
+            raise HTTPException(404, str(e)) from e
+
+        def find() -> Path | None:
+            with open_store(name) as store:
+                return review_file(store, run_id)
+
+        path = await cloud.off_loop(find)
+        if path is None:
+            raise HTTPException(404, "This run has no review workbook")
+        return FileResponse(
+            path,
+            filename=f"run-{run_id}-{path.name}",
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
     async def run_change_file(self, request: Request) -> Response:
         """A local-only run's change file (`?kind=rejected`: its rejected rows)."""
         run_id = int(request.path_params["run_id"])
@@ -748,6 +770,7 @@ def create_app(
         Route("/runs/{run_id:int}/resume", run_actions.resume, methods=["POST"]),
         Route("/runs/{run_id:int}/files/{fname}", ui.run_file),
         Route("/runs/{run_id:int}/changes/{index:int}", ui.run_change_file),
+        Route("/runs/{run_id:int}/review", ui.run_review),
         Route("/runs/{run_id:int}/trace/{fname}", ui.run_trace_file),
         *SsisImport(ui, designer).routes(),
         *ProjectsPage(ui, designer).routes(),

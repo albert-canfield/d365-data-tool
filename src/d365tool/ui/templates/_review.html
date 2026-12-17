@@ -1,0 +1,29 @@
+{% from "_ui.html" import icon %}
+{# The review workbook of a run: download, summary and the first rows of each sheet.
+   Needs `review` (jobs.review.preview_view) and `review_url`. #}
+<div class="review">
+  <div class="review-head">
+    <h3>Review <small class="muted">{{ review.mode }}</small></h3>
+    <a class="btn secondary small" href="{{ review_url }}" download>{{ icon('download') }} Review workbook</a>
+  </div>
+  {% set sm = review.summary %}
+  <div class="tablewrap"><table class="review-sum">
+    <thead><tr>{% for c in sm.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for r in sm.rows %}<tr>{% for v in r %}<td>{{ '' if v is none else v }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{ sm.columns | length }}" class="muted">No destination wrote changes.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% for s in review.sheets %}
+  <details class="review-sheet"{% if loop.first %} open{% endif %}>
+    <summary><strong>{{ s.name }}</strong> <small class="muted">{% if s.job %}{{ s.job }} &middot; {% endif %}{{ s.destination }} &middot; {{ s.total }} row{{ '' if s.total == 1 else 's' }}{% if s.total > s.body | length %}, first {{ s.body | length }} shown{% endif %}</small></summary>
+    <div class="tablewrap"><table class="review-rows">
+      <thead><tr>{% for h in s.head %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in s.body %}<tr>{% for c in row %}
+        {% if c.text is defined %}<td>{{ c.text }}</td>
+        {% elif c.changed %}<td class="chg"><span class="was">{{ c.was or '—' }}</span> &rarr; <span class="will">{{ c.will or '—' }}</span></td>
+        {% else %}<td><span class="same">{{ c.will or c.was or '' }}</span></td>{% endif %}
+      {% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endfor %}
+  {% if review.more_sheets %}<p class="muted">{{ review.more_sheets }} more sheet{{ '' if review.more_sheets == 1 else 's' }} in the workbook.</p>{% endif %}
+  {% if review.rejected %}<p><span class="badge bad">{{ review.rejected }} rejected</span> rows on the workbook's Rejected sheet.</p>{% endif %}
+</div>
