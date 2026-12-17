@@ -15,7 +15,14 @@ from d365tool.cli._common import run as arun
 from d365tool.config import Profile
 from d365tool.jobs import Job, load_job
 from d365tool.jobs.report import print_report
-from d365tool.jobs.runner import JobRefused, JobReport, RunOptions, preflight, run_job
+from d365tool.jobs.runner import (
+    LOCAL_ONLY_REPORT,
+    JobRefused,
+    JobReport,
+    RunOptions,
+    preflight,
+    run_job,
+)
 from d365tool.jobs.validate import PLACEHOLDER_PROFILE, Finding, validate_job
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, UnknownEntityError
@@ -165,8 +172,19 @@ def run(
             "from Dataverse",
         ),
     ] = False,
+    local_only: Annotated[
+        bool,
+        typer.Option(
+            "--local-only",
+            help="Write only local files: Dataverse, F&O and Business Central destinations "
+            "write change files (CSV) instead, nothing is sent to the environment",
+        ),
+    ] = False,
 ) -> None:
     """Run a YAML job. A real run first does a dry run and asks before writing.
+
+    A local-only run (--local-only, or `local_only: true` in the job) runs straight away:
+    it never writes to the environment, only to local files and change files.
 
     A run can be paused, resumed or stopped from another terminal (d365 runs pause|resume|
     stop ID). A stopped, failed or interrupted run continues with --resume ID: work already
@@ -187,7 +205,9 @@ def run(
         base_dir=base,
         full=full,
         count_rows=count_rows,
+        local_only=local_only,
     )
+    local = local_only or job.local_only
     if chunk_rows is not None:
         if chunk_rows < 1:
             raise fail("--chunk-rows must be at least 1")
@@ -195,7 +215,7 @@ def run(
     if resume is not None:
         if dry_run:
             raise fail("--resume continues a real run; it can't be a --dry-run")
-        if not yes:
+        if not yes and not local:
             typer.confirm(
                 f"Continue run {resume} of job '{job.job}' on profile '{name}' (writes)?",
                 abort=True,
@@ -206,6 +226,20 @@ def run(
         except JobRefused as e:
             raise fail(f"Refused: {e}") from None
         print_report(rep, console)
+        raise typer.Exit(_exit(rep))
+    if local and not dry_run:
+        opts.dry_run = False
+        try:
+            preflight(job, name, prof, opts)
+            rep = arun(_run(job, name, prof, opts))
+        except JobRefused as e:
+            raise fail(f"Refused: {e}") from None
+        print_report(rep, console)
+        console.print(
+            "Local files only: nothing was written to the environment. Report: "
+            f"{Path(rep.log_dir) / LOCAL_ONLY_REPORT}",
+            soft_wrap=True,
+        )
         raise typer.Exit(_exit(rep))
     try:
         preflight(job, name, prof, RunOptions(**{**opts.__dict__, "dry_run": dry_run}))
@@ -287,7 +321,7 @@ def validate(
     findings = arun(_validate(job, job_file.resolve().parent, parse_vars(var), name, prof))
     errors = [x for x in findings if x.level == "error"]
     for x in findings:
-        colour = "red" if x.level == "error" else "yellow"
+        colour = {"error": "red", "info": "cyan"}.get(x.level, "yellow")
         console.print(
             f"[{colour}]{x.level}[/{colour}] {escape(x.where)}: {escape(x.message)}",
             soft_wrap=True,
@@ -298,6 +332,7 @@ def validate(
         raise typer.Exit(1)
     console.print(
         f"[green]OK[/green]: {job.job} is valid ({where}); "
-        f"{len(findings)} warning(s), {len(job.sources)} sources, {len(job.steps)} steps, "
+        f"{sum(1 for x in findings if x.level == 'warning')} warning(s), "
+        f"{len(job.sources)} sources, {len(job.steps)} steps, "
         f"{len(job.destinations)} destinations."
     )

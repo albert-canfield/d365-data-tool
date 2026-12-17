@@ -63,6 +63,8 @@ class Box:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     handlers: int = 0
+    # A job task whose job writes only local files (`local_only`).
+    local: bool = False
     lanes: list[tuple[str, float, float, float]] = field(default_factory=list)  # label,x,w,h
     empty: list[tuple[float, float, float, str]] = field(default_factory=list)  # x,y,w,label
 
@@ -172,10 +174,13 @@ def _tasks(v: Any) -> list[dict[str, Any]]:
 
 
 class _Layout:
-    def __init__(self, notes: dict[str, tuple[list[str], list[str]]]):
+    def __init__(
+        self, notes: dict[str, tuple[list[str], list[str]]], local: set[str] | None = None
+    ):
         self.boxes: list[Box] = []
         self.arrows: list[Arrow] = []
         self.notes = notes
+        self.local = local or set()
 
     def box(self, t: dict[str, Any], path: str) -> Box:
         typ = str(t.get("type") or "?")
@@ -187,6 +192,7 @@ class _Layout:
             disabled=t.get("enabled", True) is False,
             todo=len(t.get("todo") or []),
             handlers=sum(len(_tasks(t.get(h))) for h in HANDLERS),
+            local=path in self.local,
         )
         errs, warns = self.notes.get(path, ([], []))
         b.errors, b.warnings = list(errs), list(warns)
@@ -296,10 +302,12 @@ def build(
     notes: dict[str, tuple[list[str], list[str]]] | None = None,
     key: str = "tasks",
     prefix: str = "",
+    local: set[str] | None = None,
 ) -> FlowGraph:
     """The diagram of a flow's plain data (its `key` list, paths starting with `prefix`);
-    `notes` maps task path -> (errors, warnings)."""
-    lay = _Layout(notes or {})
+    `notes` maps task path -> (errors, warnings); `local`: paths of job tasks whose job
+    writes only local files."""
+    lay = _Layout(notes or {}, local)
     w, h, placed = lay.list(_tasks(data.get(key)), prefix)
     lay.shift(placed, MARGIN, MARGIN)
     by = {b.path: b for b in lay.boxes}
@@ -410,6 +418,8 @@ def _badges(b: Box) -> list[tuple[str, str]]:
         out.append((f"⚑ {b.handlers}", "handlers"))
     if b.disabled:
         out.append(("off", "off"))
+    if b.local:
+        out.append(("local files", "local"))
     return out
 
 

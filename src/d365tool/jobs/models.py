@@ -1642,6 +1642,9 @@ class Origin(_Model):
     executable: str | None = None
 
 
+DEFAULT_CHANGES_FOLDER = "./output/changes"
+
+
 class Job(_Model):
     job: str
     description: str | None = None
@@ -1660,6 +1663,17 @@ class Job(_Model):
         default_factory=list,
         description="Checks on any table (`table:`), run as soon as the tables they read "
         "exist; see Check.",
+    )
+    local_only: bool = Field(
+        False,
+        description="Never write to Dataverse, Finance & Operations or Business Central: "
+        "their destinations are planned like a dry run and written as change files (CSV) "
+        "in `changes_folder`; file destinations and file actions run for real.",
+    )
+    changes_folder: str | None = Field(
+        None,
+        description="Folder for the change files of a local-only run, relative to the job "
+        f"file (default {DEFAULT_CHANGES_FOLDER}).",
     )
 
     @model_validator(mode="before")

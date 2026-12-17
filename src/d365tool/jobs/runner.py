@@ -11,6 +11,13 @@ A dry run reads Dataverse for real but only plans writes. Records a create would
 get placeholder ids (`PLACEHOLDER_PREFIX`) so chained destinations can still be planned.
 HTTP and SQL Server destinations are not contacted in a dry run.
 
+A local-only run (`Job.local_only`, `RunOptions.local_only`) never changes data in
+Dataverse, F&O or Business Central: its clients refuse every write whatever the profile
+allows, their destinations are planned like a dry run (placeholder ids included) and each
+writes a change file (`write.changes`) to the job's `changes_folder`. File destinations and
+file actions run for real; HTTP, email and database destinations and remote file targets are
+skipped (not local files). Business logic is never switched off.
+
 Sources and Dataverse destinations may name another `profile:` (environment-to-environment
 copies); each extra profile gets its own client, store and metadata for the run. `fo` / `bc`
 sources and destinations (Finance & Operations, Business Central) use the profile they name,
@@ -107,9 +114,10 @@ from d365tool.jobs.files import (
     write_csv_batches,
     write_xlsx_batches,
 )
-from d365tool.jobs.mapping import MappingError, build_write_mapping
+from d365tool.jobs.mapping import MappingError, build_write_mapping, option_warnings
 from d365tool.jobs.models import (
     AUDIT_OPERATIONS,
+    DEFAULT_CHANGES_FOLDER,
     DELETED_COLUMNS,
     DELETED_SUFFIX,
     ERROR_COLUMNS,
@@ -146,6 +154,8 @@ from d365tool.oscompat import FileLock, atomic_output, atomic_write_text, safe_n
 from d365tool.sql import SqlTranslationError, translate
 from d365tool.store import Store
 from d365tool.write import logic
+from d365tool.write.changes import PLACEHOLDER_PREFIX, ChangeFile, DataverseChanges, ODataChanges
+from d365tool.write.changes import change_paths as _change_paths
 from d365tool.write.coerce import is_empty
 from d365tool.write.engine import (
     RunResult,
@@ -161,11 +171,13 @@ from d365tool.write.inputkeys import InputKeys
 from d365tool.write.lookups import LookupCache
 from d365tool.write.prepare import WriteSpecError, stats_warnings
 
-PLACEHOLDER_PREFIX = "00000000-0000-0000-dddd-"
 DEFAULT_OUTPUT = ("SavedRecordId", "IsNew")
 RESULT_COLUMNS = ("_result", "_error")
 RESULT_OPS = {res: op.value for op, res in RESULT.items()}
 PLACEHOLDER_OPS = ("would_create", "would_update", "would_upsert")
+# The summary a local-only run writes to its run folder (like a dry run's dryrun.md).
+LOCAL_ONLY_REPORT = "localonly.md"
+CHOICE_TYPES = ("picklist", "state", "status", "multiselectpicklist", "boolean")
 SHOW_INVALID = 20
 SHOW_SAMPLES = 3
 CHUNK_ROWS = 10_000
@@ -278,6 +290,8 @@ class RunOptions:
     # Count Dataverse source rows first (FetchXML aggregate; capped by the service) so
     # progress events carry a total.
     count_rows: bool = False
+    # Never write to Dataverse / F&O / Business Central (also when the job doesn't say so).
+    local_only: bool = False
 
 
 class DestinationReport(BaseModel):
@@ -319,6 +333,11 @@ class DestinationReport(BaseModel):
     # Plug-in steps, workflows and auditing switched off while writing (or, in a dry run,
     # that would be).
     logic_off: list[str] = Field(default_factory=list)
+    # Local-only runs: the change file and rejected-rows file written, and their rows.
+    change_file: str | None = None
+    change_rows: int = 0
+    rejected_file: str | None = None
+    rejected_rows: int = 0
 
 
 class JobReport(BaseModel):
@@ -345,6 +364,9 @@ class JobReport(BaseModel):
     # Run this one continued (`resume_from`), and the nodes skipped as already done.
     resumed: bool = False
     skipped_nodes: list[str] = Field(default_factory=list)
+    # Nothing was written to Dataverse / F&O / Business Central; see `change_files`.
+    local_only: bool = False
+    change_files: list[str] = Field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -396,7 +418,8 @@ def preflight(job: Job, profile_name: str, profile: Profile, options: RunOptions
         isinstance(d, DataverseDestination) and d.enabled and not d.profile
         for d in job.destinations
     )
-    if not options.dry_run and writes_here and not profile.allow_writes:
+    local = options.local_only or job.local_only
+    if not options.dry_run and not local and writes_here and not profile.allow_writes:
         raise JobRefused(
             f"profile '{profile_name}' is read-only; set allow_writes: true on it for a real "
             "run, or use --dry-run"
@@ -558,6 +581,43 @@ class JobRunner:
         # Connections already checked for business logic left switched off (write.logic).
         self._logic_checked: set[str] = set()
         self._lock: FileLock | None = None
+        self.local_only = bool(self.opts.local_only or job.local_only)
+        # Change files are written by a local-only run, not by a dry run of one.
+        self.writes_changes = self.local_only and not self.opts.dry_run
+        self.changes_dir = self.path(job.changes_folder or DEFAULT_CHANGES_FOLDER)
+        self._change_names: set[str] = set()
+        self._client_read_only = getattr(client, "read_only", False)
+        if self.local_only:
+            self._guard(client)
+
+    def _guard(self, client: Any) -> None:
+        """Make a client refuse every write (local-only runs), whatever its profile allows."""
+        if self.local_only:
+            client.read_only = True
+
+    def plan_only(self, d: Any) -> bool:
+        """Whether a destination is only planned: in a dry run, and in a local-only run for
+        anything that isn't a local file."""
+        return self.opts.dry_run or (self.local_only and not self._local_target(d))
+
+    def _local_target(self, d: Any) -> bool:
+        from d365tool.connectors.storage import is_remote
+
+        if isinstance(d, FileDestination):
+            return not d.connection and not is_remote(d.path)
+        return False
+
+    def _not_local(self, d: Any, dr: DestinationReport) -> None:
+        """A local-only run skips a destination that sends data out (after planning it)."""
+        what = {
+            "http": "an HTTP endpoint",
+            "email": "email",
+            "sqlserver": "SQL Server",
+        }.get(dr.type, "a remote file" if isinstance(d, FileDestination) else "a database")
+        dr.status = "skipped"
+        note = f"local only: not sent ({what} is not a local file)"
+        dr.warnings.append(note)
+        self.log(f"{dr.label}: {note}")
 
     # helpers
 
@@ -625,6 +685,7 @@ class JobRunner:
             except ConfigError as e:
                 raise JobRefused(f"profile '{name}': {e}") from None
             cache = MetadataCache(client, store) if self.metadata is None else None
+            self._guard(client)
             self._conns[key] = Conn(name, prof, client, store, cache, LookupCache(), owned=True)
         return self._conns[key]
 
@@ -655,6 +716,7 @@ class JobRunner:
                     conn = ODataConn(name, prof, client, store, owned_store=owned)
             except ConfigError as e:
                 raise JobRefused(f"{where}: profile '{name}': {e}") from None
+            self._guard(conn.client)
             self._odata[key] = conn
         conn = self._odata[key]
         if conn.profile.kind.value != kind:
@@ -697,7 +759,7 @@ class JobRunner:
         for i, d in enumerate(self.job.destinations):
             if isinstance(d, ODataDestination) and d.enabled:
                 self.odata_conn(d.profile, d.type, destination_label(self.job, i))
-        if self.opts.dry_run:
+        if self.opts.dry_run or self.local_only:
             return
         for i, d in enumerate(self.job.destinations):
             if isinstance(d, ODataDestination) and d.enabled:
@@ -737,6 +799,8 @@ class JobRunner:
                 self._close_files()
                 if self._lock is not None:
                     self._lock.release()
+                if self.local_only:
+                    self.client.read_only = self._client_read_only
 
     def _close_files(self) -> None:
         """The staging database and the run log; normally closed by `_finish`, here for a
@@ -878,6 +942,12 @@ class JobRunner:
                 pass
         if detail.get("dry_run"):
             raise JobRefused(f"run {run_id} was a dry run; dry runs aren't resumed")
+        if bool(detail.get("local_only")) != self.local_only:
+            was = "a local-only run" if detail.get("local_only") else "a run that writes"
+            raise JobRefused(
+                f"run {run_id} was {was}; resume it the same way"
+                + (" (--local-only)" if detail.get("local_only") else "")
+            )
         if not detail.get("log_dir") or not (Path(detail["log_dir"]) / "job.sqlite").exists():
             raise JobRefused(f"run {run_id}: its staging database is gone; run the job again")
         return Path(detail["log_dir"])
@@ -920,6 +990,8 @@ class JobRunner:
             "dry_run": opts.dry_run,
             "profile": self.profile_name,
         }
+        if self.local_only:
+            detail["local_only"] = True
         if self.resume_from is not None:
             peek: RunControl | None = self.control
             if self._own_control:
@@ -958,14 +1030,30 @@ class JobRunner:
             vars=self.vars,
             warnings=warnings,
             resumed=self.resume_from is not None,
+            local_only=self.local_only,
         )
         self._pending_checks = list(job.checks)
         kind = "run_resumed" if self.resume_from is not None else "run_started"
-        self._ev(kind, data={"job": job.job, "dry_run": opts.dry_run, "log_dir": str(run_dir)})
+        self._ev(
+            kind,
+            data={
+                "job": job.job,
+                "dry_run": opts.dry_run,
+                "local_only": self.local_only,
+                "log_dir": str(run_dir),
+            },
+        )
         self.log(
             f"{'dry run' if opts.dry_run else 'run'} {run_id} of job {job.job} "
-            f"on profile {self.profile_name}" + (" (resumed)" if self._resuming else "")
+            f"on profile {self.profile_name}"
+            + (" (local only)" if self.local_only else "")
+            + (" (resumed)" if self._resuming else "")
         )
+        if self.writes_changes:
+            self.log(
+                "local only: nothing is written to Dataverse, Finance & Operations or "
+                f"Business Central; their destinations write change files to {self.changes_dir}"
+            )
         for w in warnings:
             self.log(f"warning: {w}")
         if self._resuming:
@@ -1038,6 +1126,8 @@ class JobRunner:
         assert rep is not None
         if self.opts.dry_run:
             why = "not saved (dry run)"
+        elif self.local_only and not self.job.local_only:
+            why = "not saved (local-only run of a job that writes)"
         elif self._stopped:
             why = "not saved (the run was stopped)"
         elif rep.errors or self._failed_rows:
@@ -1090,10 +1180,11 @@ class JobRunner:
     def _write_outputs(self, rep: JobReport) -> None:
         atomic_write_text(self.run_dir / "report.json", rep.model_dump_json(indent=2))
         _write_destinations_csv(self.run_dir / "destinations.csv", rep)
-        if self.opts.dry_run:
+        if self.opts.dry_run or self.local_only:
             from d365tool.jobs.report import render_markdown
 
-            atomic_write_text(self.run_dir / "dryrun.md", render_markdown(rep))
+            name = "dryrun.md" if self.opts.dry_run else LOCAL_ONLY_REPORT
+            atomic_write_text(self.run_dir / name, render_markdown(rep))
         written = sum(d.written for d in rep.destinations)
         failed = sum(d.failed for d in rep.destinations)
         read = sum(int(s.get("rows", 0)) for s in rep.sources.values())
@@ -1109,6 +1200,7 @@ class JobRunner:
                     "dry_run": rep.dry_run,
                     "profile": rep.profile,
                     "totals": rep.totals(),
+                    **({"local_only": True} if rep.local_only else {}),
                     "errors": rep.errors[:5],
                     "reconciled": rep.reconciled,
                 }
@@ -2279,8 +2371,12 @@ class JobRunner:
         label = destination_label(self.job, i)
         done = self._done(low)
         if done is not None and (not d.name or self._has_table(d.name)):
-            rep.destinations.append(DestinationReport.model_validate(done["report"]))
+            prev = DestinationReport.model_validate(done["report"])
+            rep.destinations.append(prev)
             self._failed_rows += int(done.get("failed_rows", 0))
+            # Later destinations number their placeholder ids after this one's.
+            self._placeholders += prev.placeholders_made
+            rep.change_files += [f for f in (prev.change_file, prev.rejected_file) if f]
             self._skipped(low, done)
             return
         self._redone.add(low)
@@ -2339,11 +2435,15 @@ class JobRunner:
             await self._odata_destination(i, d, dr, table, cols)
         else:
             await self._dataverse_destination(i, d, dr, table, cols)
+        plan_only = self.plan_only(d)
+        if self.local_only and plan_only and not isinstance(d, DataverseDestination):
+            if not isinstance(d, ODataDestination):
+                self._not_local(d, dr)
         if not isinstance(d, DataverseDestination | EmailDestination):
-            done_like = sum(dr.counts.values()) if self.opts.dry_run else dr.written
+            done_like = sum(dr.counts.values()) if plan_only else dr.written
             if isinstance(d, ODataDestination):
                 # A real run counts invalid rows in `failed`; a dry run only in `invalid`.
-                rejected = dr.invalid if self.opts.dry_run else dr.failed
+                rejected = dr.invalid if plan_only else dr.failed
             else:
                 rejected = dr.failed + dr.invalid
             self._reconcile(dr, done_like, dr.unchanged, dr.skipped, rejected)
@@ -2430,7 +2530,7 @@ class JobRunner:
 
         Nothing is written until every chunk is planned, so invalid rows (errors: fail),
         max_errors and --strict still refuse the whole destination before any write."""
-        dry = self.opts.dry_run
+        dry = self.plan_only(d)
         conn = self.conn(d.profile)
         low = f"dest[{i}]"
         nid = self._node_id(low)
@@ -2454,7 +2554,9 @@ class JobRunner:
         write_cols = names + [c for c in (*wm.constants, *wm.copies) if c not in names]
         input_cols = [c for c in names if c not in wm.synthetic]
         dr.rows_selected = total
-        dr.warnings += wm.warnings
+        # A local-only run never switches business logic off, so it doesn't warn about it.
+        off = set(option_warnings(d)[1]) if self.local_only else set()
+        dr.warnings += [w for w in wm.warnings if w not in off]
         assert self.report is not None
         seed = f"{self.report.run_id}:{nid}" if not dry and d.options.deterministic_ids else None
         pcp = self._cp(f"{nid}/plan")
@@ -2528,7 +2630,7 @@ class JobRunner:
                 except (WriteSpecError, UnknownEntityError) as e:
                     err = ("error", None, None, None, str(e))
                     self._outputs(d, input_cols, rows, [err] * len(rows))
-                    self._fail(dr, str(e), stop=not dry)
+                    self._fail(dr, str(e), stop=not self.opts.dry_run)
                     return
                 plans.append(
                     {
@@ -2582,7 +2684,7 @@ class JobRunner:
                     dr,
                     f"{planned} records exceeds max_records={cap}; split the input or raise "
                     "the cap",
-                    stop=not dry,
+                    stop=not self.opts.dry_run,
                 )
                 return
             if not dry:
@@ -2616,7 +2718,7 @@ class JobRunner:
                 dr.warnings.append(msg)
         for w in dr.warnings:
             self.log(f"warning: {dr.label}: {w}")
-        if strict_error and not dry:
+        if strict_error and not self.opts.dry_run:
             self._outputs(d, input_cols, [], [])
             self._fail(dr, strict_error, stop=True)
         if strict_error:
@@ -2629,12 +2731,23 @@ class JobRunner:
         )
         if dry:
             dr.status = "planned"
-            await self._logic_preview(d, dr, conn)
-            if dr.invalid and wm.spec.errors.mode == "fail":
+            if not self.local_only:
+                await self._logic_preview(d, dr, conn)
+            if dr.invalid and wm.spec.errors.mode == "fail" and not self.writes_changes:
                 dr.warnings.append(
                     f"{dr.invalid} invalid rows and errors mode is 'fail': a real run stops here"
                 )
-            tallies = await self._dv_outputs(d, dr, conn, plans, input_cols, None)
+            changes = (
+                await self._dv_changes(d, dr, conn, wm, input_cols) if self.writes_changes else None
+            )
+            try:
+                tallies = await self._dv_outputs(d, dr, conn, plans, input_cols, None, changes)
+            except BaseException:
+                if changes is not None:
+                    changes.discard()
+                raise
+            if changes is not None:
+                self._changes_done(d, dr, changes, d.errors.mode)
             self._reconcile_dv(dr, tallies, plans, {})
             return
         max_errors = wm.spec.errors.max_errors
@@ -2926,7 +3039,7 @@ class JobRunner:
         plans: list[dict[str, Any]],
         results: dict[int, RunResult],
     ) -> None:
-        dry = self.opts.dry_run
+        dry = self.opts.dry_run or self.local_only
         if dry:
             written = sum(v for k, v in tallies.items() if k.startswith("would_"))
         else:
@@ -2949,6 +3062,57 @@ class JobRunner:
             extra,
         )
 
+    def _change_paths(self, dr: DestinationReport) -> tuple[Path, Path]:
+        return _change_paths(self.changes_dir, self.job.job, dr.label, self._change_names)
+
+    async def _dv_changes(
+        self,
+        d: DataverseDestination,
+        dr: DestinationReport,
+        conn: Conn,
+        wm: Any,
+        input_cols: list[str],
+    ) -> DataverseChanges:
+        meta = await self._entity(d.entity, conn)
+        match = wm.spec.match
+        path, rejected = self._change_paths(dr)
+        return DataverseChanges(
+            path,
+            rejected,
+            entity=d.entity,
+            primary_id=meta.primary_id_attribute if meta else f"{d.entity.lower()}id",
+            match_keys=list(match.alternate_key or match.fields or []),
+            mapping=dict(wm.spec.columns),
+            input_columns=input_cols,
+            choices={
+                a.logical_name
+                for a in (meta.attributes.values() if meta else ())
+                if a.attribute_type.lower() in CHOICE_TYPES
+            },
+        )
+
+    def _changes_done(
+        self, d: Any, dr: DestinationReport, changes: ChangeFile, errors_mode: str
+    ) -> None:
+        """Write a local-only destination's change files; its invalid rows count as failed
+        rows (as in a real run) unless `errors: ignore`."""
+        assert self.report is not None
+        n, bad = changes.close()
+        dr.change_file, dr.change_rows = str(changes.changes.path), n
+        self.report.change_files.append(dr.change_file)
+        self.log(f"{dr.label}: change file {dr.change_file} ({n} rows)")
+        if bad:
+            dr.rejected_file, dr.rejected_rows = str(changes.rejected.path), bad
+            self.report.change_files.append(dr.rejected_file)
+            self.log(f"{dr.label}: rejected rows {dr.rejected_file} ({bad} rows)")
+        if dr.invalid:
+            dr.failed = dr.invalid
+            if errors_mode == "ignore":
+                dr.warnings.append(f"{dr.invalid} invalid rows ignored (errors: ignore)")
+            else:
+                self._failed_rows += dr.invalid
+                dr.status = "completed_with_errors"
+
     async def _dv_outputs(
         self,
         d: DataverseDestination,
@@ -2957,9 +3121,11 @@ class JobRunner:
         plans: list[dict[str, Any]],
         input_cols: list[str],
         results: dict[int, RunResult] | None,
+        changes: DataverseChanges | None = None,
     ) -> dict[str, int]:
         """Per-row outcomes, chunk by chunk, into `<name>`, `<name>_errors` and the errors
-        file; returns how many rows ended in each result. `results` None: a dry run."""
+        file (and a local-only run's change file); returns how many rows ended in each
+        result. `results` None: a dry run."""
         dry = results is None
         tallies: dict[str, int] = {}
         out = self._outputs_begin(d, input_cols)
@@ -3008,6 +3174,8 @@ class JobRunner:
                 outcome = [("failed", *o[1:]) if o[0] == "invalid" else o for o in outcome]
             for o in outcome:
                 tallies[o[0]] = tallies.get(o[0], 0) + 1
+            if changes is not None:
+                changes.add(rows, outcome, data["records"])
             self._outputs_add(out, rows, outcome)
             if not dry and d.errors.file and any(o[0] == "failed" for o in outcome):
                 self._errors_file(d, input_cols, rows, outcome, append=err_started)
@@ -3212,7 +3380,7 @@ class JobRunner:
         def batches() -> Iterator[list[tuple[Any, ...]]]:
             return self._rows_of(table, d.when, sources)
 
-        if self.opts.dry_run:
+        if self.plan_only(d):
             dr.status = "planned"
             preview = self.run_dir / "files" / member_name(d)
             if total:
@@ -3369,7 +3537,7 @@ class JobRunner:
             return [dict(zip(header, (r[i] for i in idx), strict=True)) for r in rows]
 
         nid = self._node_id(f"dest[{dr.index}]")
-        if self.opts.dry_run:
+        if self.plan_only(d):
             dr.status = "planned"
             dr.counts = {"send": total} if total else {}
             first = True
@@ -3446,7 +3614,7 @@ class JobRunner:
             if missing:
                 self._fail(dr, f"key column(s) not written: {', '.join(missing)}", stop=True)
         dr.counts = {verb: total} if total else {}
-        if self.opts.dry_run:
+        if self.plan_only(d):
             dr.status = "planned"
             if d.mode == "truncate_insert":
                 dr.warnings.append(f"a real run empties {d.table} first")
@@ -3485,7 +3653,7 @@ class JobRunner:
     async def _sqlserver_destination(
         self, d: SqlServerDestination, dr: DestinationReport, table: str
     ) -> None:
-        token = None if self.opts.dry_run else await self._sql_token(d)
+        token = None if self.plan_only(d) else await self._sql_token(d)
 
         def open_writer(header: list[str]) -> tuple[Any, Any]:
             conn = sqlserver.connect(d, token)
@@ -3542,7 +3710,7 @@ class JobRunner:
             self._fail(dr, str(e), stop=True)
             return
         dr.counts = {"email": len(messages)} if messages else {}
-        if self.opts.dry_run:
+        if self.plan_only(d):
             dr.status = "planned"
             for m in messages[:SHOW_SAMPLES]:
                 dr.samples.append({"to": ", ".join(m.recipients()), "subject": m.subject})
@@ -3737,7 +3905,7 @@ class JobRunner:
         destination before anything is sent and `max_errors` counts them up front."""
         from d365tool.write.logs import RunLogs
 
-        dry = self.opts.dry_run
+        dry = self.plan_only(d)
         oc = self.odata_conn(d.profile, d.type, dr.label)
         client = oc.client
         try:
@@ -3746,6 +3914,18 @@ class JobRunner:
             self._odata_outputs(d, cols, [], [])
             self._fail(dr, str(e.args[0]) if e.args else f"no entity '{d.entity}'", stop=True)
             return
+        self._guard(client)
+        changes: ODataChanges | None = None
+        if self.writes_changes:
+            path, rejected = self._change_paths(dr)
+            changes = ODataChanges(
+                path,
+                rejected,
+                table=entity.name,
+                keys=list(d.keys or entity.keys),
+                columns=list(d.columns),
+                input_columns=self._columns(table),
+            )
         dr.target = entity.name
         try:
             total = self._count_where(table, d.when)
@@ -3907,6 +4087,8 @@ class JobRunner:
                 first_failed = first_failed or next(
                     (r for r in results if r.result == "failed"), None
                 )
+                if changes is not None:
+                    changes.add(rows, results)
                 self._odata_outputs(d, names, rows, results, create=not created)
                 created = True
                 if not dry and d.errors.file:
@@ -3930,10 +4112,16 @@ class JobRunner:
                 if not dry:
                     self._ev("node_progress", nid, rows=done, total=total)
         except odatawrite.ODataWriteError as e:
+            if changes is not None:
+                changes.discard()
             if not created:
                 self._copy_odata_input(d, table, names)
             self._fail(dr, str(e), stop=True)
             return
+        except BaseException:
+            if changes is not None:
+                changes.discard()
+            raise
         finally:
             if logs is not None:
                 logs.close()
@@ -3945,7 +4133,9 @@ class JobRunner:
             dr.counts = {
                 k.removeprefix("would_"): v for k, v in counts.items() if k.startswith("would_")
             }
-            if dr.invalid and d.errors.mode == "fail":
+            if changes is not None:
+                self._changes_done(d, dr, changes, d.errors.mode)
+            elif dr.invalid and d.errors.mode == "fail":
                 dr.warnings.append(
                     f"{dr.invalid} invalid rows and errors mode is 'fail': a real run stops here"
                 )

@@ -134,6 +134,8 @@ class JobRequest:
     log_root: Path | None
     resume_from: int | None = None
     on_event: Callable[[str], None] | None = None
+    # Write only local files (`d365 flow run --local-only`); see `RunOptions.local_only`.
+    local_only: bool = False
 
 
 @dataclass
@@ -252,6 +254,8 @@ def default_launcher(
             base_dir=req.path.parent,
             log_root=req.log_root,
         )
+        if req.local_only:
+            opts.local_only = True
         try:
             jr.preflight(job, pname, prof, opts)
         except jr.JobRefused as e:
@@ -456,6 +460,7 @@ class FlowReport(BaseModel):
     run_id: int | str
     status: str = "running"  # succeeded / failed / stopped
     dry_run: bool = False
+    local_only: bool = False
     env: str | None = None
     resumed: bool = False
     started_at: float = Field(default_factory=time.time)
@@ -473,6 +478,8 @@ class FlowReport(BaseModel):
 @dataclass
 class FlowOptions:
     dry_run: bool = False
+    # Every job task writes only local files (`d365 flow run --local-only`).
+    local_only: bool = False
     env: str | None = None
     vars: dict[str, Any] = field(default_factory=dict)
     base_dir: Path | None = None
@@ -553,7 +560,11 @@ class FlowRunner:
         self.on_event = on_event
         self.values: dict[str, Any] = {}
         self.report = FlowReport(
-            flow=flow.flow, run_id=control.run_id, dry_run=self.opts.dry_run, env=self.opts.env
+            flow=flow.flow,
+            run_id=control.run_id,
+            dry_run=self.opts.dry_run,
+            local_only=self.opts.local_only,
+            env=self.opts.env,
         )
         self._log_fh: Any = None
         self._var_types = {k: s.type for k, s in flow.vars.items()}
@@ -639,6 +650,7 @@ class FlowRunner:
             f"{'dry run' if self.opts.dry_run else 'run'} {self.control.run_id} of flow "
             f"{flow.flow}"
             + (f" (environment {self.opts.env})" if self.opts.env else "")
+            + (" (local only: job tasks write only local files)" if self.opts.local_only else "")
             + (" (resumed)" if rep.resumed else "")
         )
         status = "succeeded"
@@ -1048,6 +1060,7 @@ class FlowRunner:
             log_root=self.opts.log_root,
             resume_from=resume,
             on_event=lambda m: self.log(f"  {path}: {m}"),
+            local_only=self.opts.local_only,
         )
         try:
             res = await self.launcher(req)
@@ -1653,6 +1666,8 @@ async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> Flow
             "env": run.options.env,
             "dry_run": run.options.dry_run,
         }
+        if run.options.local_only:
+            detail["local_only"] = True
         if store is not None and cls is not None:
             from d365tool.jobs.control import mark_interrupted
 

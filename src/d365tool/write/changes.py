@@ -1,0 +1,305 @@
+"""Change files: what a local-only run would have sent to Dataverse, F&O or Business Central.
+
+Each destination's planned rows go to `<folder>/<job> - <destination>.csv`:
+
+- `action`: create, update, upsert, delete, ... (`none` for rows ignore_unchanged left out);
+- `table`: the target table (entity);
+- the match key column(s): the primary key (for creates a placeholder id, so chained
+  destinations can refer to it) and alternate-key / match-field values;
+- every mapped column with the value that would be sent, after coercion: lookups as
+  `entityset(id)`, choices as their value plus `<column>_label` when the input held a label;
+- `note`: placeholder id, unchanged, ...
+
+Rows that would not be sent (invalid, skipped) go to `<job> - <destination> - rejected.csv`
+with the reason. Files are written whole (atomically); the change file has a header even
+when nothing would change.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+import tempfile
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from d365tool.oscompat import atomic_output, safe_name
+
+PLACEHOLDER_PREFIX = "00000000-0000-0000-dddd-"
+REJECTED_SUFFIX = " - rejected"
+NOTE = "note"
+_KEY_PART = re.compile(r"([A-Za-z_][\w.]*)=('(?:[^']|'')*'|[^,)]+)")
+
+
+def change_paths(folder: Path, job: str, destination: str, taken: set[str]) -> tuple[Path, Path]:
+    """(change file, rejected file) for a destination; names unique within a run."""
+    stem = f"{safe_name(job, default='job')} - {safe_name(destination, default='destination')}"
+    base, n = stem, 2
+    while stem.lower() in taken:
+        stem = f"{base} ({n})"
+        n += 1
+    taken.add(stem.lower())
+    return folder / f"{stem}.csv", folder / f"{stem}{REJECTED_SUFFIX}.csv"
+
+
+def cell(v: Any) -> Any:
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, dict | list):
+        return json.dumps(v, default=str, ensure_ascii=False)
+    if isinstance(v, datetime | date):
+        return v.isoformat()
+    if isinstance(v, bytes):
+        return f"<{len(v)} bytes>"
+    return v
+
+
+def is_placeholder(v: Any) -> bool:
+    return isinstance(v, str) and PLACEHOLDER_PREFIX in v.lower()
+
+
+class _Sheet:
+    """Rows spooled to a temporary file while their columns are collected, then written
+    as one CSV whose header holds every column seen."""
+
+    def __init__(self, path: Path, head: list[str], tail: list[str]) -> None:
+        self.path = path
+        self.head = list(dict.fromkeys(head))
+        self.tail = [c for c in tail if c not in self.head]
+        self._cols: dict[str, None] = {}
+        self._spool = tempfile.TemporaryFile("w+", encoding="utf-8")
+        self.rows = 0
+
+    def expect(self, cols: list[str]) -> None:
+        for c in cols:
+            if c not in self.head and c not in self.tail:
+                self._cols.setdefault(c, None)
+
+    def add(self, row: dict[str, Any]) -> None:
+        self.expect(list(row))
+        self._spool.write(json.dumps({k: cell(v) for k, v in row.items()}, default=str) + "\n")
+        self.rows += 1
+
+    def columns(self) -> list[str]:
+        return [*self.head, *self._cols, *self.tail]
+
+    def write(self) -> None:
+        cols = self.columns()
+        self._spool.seek(0)
+        try:
+            with atomic_output(self.path) as tmp:
+                with tmp.open("w", encoding="utf-8", newline="") as fh:
+                    w = csv.DictWriter(fh, fieldnames=cols, restval="", extrasaction="ignore")
+                    w.writeheader()
+                    for line in self._spool:
+                        w.writerow(json.loads(line))
+        finally:
+            self._spool.close()
+
+    def discard(self) -> None:
+        self._spool.close()
+
+
+class ChangeFile:
+    """The change file and rejected file of one destination."""
+
+    def __init__(
+        self,
+        path: Path,
+        rejected: Path,
+        *,
+        table: str,
+        keys: list[str],
+        columns: list[str],
+        input_columns: list[str],
+    ) -> None:
+        self.table = table
+        self.keys = list(dict.fromkeys(keys))
+        self.changes = _Sheet(path, ["action", "table", *self.keys], [NOTE])
+        self.changes.expect([c for c in columns if c not in self.keys])
+        self.rejected = _Sheet(rejected, ["action", "table", "row"], ["code", "reason"])
+        self.rejected.expect([c for c in input_columns if c not in ("code", "reason")])
+
+    def change(self, action: str, values: dict[str, Any], notes: list[str]) -> None:
+        notes = list(notes)
+        if "placeholder id" not in notes and any(is_placeholder(v) for v in values.values()):
+            notes.append("uses placeholder id")
+        row = {"action": action, "table": self.table, **values}
+        row[NOTE] = "; ".join(dict.fromkeys(n for n in notes if n))
+        self.changes.add(row)
+
+    def reject(self, action: str, row_no: int, row: dict[str, Any], code: Any, reason: Any) -> None:
+        out = {"action": action, "table": self.table, "row": row_no}
+        out.update({k: v for k, v in row.items() if k not in out})
+        out["code"] = code
+        out["reason"] = reason
+        self.rejected.add(out)
+
+    def close(self) -> tuple[int, int]:
+        """Write the change file (a header only when nothing would change) and, when rows
+        were rejected, the rejected file (an earlier run's is removed when none were);
+        returns (change rows, rejected rows)."""
+        try:
+            self.changes.write()
+        finally:
+            if self.rejected.rows:
+                self.rejected.write()
+            else:
+                self.rejected.discard()
+                self.rejected.path.unlink(missing_ok=True)
+        return self.changes.rows, self.rejected.rows
+
+    def discard(self) -> None:
+        self.changes.discard()
+        self.rejected.discard()
+
+
+def key_values(key_path: str | None) -> dict[str, str]:
+    """Alternate-key values of an address such as `contacts(emailaddress1='a@b.c')`."""
+    if not key_path or "(" not in key_path:
+        return {}
+    inner = key_path.split("(", 1)[1].rsplit(")", 1)[0]
+    out = {}
+    for name, raw in _KEY_PART.findall(inner):
+        v = raw.strip()
+        if v.startswith("'") and v.endswith("'"):
+            v = v[1:-1].replace("''", "'")
+        out[name.lower()] = v
+    return out
+
+
+def _bind(v: Any) -> Any:
+    return v.lstrip("/") if isinstance(v, str) else v
+
+
+def record_values(rec: dict[str, Any]) -> dict[str, Any]:
+    """Column -> value a planned Dataverse record would send (annotations left out)."""
+    out: dict[str, Any] = {}
+
+    def take(body: dict[str, Any]) -> None:
+        for k, v in body.items():
+            if k.startswith("@"):
+                continue
+            if k.endswith("@odata.bind"):
+                out[k[: -len("@odata.bind")]] = _bind(v)
+            elif "@" not in k:
+                out[k] = v
+
+    take(rec.get("body") or {})
+    for k, v in (rec.get("state") or {}).items():
+        out[k] = v
+    for f in rec.get("files") or []:
+        out[f.get("attribute")] = f.get("name")
+    req = rec.get("request") or None
+    if req and isinstance(req.get("body"), dict):
+        take(req["body"])
+    return out
+
+
+class DataverseChanges(ChangeFile):
+    """Change rows of a Dataverse destination, added a planned chunk at a time."""
+
+    def __init__(
+        self,
+        path: Path,
+        rejected: Path,
+        *,
+        entity: str,
+        primary_id: str,
+        match_keys: list[str],
+        mapping: dict[str, str],
+        input_columns: list[str],
+        choices: set[str] | None = None,
+    ) -> None:
+        self.primary_id = primary_id.lower()
+        # Choice (option set, two-option) attributes: their input may be a label.
+        self.choices = {c.lower() for c in choices or ()}
+        self.match_keys = [k.lower() for k in match_keys if k.lower() != self.primary_id]
+        # attribute -> input column it is read from
+        self.sources = {a.split(":", 1)[0].lower(): c for c, a in mapping.items()}
+        mapped = [a for a in self.sources if a != self.primary_id]
+        super().__init__(
+            path,
+            rejected,
+            table=entity,
+            keys=[self.primary_id, *self.match_keys],
+            columns=mapped,
+            input_columns=input_columns,
+        )
+
+    def _source(self, row: dict[str, Any], attr: str) -> Any:
+        col = self.sources.get(attr)
+        if col is None:
+            low = {k.lower(): k for k in row}
+            col = low.get(attr)
+        return row.get(col) if col is not None else None
+
+    def add(
+        self,
+        rows: list[dict[str, Any]],
+        outcome: list[tuple[str, Any, Any, Any, Any]],
+        records: list[dict[str, Any]],
+    ) -> None:
+        by_row: dict[int, dict[str, Any]] = {}
+        for rec in records:
+            by_row.setdefault(int(rec["row"]), rec)
+        for k, (res, rid, _, code, msg) in enumerate(outcome):
+            row = rows[k] if k < len(rows) else {}
+            if res == "unchanged":
+                self.change("none", {self.primary_id: rid}, ["unchanged"])
+                continue
+            if res in ("invalid", "skipped", "error", "failed"):
+                self.reject(res, k + 1, row, code, msg)
+                continue
+            rec = by_row.get(k + 1)
+            if rec is None:
+                continue
+            action = str(rec.get("op") or res.removeprefix("would_"))
+            values = record_values(rec)
+            keys = key_values(rec.get("key_path"))
+            out: dict[str, Any] = {self.primary_id: rid}
+            values.pop(self.primary_id, None)
+            for mk in self.match_keys:
+                if mk in values:
+                    out[mk] = values.pop(mk)
+                elif mk in keys:
+                    out[mk] = keys[mk]
+                else:
+                    out[mk] = self._source(row, mk)
+            for attr, v in values.items():
+                out[attr] = v
+                if attr.lower() in self.choices:
+                    raw = self._source(row, attr.lower())
+                    if isinstance(raw, str) and raw.strip() and not _is_number(raw):
+                        out[f"{attr}_label"] = raw
+            notes = []
+            if is_placeholder(rid) and not rec.get("record_id"):
+                notes.append("placeholder id")
+            if rec.get("also_ids"):
+                notes.append("also " + ", ".join(rec["also_ids"]))
+            self.change(action, out, notes)
+
+
+class ODataChanges(ChangeFile):
+    """Change rows of a Finance & Operations / Business Central destination."""
+
+    def add(self, rows: list[dict[str, Any]], results: list[Any]) -> None:
+        for k, (row, res) in enumerate(zip(rows, results, strict=True)):
+            if res.result.startswith("would_"):
+                values = dict(getattr(res, "values", None) or {})
+                values.pop("__create__", None)
+                self.change(res.result.removeprefix("would_"), values, [])
+            elif res.result in ("invalid", "failed"):
+                self.reject(res.result, k + 1, row, None, res.error)
+
+
+def _is_number(s: str) -> bool:
+    try:
+        float(s.strip())
+    except ValueError:
+        return False
+    return True
