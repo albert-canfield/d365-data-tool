@@ -44,6 +44,8 @@ from d365tool.config import Profile
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, MetadataProvider
 from d365tool.oscompat import safe_name
+from d365tool.pacing import describe as describe_pace
+from d365tool.pacing import paced_write_options
 from d365tool.store import Store
 from d365tool.write import parties as partylists
 from d365tool.write.actions import build_requests, check_action, related_entities
@@ -187,6 +189,10 @@ class RunResult(BaseModel):
     fallback_to_batch: list[str]
     # The user the writes acted as (`{"id", "name"}`): options.impersonate or Run as.
     acting_as: dict[str, str] | None = None
+    # The pace in effect ("pace: auto from 4 up to 8 parallel, batches of 200, ...") and the
+    # parallelism Dataverse last recommended (x-ms-dop-hint).
+    pace: str | None = None
+    dop_hint: int | None = None
 
     @property
     def written(self) -> int:
@@ -252,6 +258,10 @@ async def plan_write(
     against the earlier chunks (`chunk` is this one's index; see `write.inputkeys`).
     """
     columns = columns if columns is not None else list(rows[0].keys()) if rows else []
+    # Batch size and concurrency the spec leaves unset come from the profile's pacing.
+    pacing = getattr(getattr(client, "profile", None), "pacing", None)
+    if pacing is not None:
+        spec = spec.model_copy(update={"options": paced_write_options(spec.options, pacing)})
     cache = MetadataCache(client, store) if metadata is None else None
 
     async def entity_meta(name: str) -> EntityMeta:
@@ -758,7 +768,7 @@ async def _run(
     batches = make_batches(records, spec.options.batch_size)
     started = time.time()
     logs = RunLogs(folder, run_id, plan.profile, plan.entity, data["columns"])
-    aimd = AIMD.from_option(spec.options.concurrency)
+    aimd = AIMD.from_option(spec.options.concurrency, spec.options.max_concurrency)
     headers = spec.bypass_headers()
     # options.impersonate, else the profile's Run as; batch parts carry it too.
     caller = plan.caller or await client.run_as()
@@ -776,6 +786,29 @@ async def _run(
     )
     prev_hook = client.on_retry
     client.on_retry = ex.on_retry
+    limiter = getattr(client, "limiter", None)
+    rpm = limiter.per_minute if limiter is not None else None
+
+    def pace_line() -> str:
+        return describe_pace(
+            concurrency=spec.options.concurrency,
+            max_concurrency=aimd.configured_max if aimd.adaptive else None,
+            batch_size=spec.options.batch_size,
+            requests_per_minute=rpm,
+            dop_hint=aimd.hint,
+        )
+
+    def on_dop_hint(hint: int) -> None:
+        if aimd.set_hint(hint):
+            logs.log(
+                f"Dataverse recommends {hint} parallel requests (x-ms-dop-hint); "
+                f"concurrency now at most {aimd.maximum}"
+            )
+
+    prev_hint = getattr(client, "on_dop_hint", None)
+    client.on_dop_hint = on_dop_hint
+    if getattr(client, "dop_hint", None):
+        aimd.set_hint(client.dop_hint)
     status = "interrupted"
     redirect = spec.errors.mode != "ignore"
     max_errors = spec.errors.max_errors
@@ -796,6 +829,7 @@ async def _run(
         if resume:
             done = store.completed_batches(run_id)
             logs.log(f"resuming run {run_id}: {len(done)} of {len(batches)} batches already done")
+            logs.log(pace_line())
         else:
             done = set()
             logs.log(
@@ -803,6 +837,7 @@ async def _run(
                 f"in {len(batches)} batches, batch size {spec.options.batch_size}, "
                 f"concurrency {spec.options.concurrency}, errors {spec.errors.mode}"
             )
+            logs.log(pace_line())
             if caller is not None:
                 logs.log(f"writing as {caller.label}")
             _log_issues(store, logs, run_id, rows, data, spec.action, redirect)
@@ -966,6 +1001,7 @@ async def _run(
             status = "ok"
     finally:
         client.on_retry = prev_hook
+        client.on_dop_hint = prev_hint
         counts = store.write_result_counts(run_id)
         finished = time.time()
         result = RunResult(
@@ -988,6 +1024,8 @@ async def _run(
             acting_as={"id": caller.systemuserid, "name": caller.fullname or caller.systemuserid}
             if caller is not None
             else None,
+            pace=pace_line(),
+            dop_hint=aimd.hint,
         )
         summary = {
             "job": spec.job or plan.entity,

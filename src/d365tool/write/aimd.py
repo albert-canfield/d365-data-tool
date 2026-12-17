@@ -14,6 +14,9 @@ class AIMD:
 
     Throttle signals from requests that started before the last decrease are ignored, so a
     burst of 429s from one window halves the limit once rather than collapsing it to 1.
+
+    In adaptive mode the limit also stays at or under the parallelism the service last
+    recommended (`set_hint`, from Dataverse's x-ms-dop-hint header).
     """
 
     def __init__(
@@ -30,16 +33,31 @@ class AIMD:
         self.in_flight = 0
         self.peak = self.limit
         self.decreases = 0
+        self.hint: int | None = None
+        self.configured_max = self.maximum
         self._epoch = 0
         self._successes = 0
         self._cond = asyncio.Condition()
 
     @classmethod
-    def from_option(cls, concurrency: str | int) -> AIMD:
+    def from_option(cls, concurrency: str | int, ceiling: int | None = None) -> AIMD:
+        """`ceiling`: the most requests at once in auto mode (default MAX_CONCURRENCY)."""
         if concurrency == "auto":
-            return cls()
+            return cls(maximum=ceiling or MAX_CONCURRENCY)
         n = int(concurrency)
         return cls(start=n, maximum=n, adaptive=False)
+
+    def set_hint(self, hint: int) -> bool:
+        """Cap the limit at the service's recommended parallelism (adaptive mode only).
+        True when that changed the ceiling."""
+        if not self.adaptive or hint < 1 or hint == self.hint:
+            return False
+        self.hint = hint
+        ceiling = max(self.minimum, min(self.configured_max, hint))
+        changed = ceiling != self.maximum
+        self.maximum = ceiling
+        self.limit = min(self.limit, ceiling)
+        return changed
 
     @property
     def epoch(self) -> int:

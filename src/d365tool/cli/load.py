@@ -256,6 +256,8 @@ def print_result(r: RunResult) -> None:
     if r.throttled_requests:
         t.add_row("Throttled", f"{r.throttled_requests} ({r.throttle_wait_s:.1f}s waiting)")
     t.add_row("Peak concurrency", str(r.peak_concurrency))
+    if r.pace:
+        t.add_row("Pace", r.pace.removeprefix("pace: "))
     if r.fallback_to_batch:
         t.add_row("Sent via $batch", ", ".join(r.fallback_to_batch))
     console.print(t)

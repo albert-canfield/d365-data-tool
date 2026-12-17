@@ -19,6 +19,7 @@ import httpx
 from d365tool import trace, writeguard
 from d365tool.client import DataverseError, RetryPolicy
 from d365tool.config import ConfigError, Profile, ProfileKind
+from d365tool.pacing import RateLimiter
 from d365tool.write.multipart import parse_batch
 
 RETRY_STATUS = {429, 503}
@@ -136,7 +137,7 @@ class ODataClient:
         base_url: str,
         *,
         token_provider: Any | None = None,
-        max_retries: int = 5,
+        max_retries: int | None = None,
         page_size: int = 5000,
         transport: httpx.AsyncBaseTransport | None = None,
         sleep: Sleep = asyncio.sleep,
@@ -150,8 +151,14 @@ class ODataClient:
         self.read_only = False
         self.base_url = base_url if base_url.endswith("/") else base_url + "/"
         self._tokens = token_provider or build_token_provider(profile)
-        self._max_retries = max_retries
-        self.retry = RetryPolicy(max_retries=max_retries)
+        # Retry limits: max_retries given here, else the profile's pacing, else the defaults.
+        self.retry = RetryPolicy.from_pacing(profile.pacing)
+        if max_retries is not None:
+            self.retry.max_retries = max_retries
+        self._no_retry = max_retries == 0
+        self._max_retries = self.retry.max_retries
+        rpm = profile.pacing.requests_per_minute if profile.pacing else None
+        self.limiter: RateLimiter | None = RateLimiter(rpm) if rpm else None
         self.page_size = page_size
         self._sleep = sleep
         self.default_params = default_params or {}
@@ -180,6 +187,13 @@ class ODataClient:
         close = getattr(self._tokens, "close", None)
         if close:
             await close()
+
+    def set_retry(self, policy: RetryPolicy) -> None:
+        self.retry = policy
+        self._max_retries = policy.max_retries
+
+    def _max_throttle_retries(self) -> int:
+        return 0 if self._no_retry else self.retry.max_throttle_retries
 
     # addressing
 
@@ -225,6 +239,7 @@ class ODataClient:
         if why:
             raise ODataError(403, writeguard.CODE, why, path)
         attempt = 0
+        throttled = 0
         refreshed = False
         what = f"{method} {trace.short_path(path)}"
         while True:
@@ -232,6 +247,9 @@ class ODataClient:
             if json_body is not None:
                 hdrs.setdefault("Content-Type", "application/json")
                 content = json.dumps(json_body, default=str).encode("utf-8")
+            if self.limiter is not None:
+                with trace.waiting(f"{what}: pacing ({self.limiter.per_minute} a minute)"):
+                    await self.limiter.wait(self._sleep)
             self.requests += 1
             try:
                 with trace.waiting(what):
@@ -254,7 +272,7 @@ class ODataClient:
                     max=self._max_retries,
                     message=why[:300],
                 )
-                await self._wait(0, self.retry.backoff(attempt - 1))
+                await self._wait(0, self.retry.backoff(attempt - 1 + throttled))
                 continue
             if resp.status_code < 400:
                 return resp
@@ -265,28 +283,34 @@ class ODataClient:
                     invalidate()
                 continue
             retryable = resp.status_code in RETRY_STATUS or resp.status_code in TRANSIENT_STATUS
-            if retryable and attempt < self._max_retries:
+            throttle = resp.status_code == 429
+            limit = self._max_throttle_retries() if throttle else self._max_retries
+            done = throttled if throttle else attempt
+            if retryable and done < limit:
                 delay = retry_after(resp)
                 if delay is None:
-                    delay = self.retry.backoff(attempt)
-                attempt += 1
+                    delay = self.retry.backoff(attempt + throttled)
+                if throttle:
+                    throttled += 1
+                else:
+                    attempt += 1
                 trace.record(
                     "retry",
                     what=what,
                     status=resp.status_code,
-                    attempt=attempt,
-                    max=self._max_retries,
+                    attempt=done + 1,
+                    max=limit,
                     delay_s=delay,
                     request_id=trace.request_id(resp),
                 )
                 await self._wait(resp.status_code, delay)
                 continue
             err = self.error_from(resp)
-            if attempt or err.status >= 500 or err.status in (401, 403):
+            if attempt or throttled or err.status >= 500 or err.status in (401, 403):
                 trace.record(
                     "request_failed",
                     what=what,
-                    attempts=attempt + 1,
+                    attempts=attempt + throttled + 1,
                     status=err.status,
                     code=err.code,
                     message=err.message[:500],
