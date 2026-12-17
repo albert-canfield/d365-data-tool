@@ -284,7 +284,7 @@ class FlowTasks:
             if busy is not None:
                 return busy
             task = FlowTask(secrets.token_hex(8), ref, flow.flow, profile, dry_run, env)
-            task.reason = reason if dry_run else None
+            task.reason = reason
             self._tasks[task.id] = task
             done = sorted((t for t in self._tasks.values() if t.done), key=lambda t: t.started)
             for old in done[: max(0, len(self._tasks) - 50)]:
@@ -1105,13 +1105,17 @@ class FlowDesigner:
             prof = environment.profile
         reason = "read_only" if dry and str(form.get("reason") or "") == "read_only" else None
         if not dry:
-            # A real run always goes through the confirmation (the confirm POST); on a
-            # read-only environment Run does a dry run instead.
+            # A real run goes through the confirmation (the confirm POST). On read-only
+            # environments it starts straight away when nothing else can be written: tasks
+            # writing to those environments run dry by themselves, the others write their
+            # local files (a cohort list, an export).
             from d365tool.jobs.writesummary import flow_summary
 
             shown = op.flow
             writes = await off_loop(lambda: flow_summary(shown, base, prof or shown.profile))
-            if writes.read_only and not writes.blocking:
+            if writes.nothing_to_confirm and writes.read_only:
+                reason = "read_only"
+            elif writes.read_only and not writes.blocking and not writes.writable:
                 dry, reason = True, "read_only"
             elif not confirmed or writes.problems:
                 last = self.tasks.latest_review(ref, prof)
@@ -1133,7 +1137,7 @@ class FlowDesigner:
         flow = op.flow
         opts = FlowOptions(
             dry_run=dry,
-            dry_reason=reason,
+            dry_reason=reason if dry else None,
             env=env,
             base_dir=base,
             log_root=self.designer.logs,

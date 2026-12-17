@@ -74,6 +74,17 @@ class WriteSummary:
     read_only: list[str] = field(default_factory=list)
     # Problems other than read-only profiles (profiles that aren't configured).
     blocking: list[str] = field(default_factory=list)
+    # Profiles with writes on that a real run would write to.
+    writable: list[str] = field(default_factory=list)
+    # Destinations that send data off this machine without being environment writes (HTTP,
+    # SQL Server, databases, email, remote files).
+    external: list[str] = field(default_factory=list)
+
+    @property
+    def nothing_to_confirm(self) -> bool:
+        """A real run can't change an environment or send data out: destinations writing to
+        read-only profiles run dry by themselves, and everything else writes local files."""
+        return not self.writable and not self.external and not self.blocking
 
     @property
     def writes(self) -> list[WriteLine]:
@@ -100,7 +111,11 @@ class WriteSummary:
             msg = f"Profile '{line.profile}' is not configured."
             if msg not in self.blocking:
                 self.blocking.append(msg)
-        elif not prof.allow_writes:
+        elif prof.allow_writes:
+            if line.profile not in self.writable:
+                self.writable.append(line.profile)
+            return
+        else:
             if line.profile in self.read_only:
                 return
             self.read_only.append(line.profile)
@@ -108,8 +123,6 @@ class WriteSummary:
                 f"Profile '{line.profile}' is read-only; switch writes on first: "
                 f"d365 profile set {line.profile} --allow-writes"
             )
-        else:
-            return
         if msg not in self.problems:
             self.problems.append(msg)
 
@@ -168,6 +181,13 @@ class _Profiles:
         return self.seen[key]
 
 
+def _local_file(d: Any) -> bool:
+    from d365tool.connectors.storage import is_remote
+    from d365tool.jobs.models import FileDestination
+
+    return isinstance(d, FileDestination) and not d.connection and not is_remote(d.path)
+
+
 def _kind(d: Any) -> str | None:
     if isinstance(d, DataverseDestination):
         return KINDS["dataverse"]
@@ -220,8 +240,11 @@ def job_summary(
     action."""
     out = out if out is not None else WriteSummary()
     profiles = _Profiles(profile_name, profile, resolve)
-    for d in job.destinations:
+    for i, d in enumerate(job.destinations):
         kind = _kind(d)
+        if kind is None and d.enabled and not _local_file(d):
+            label = getattr(d, "name", None) or getattr(d, "description", None) or str(i)
+            out.external.append(f"{task + ': ' if task else ''}{label}")
         if kind is None or not d.enabled:
             continue
         pname, prof = profiles.get(d.profile)

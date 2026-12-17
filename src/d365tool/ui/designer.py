@@ -87,7 +87,7 @@ from d365tool.jobs.validate import (
     explain_step,
     validate_job,
 )
-from d365tool.jobs.writesummary import plan_summary, read_only_profiles
+from d365tool.jobs.writesummary import job_summary, plan_summary
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, UnknownEntityError
 from d365tool.query_runner import explain_query
@@ -1545,13 +1545,20 @@ class Designer:
         return self.task_view(request, t)
 
     @staticmethod
-    def read_only_of(job: Job | None, pname: str, prof: Profile) -> list[str]:
-        """The read-only profiles a real run of the job would write to: Run does a dry run
-        then. A read-only job profile counts even for a job that only writes files."""
-        ro = read_only_profiles(job, pname, prof) if job is not None else []
-        if not prof.allow_writes and pname not in ro:
-            ro.insert(0, pname)
-        return ro
+    def run_mode(job: Job | None, pname: str, prof: Profile) -> str:
+        """How Run starts the job: "run" straight away when it can't change an environment
+        or send data out (local files only), "dryrun" when what it would write goes to
+        read-only environments, else "plan" (a dry run, then the confirmation)."""
+        if job is None:
+            return "plan"
+        if job.local_only:
+            return "run"
+        s = job_summary(job, pname, prof)
+        if s.read_only and not s.writable:
+            return "dryrun"
+        if s.nothing_to_confirm:
+            return "run"
+        return "plan" if prof.allow_writes or s.writable else "dryrun"
 
     async def run(self, request: Request) -> Response:
         """Run: a dry run first, whose result asks before anything is written (the confirm
@@ -1561,10 +1568,11 @@ class Designer:
         pname, prof, perr = self.profile_for(request, op.data)
         if prof is None or pname is None:
             return self.render(request, "_error.html", message=perr or "No profile")
-        if op.job is not None and op.job.local_only:
-            # Nothing reaches the environment, so there is nothing to confirm first.
+        mode = self.run_mode(op.job, pname, prof)
+        if mode == "run":
+            # Nothing reaches an environment, so there is nothing to confirm first.
             t = self._start(request, op, "run", False, form)
-        elif self.read_only_of(op.job, pname, prof):
+        elif mode == "dryrun":
             t = self._start(request, op, "dryrun", True, form, reason="read_only")
         else:
             t = self._start(request, op, "plan", True, form)
@@ -1593,7 +1601,7 @@ class Designer:
         pname, prof, perr = self.profile_for(request, op.data)
         if prof is None or pname is None or pname != plan.profile:
             return self.render(request, "_error.html", message=perr or "The profile changed.")
-        if self.read_only_of(op.job, pname, prof):
+        if self.run_mode(op.job, pname, prof) == "dryrun":
             t = self._start(request, op, "dryrun", True, form, reason="read_only")
         else:
             t = self._start(request, op, "run", False, form)

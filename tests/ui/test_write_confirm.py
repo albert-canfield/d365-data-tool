@@ -112,13 +112,29 @@ profile: dev
 tasks:
   - {name: load, type: job, job: load.yaml}
   - {name: export, type: job, job: local.yaml}
+  - {name: listing, type: job, job: list.yaml}
+"""
+
+FILES_ONLY = """\
+job: contoso-list
+profile: dev
+sources:
+  input:
+    type: csv
+    path: data/load.csv
+destinations:
+- type: csv
+  from: input
+  path: out/list.csv
 """
 
 
-def test_flow_confirm_lists_writes_and_read_only_profiles_run_dry(client, jobs_dir):
+def test_flow_confirm_lists_writes_and_read_only_profiles_run_dry(client, jobs_dir, world):
     job = SIMPLE.replace("columns: {}", "columns:\n    lastname: LastName")
+    write(jobs_dir, "data/load.csv", "LastName\nLovelace\n")
     write(jobs_dir, "load.yaml", job)
     write(jobs_dir, "local.yaml", job.replace("profile: dev\n", "profile: dev\nlocal_only: true\n"))
+    write(jobs_dir, "list.yaml", FILES_ONLY)
     write(jobs_dir, "nightly.flow.yaml", FLOW)
     writable()
     r = client.post("/flows/run?flow=nightly.flow.yaml", data={"dry": "0"}, headers=HX)
@@ -128,15 +144,28 @@ def test_flow_confirm_lists_writes_and_read_only_profiles_run_dry(client, jobs_d
     assert "environment org.crm.dynamics.com, profile dev" in r.text and URL in r.text
     assert "task export: local files only" in r.text
     assert "Yes, run it" in r.text and "allow-writes" not in r.text
-    # dev read-only: Run does a dry run instead, and says so.
+    # dev read-only: Run starts without asking. The task writing to dev runs dry by
+    # itself; the task that only writes a local file writes it.
     save_profiles({"dev": Profile(url=URL, auth=AuthMode.AZCLI)})
     r = client.post("/flows/run?flow=nightly.flow.yaml", data={"dry": "0"}, headers=HX)
-    assert "Dry run (environment is read-only)" in r.text and "Yes, run it" not in r.text
+    assert "Run (environment is read-only)" in r.text and "Yes, run it" not in r.text
     t = client.app.state.flows.tasks.latest_for("nightly.flow.yaml")
     t.wait(20)
-    assert t.report.dry_run and t.report.dry_reason == "read_only", (t.error, t.report)
+    rep = t.report
+    assert not rep.dry_run and rep.status == "succeeded", (t.error, rep)
+    assert {k: v.status for k, v in rep.tasks.items()} == {
+        "load": "succeeded",
+        "export": "succeeded",
+        "listing": "succeeded",
+    }
+    assert any("task load:" in w and "ran as a dry run" in w for w in rep.warnings)
+    assert (jobs_dir / "out" / "list.csv").read_text("utf-8-sig").splitlines() == [
+        "LastName",
+        "Lovelace",
+    ]
+    assert not [c for c in world.calls if c.request.method in WRITES]
     html = client.get(f"/flows/task/{t.id}").text
-    assert "ran as a dry run. Nothing was written." in html
+    assert "ran as dry runs and wrote nothing there" in html
 
 
 UPDATE = """\
@@ -301,3 +330,23 @@ def test_file_outputs_are_listed_and_downloadable(client, jobs_dir):
     page = client.get(f"/runs/{run_id}?profile=dev").text
     assert "Files written" in page and f"/runs/{run_id}/output/0?" in page
     assert client.get(f"/runs/{run_id}/output/7?profile=dev").status_code == 404
+
+
+def test_a_job_that_only_writes_files_runs_on_a_read_only_environment(client, jobs_dir, world):
+    save_profiles({"dev": Profile(url=URL, auth=AuthMode.AZCLI)})
+    write(jobs_dir, "data/load.csv", "LastName\nLovelace\n")
+    write(jobs_dir, "list.yaml", FILES_ONLY)
+    r = client.post("/jobs/run?job=list.yaml", headers=H)
+    html = wait_task(client, task_id(r.text))
+    assert "read-only" not in html and "Yes, run it" not in html
+    assert (jobs_dir / "out" / "list.csv").read_text("utf-8-sig").splitlines() == [
+        "LastName",
+        "Lovelace",
+    ]
+    # A job that writes to the read-only environment still only dry-runs.
+    job = SIMPLE.replace("columns: {}", "columns:\n    lastname: LastName")
+    write(jobs_dir, "load.yaml", job)
+    r = client.post("/jobs/run?job=load.yaml", headers=H)
+    html = wait_task(client, task_id(r.text))
+    assert "Dry run (environment is read-only)" in html
+    assert not [c for c in world.calls if c.request.method in WRITES]

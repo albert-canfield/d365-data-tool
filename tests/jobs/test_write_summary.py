@@ -176,3 +176,31 @@ def test_flow_summary_lists_each_job_task(tmp_path):
     assert not s.problems
     s = flow_summary(flow, tmp_path, flow.profile, local_only=True, resolve=resolve)
     assert not s.writes
+
+
+def _job(text: str, tmp_path: Path):
+    p = tmp_path / "job.yaml"
+    p.write_text(text, encoding="utf-8")
+    return load_job(p)
+
+
+def test_nothing_to_confirm_when_writes_only_reach_read_only_environments(tmp_path):
+    files = "job: contoso-list\nprofile: prod\nsources:\n  input: {type: csv, path: in.csv}\ndestinations:\n- {type: csv, from: input, path: out.csv}\n"
+    s = job_summary(_job(files, tmp_path), "prod", READ_ONLY, resolve)
+    assert s.nothing_to_confirm and not s.read_only and not s.writes
+    dv = files.replace(
+        "- {type: csv",
+        "- {entity: contact, from: input, action: create, columns: {lastname: n}}\n- {type: csv",
+    )
+    s = job_summary(_job(dv, tmp_path), "prod", READ_ONLY, resolve)
+    assert s.read_only == ["prod"] and not s.writable and s.nothing_to_confirm
+    s = job_summary(
+        _job(dv.replace("profile: prod", "profile: uat"), tmp_path), "uat", UAT, resolve
+    )
+    assert s.writable == ["uat"] and not s.nothing_to_confirm
+    http = files.replace(
+        "- {type: csv, from: input, path: out.csv}",
+        "- {type: http, from: input, url: 'https://contoso.example/hook', method: POST}",
+    )
+    s = job_summary(_job(http, tmp_path), "prod", READ_ONLY, resolve)
+    assert s.external and not s.nothing_to_confirm
