@@ -32,7 +32,9 @@ def test_workspace_list_create_duplicate_delete(client, jobs_dir, chained):
     r = client.get("/jobs")
     assert r.status_code == 200
     assert "contoso-people" in r.text and "people.yaml" in r.text
-    assert "nested-job" in r.text and "sub/other.yml" in r.text and "disabled" in r.text
+    assert "nested-job" not in r.text and 'href="/jobs?folder=sub"' in r.text
+    sub = client.get("/jobs?folder=sub")
+    assert "nested-job" in sub.text and "other.yml" in sub.text and "disabled" in sub.text
     assert "notes.yaml" not in r.text and "never" in r.text
 
     r = client.post(

@@ -6,39 +6,44 @@
 {% set pq = '?profile=' ~ (profile | urlencode) if profile else '' %}
 {% set ppq = ({'profile': profile, 'project': project} | dictsort | selectattr('1') | list | urlencode) %}
 {% set ppq = '?' ~ ppq if ppq else '' %}
+{% set fq = ({'profile': profile, 'folder': folder.ref} | dictsort | selectattr('1') | list | urlencode) %}
+{% set fq = '?' ~ fq if fq else '' %}
+{% set here = 'the jobs folder' if not folder.ref else folder.name %}
+{% set bundle_of = pnode.name if pnode else 'the jobs folder' %}
+{% set boost = 'hx-boost="true" hx-target="#jobs-page" hx-select="#jobs-page" hx-swap="outerHTML"' %}
 {% block body %}
-<div class="page">
+<div class="page" id="jobs-page">
 {% call page_header('Jobs', 'Reusable loads and data fixes, saved as YAML files you can version and schedule.') %}
   <button type="button" class="btn secondary" data-focus-target="#import-ssis summary">{{ icon('package') }} Import SSIS</button>
-  <details class="pop" id="new-job-pop">
+  <details class="pop pop-wide pop-float" id="new-job-pop">
     <summary class="btn secondary">{{ icon('plus') }} New job</summary>
-    <form method="post" action="/jobs/new{{ ppq }}" class="popform">
+    <form method="post" action="/jobs/new{{ fq }}" class="popform">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label>Job name <span class="req" aria-hidden="true">*</span>
         <input name="name" required placeholder="contacts-nightly" aria-label="New job name" pattern="[A-Za-z0-9][A-Za-z0-9 ._-]*">
-        <small class="help">Letters, digits, spaces, dots, dashes. It becomes the file name.</small></label>
+        <small class="help">Letters, digits, spaces, dots, dashes. It becomes the file name, in <strong>{{ here }}</strong>.</small></label>
       <div class="row"><button type="submit" class="small">Create and open</button></div>
     </form>
   </details>
-  <details class="pop" id="new-flow-pop">
+  <details class="pop pop-wide pop-float" id="new-flow-pop">
     <summary class="btn secondary">{{ icon('workflow') }} New flow</summary>
-    <form method="post" action="/flows/new{{ ppq }}" class="popform">
+    <form method="post" action="/flows/new{{ fq }}" class="popform">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label>Flow name <span class="req" aria-hidden="true">*</span>
         <input name="name" required placeholder="nightly-load" aria-label="New flow name" pattern="[A-Za-z0-9][A-Za-z0-9 ._-]*">
-        <small class="help">A flow runs jobs and other tasks in order, in loops and branches.</small></label>
+        <small class="help">A flow runs jobs and other tasks in order, in loops and branches. Saved in <strong>{{ here }}</strong>.</small></label>
       <div class="row"><button type="submit" class="small">Create and open</button></div>
     </form>
   </details>
-  <details class="pop" id="bundle-pop">
-    <summary class="btn secondary" title="Export or import a versioned bundle of this folder">{{ icon('package') }} Bundle</summary>
+  <details class="pop pop-wide pop-float" id="bundle-pop">
+    <summary class="btn secondary" title="Export or import a versioned bundle of {{ bundle_of }}">{{ icon('package') }} Bundle</summary>
     <div class="popbody bundle-pop">
       <form method="post" action="/jobs/bundle/export{{ ppq }}" class="popform">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <strong>Export</strong>
+        <strong>Export {{ bundle_of }}</strong>
         <label>Version <span class="req" aria-hidden="true">*</span>
           <input name="version" required placeholder="1.0.0" pattern="[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.\-]+)?" aria-label="Bundle version"></label>
-        <label>Name <input name="name" placeholder="{{ root.replace('\\', '/').rsplit('/', 1)[-1] }}" aria-label="Bundle name"></label>
+        <label>Name <input name="name" placeholder="{{ ((pnode.path if pnode else jobs_root) | string).replace('\\', '/').rstrip('/').rsplit('/', 1)[-1] }}" aria-label="Bundle name"></label>
         <small class="help">A .zip of the jobs, flows, environment and script files with a manifest of their hashes. Profiles, connections and secrets are never included.</small>
         <fieldset class="bundle-data">
           <legend>Also include data files</legend>
@@ -49,7 +54,7 @@
       <hr>
       <form class="popform" hx-post="/jobs/bundle/import{{ '?project=' ~ (project | urlencode) if project else '' }}" hx-encoding="multipart/form-data" hx-target="#bundle-out">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <strong>Import</strong>
+        <strong>Import into {{ bundle_of }}</strong>
         <label>Bundle file <input type="file" name="file" accept=".zip,application/zip" required aria-label="Bundle file"></label>
         <label class="check"><input type="checkbox" name="dry" value="1"> Preview only</label>
         <label class="check"><input type="checkbox" name="overwrite_data" value="1"> Replace data files that differ</label>
@@ -63,24 +68,37 @@
 {% endcall %}
 {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
 {% if saved == 'settings' %}<div class="msg ok" role="status" data-toast data-toast-remove>Project settings saved.</div>{% endif %}
-{% include "_projects.html" %}
 <details class="card ssisimport" id="import-ssis" {{ 'open' if import_open }}>
   <summary><span class="qa-icon c-orange">{{ icon('package') }}</span><span><strong>Import SSIS project</strong><br><small class="muted">Turn packages into jobs. Nothing runs; each job gets a migration report.</small></span>{{ icon('chevron-down', 'chev') }}</summary>
   {% include "_ssis_picker.html" %}
 </details>
-<div class="card pane grow" id="jobs-pane">
-{% if cloud %}<div class="msg info" role="status" hx-get="{{ request.url.path }}{{ '?' ~ request.url.query if request.url.query }}" hx-trigger="every 5s" hx-select="#jobs-pane" hx-target="#jobs-pane" hx-swap="outerHTML">{{ cloud }} file{{ '' if cloud == 1 else 's' }} still downloading from {{ cloud_provider }}; this list updates when they arrive.</div>{% endif %}
-{% if rows %}
-<div class="toolbar-row">
-  <input type="search" placeholder="Filter jobs" aria-label="Filter jobs" data-filter="#jobs-table" data-count="#jobs-count">
-  {% set nflows = rows | selectattr('0.kind', 'equalto', 'flow') | list | length %}
-  <span class="muted">{{ rows | length - nflows }} job{{ '' if rows | length - nflows == 1 else 's' }}{% if nflows %}, {{ nflows }} flow{{ '' if nflows == 1 else 's' }}{% endif %} <span id="jobs-count"></span></span>
+<div class="jf-layout grow">
+{% include "_job_folders.html" %}
+<section class="card pane jf-main" id="jobs-pane" aria-label="Jobs in {{ 'all jobs' if not folder.ref else folder.name }}">
+{% if cloud %}<div class="msg info" role="status" hx-get="{{ request.url.path }}{{ '?' ~ request.url.query if request.url.query }}" hx-trigger="every 5s" hx-select="#jobs-pane" hx-target="#jobs-pane" hx-swap="outerHTML">{{ cloud }} item{{ '' if cloud == 1 else 's' }} still downloading from {{ cloud_provider }}; this list updates when they arrive.</div>{% endif %}
+<div class="jf-bar">
+  {% set up = folder.parent_ref() %}
+  {% if up is not none %}<a class="btn ghost small icon-only jf-up" href="{{ folder_url(up) }}" {{ boost | safe }} title="Up to {{ trail[-2].name if trail | length > 1 and trail[-2].ref else 'all jobs' }}" aria-label="Up one folder">{{ icon('arrow-right', 'rot-up') }}</a>{% endif %}
+  <nav class="jf-crumbs" aria-label="Folder path" {{ boost | safe }}><ol>
+    {% for f in trail %}<li>{% if loop.last %}<span aria-current="location" tabindex="-1" id="jf-here">{{ 'Jobs' if not f.ref else f.name }}</span>{% else %}<a href="{{ folder_url(f.ref) }}">{{ 'Jobs' if not f.ref else f.name }}</a>{% endif %}</li>{% endfor %}
+  </ol></nav>
   <span class="folder-note" title="{{ root }}">{{ icon('folder') }} <code>{{ root }}</code></span>
 </div>
+{% set nflows = rows | selectattr('0.entry.kind', 'equalto', 'flow') | list | length %}
+{% set njobs = rows | length - nflows %}
+<form class="toolbar-row jf-search" method="get" action="/jobs" role="search" hx-get="/jobs" hx-trigger="change from:#jf-deep, submit" hx-target="#jobs-page" hx-select="#jobs-page" hx-swap="outerHTML" hx-push-url="true">
+  {% if folder.ref %}<input type="hidden" name="folder" value="{{ folder.ref }}">{% endif %}
+  {% if request.query_params.get('profile') %}<input type="hidden" name="profile" value="{{ request.query_params.get('profile') }}">{% endif %}
+  <input type="search" name="q" value="{{ filter_q }}" placeholder="{{ 'Search all folders below' if deep else 'Filter this folder' }}" aria-label="Filter jobs" data-filter="#jobs-table" data-count="#jobs-count">
+  <label class="check jf-deep"><input type="checkbox" name="deep" value="1" id="jf-deep"{{ ' checked' if deep }}> Search all folders</label>
+  <span class="muted">{{ counts_text(njobs, nflows) }}{% if subfolders %}, {{ subfolders | length }} folder{{ '' if subfolders | length == 1 else 's' }}{% endif %}{% if deep %} below here{% endif %} <span id="jobs-count"></span></span>
+</form>
+{% if rows or subfolders %}
 <div class="tablewrap"><table class="jobs jobs-table responsive" id="jobs-table" data-sortable>
-  <thead><tr><th>Job</th><th>Type</th><th>Environment</th><th>Last run</th><th>File</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+  <thead><tr><th>Name</th><th>Type</th><th>Environment</th><th>Last run</th><th>Modified</th><th>{{ 'Path' if deep else 'File' }}</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
   <tbody>
-  {% for e, run in rows %}
+  {% for r, run, rel in rows %}
+  {% set e = r.entry %}
   {% set edit = ('/flows/edit?flow=' if e.kind == 'flow' else '/jobs/edit?job=') ~ (e.ref | urlencode) %}
   <tr id="job-{{ loop.index }}">
     <td data-sort="{{ e.name }}"><a href="{{ edit }}"><strong>{{ e.name }}</strong></a>
@@ -91,14 +109,16 @@
     <td data-label="Environment">{{ e.profile or '' }}</td>
     <td class="nowrap" data-label="Last run" data-sort="{{ run.started_at if run else 0 }}">{% if run %}<a href="/runs/{{ run.id }}?profile={{ e.profile | urlencode }}"><span class="badge {{ 'ok' if run.status in ('ok', 'planned') else 'bad' if run.status in ('failed', 'interrupted', 'completed_with_errors') else '' }}">{{ (run.status or 'running') | replace('_', ' ') }}</span></a>
       <small class="muted" title="{{ run.started_at | ts }}">{{ run.started_at | ago }}</small>{% else %}<span class="muted">never</span>{% endif %}</td>
-    <td data-label="File"><code class="muted">{{ e.ref.split('/', 1)[1] if e.ref.startswith('@') else e.ref }}</code></td>
+    <td class="nowrap" data-label="Modified" data-sort="{{ r.mtime or 0 }}">{% if r.mtime %}<small class="muted" title="{{ r.mtime | ts }}">{{ r.mtime | ago }}</small>{% endif %}</td>
+    <td data-label="{{ 'Path' if deep else 'File' }}"><code class="muted">{{ rel }}</code></td>
     <td class="actions" id="act-{{ loop.index }}">
       <a class="btn secondary small" href="{{ edit }}">{{ icon('pencil') }} Open</a>
-      {% if e.kind == 'job' %}<details class="pop"><summary class="btn ghost small" title="Duplicate">{{ icon('copy') }}<span class="sr-only">Duplicate</span></summary>
-        <form method="post" action="/jobs/duplicate?job={{ e.ref | urlencode }}" class="row">
+      {% if e.kind == 'job' %}<details class="pop pop-wide pop-float"><summary class="btn ghost small" title="Duplicate">{{ icon('copy') }}<span class="sr-only">Duplicate</span></summary>
+        <form method="post" action="/jobs/duplicate?job={{ e.ref | urlencode }}" class="popform">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input name="name" required value="{{ e.name }}-copy" aria-label="Name of the copy">
-          <button type="submit" class="small">Duplicate</button>
+          <label>Name of the copy <input name="name" required value="{{ e.name }}-copy" aria-label="Name of the copy"></label>
+          <small class="help">Saved next to the original.</small>
+          <div class="row"><button type="submit" class="small">Duplicate</button></div>
         </form>
       </details>{% endif %}
       <button class="ghost small icon-only" title="Delete" aria-label="Delete {{ e.name }}" hx-get="/jobs/confirm-delete?job={{ e.ref | urlencode }}" hx-target="#confirm-{{ loop.index }}">{{ icon('trash') }}</button>
@@ -107,15 +127,39 @@
   </tr>
   {% endfor %}
   </tbody>
+  {% if subfolders %}
+  <tbody class="jf-folders" {{ boost | safe }}>
+  {% for f in subfolders %}
+  <tr class="jf-folder-row" id="folder-{{ loop.index }}">
+    <td data-sort="{{ f.name }}"><a href="{{ folder_url(f.ref) }}" class="jf-open">{{ icon('layers' if f.project else 'folder') }} <strong>{{ f.name }}</strong></a>
+      {% if f.project and f.project.source %} <span class="badge" title="Imported from {{ f.project.source }}">SSIS</span>{% endif %}
+      {% if f.downloading or f.cloud %} <span class="badge on" title="Still downloading from the cloud">{{ icon('cloud') }} downloading</span>{% endif %}
+      <br><small class="muted">{{ counts_text(f.jobs, f.flows) if f.total else ('not downloaded yet' if f.downloading else 'empty') }}</small></td>
+    <td data-label="Type" data-sort="folder"><span class="badge kind-folder">{{ icon('folder') }} {{ 'project' if f.project else 'folder' }}</span></td>
+    <td data-label="Environment">{{ f.project.profile if f.project and f.project.profile else '' }}</td>
+    <td data-label="Last run"></td>
+    <td class="nowrap" data-label="Modified" data-sort="{{ f.mtime or 0 }}">{% if f.mtime %}<small class="muted" title="{{ f.mtime | ts }}">{{ f.mtime | ago }}</small>{% endif %}</td>
+    <td data-label="Folder"><code class="muted">{{ f.name }}/</code></td>
+    <td class="actions"><a class="btn secondary small" href="{{ folder_url(f.ref) }}" aria-label="Open folder {{ f.name }}">{{ icon('folder') }} Open</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+  {% endif %}
 </table></div>
+{% elif folder.missing %}
+  {% call empty('folder', 'Folder not found', 'The folder ' ~ folder.path ~ ' is not there any more. Remove it from the list, or put it back and reload.') %}{% endcall %}
+{% elif deep %}
+  {% call empty('search', 'No jobs below this folder', 'Untick Search all folders to see this folder only.') %}{% endcall %}
 {% else %}
-  {% call empty('workflow', 'No jobs yet' if exists else 'The jobs folder is empty', 'A job reads files or tables, reshapes the rows and writes them to Dataverse or a file. ' ~ ('' if exists else 'The folder is created with the first job.')) %}
+  {% call empty('workflow', ('No jobs yet' if exists else 'The jobs folder is empty') if not folder.ref else 'No jobs in ' ~ folder.name, 'A job reads files or tables, reshapes the rows and writes them to Dataverse or a file. ' ~ ('' if exists else 'The folder is created with the first job.')) %}
     <a class="btn" href="/wizard{{ pq }}">{{ icon('upload') }} New load from a file</a>
     <button type="button" class="btn secondary" data-focus-target="#new-job-pop summary">{{ icon('plus') }} Empty job</button>
     <button type="button" class="btn secondary" data-focus-target="#new-flow-pop summary">{{ icon('workflow') }} New flow</button>
     <button type="button" class="btn secondary" data-focus-target="#import-ssis summary">{{ icon('package') }} Import SSIS</button>
   {% endcall %}
 {% endif %}
+</section>
 </div>
+<div id="project-out" aria-live="polite"></div>
 </div>
 {% endblock %}

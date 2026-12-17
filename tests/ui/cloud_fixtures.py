@@ -12,6 +12,7 @@ MODULES = (
     "d365tool.oscompat",
     "d365tool.ui.cloud",
     "d365tool.ui.workspace",
+    "d365tool.ui.jobfolders",
     "d365tool.ui.runview",
     "d365tool.ui.preview",
     "d365tool.ui.flowdesigner",

@@ -67,10 +67,19 @@ JUNK_PARAMS: list[dict[str, str]] = [
         "envs": "nope",
         "fmt": "nope",
         "table": "nope",
+        "folder": "../../..",
+        "deep": "1",
     },
-    {"job": "/etc/passwd", "flow": "C:\\Windows\\x.yaml", "profile": HUGE, "q": HUGE},
+    {
+        "job": "/etc/passwd",
+        "flow": "C:\\Windows\\x.yaml",
+        "profile": HUGE,
+        "q": HUGE,
+        "folder": HUGE,
+    },
     {"job": "\x00.yaml", "flow": "~/x.yaml", "path": "\x00", "node": HUGE},
-    {"job": "@nope/x.yaml", "flow": "@nope/x.yaml", "project": "../.."},
+    {"job": "@nope/x.yaml", "flow": "@nope/x.yaml", "project": "../..", "folder": "@nope/x"},
+    {"folder": "@", "deep": "nope"},
 ]
 BROKEN = {
     "invalid.yaml": "job: [unclosed\n  - : :\n",
@@ -217,6 +226,8 @@ POST_PARAMS: list[dict[str, str]] = [
     {"job": "badjob.yaml", "flow": "empty.yaml"},
     {"job": "cloud.yaml", "flow": "cloud.yaml"},
     {"job": "binary.yaml", "flow": "binary.yaml", "profile": "no-such-env"},
+    {"folder": "../..", "project": "nope"},
+    {"folder": "@nope/x"},
 ]
 
 

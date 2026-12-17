@@ -443,7 +443,7 @@ class FlowDesigner:
             )
         stem = re.sub(r"\s+", "-", name)
         try:
-            ref = self.ws.prefix(self.designer.project_param(request)) + f"{stem}.flow.yaml"
+            ref, _ = self.designer.new_file_ref(request, f"{stem}.flow.yaml")
             path = self.ws.resolve(ref)
         except PathError as e:
             return await self.designer.workspace(request, error=str(e))

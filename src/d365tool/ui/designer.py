@@ -361,30 +361,58 @@ class Designer:
 
     async def workspace(self, request: Request, error: str | None = None) -> Response:
         from d365tool import projects
+        from d365tool.ui import jobfolders as jf
 
+        q = request.query_params
         try:
             project = self.project_param(request)
         except HTTPException as e:
             project, error = None, error or str(e.detail)
         pname0, _, _ = self.profile_for(request, None)
-        root = self.ws.project_root(project)
+        deep = q.get("deep") == "1"
 
-        def gather() -> tuple[Any, ...]:
-            entries = self.ws.jobs(project) + self.ws.flows(project)
-            entries.sort(key=lambda e: (e.name.lower(), e.kind))
-            names = {e.profile for e in entries if e.profile} | ({pname0} if pname0 else set())
-            runs = self.last_runs(names)
-            rows = [(e, runs.get((e.profile or pname0 or "", e.name))) for e in entries]
+        def gather() -> dict[str, Any]:
+            plist = self.project_list()
+            tree = jf.build(self.ws, plist)
+            ref = q.get("folder")
+            ferr = None
+            if ref is None:
+                ref = jf.ref_for(self.ws, project)
+            try:
+                folder = jf.resolve(self.ws, tree, ref)
+            except jf.FolderError as e:
+                folder, ferr = tree.groups[0], f"{e}. Showing the jobs folder."
+            pnode = tree.project_for(folder)
+            pid = pnode.project["id"] if pnode and pnode.project else None
             settings, serr = None, None
-            if project:
-                self.ws.registry.touch(project)
+            if pid and pnode and not pnode.missing:
+                self.ws.registry.touch(pid)
                 try:
-                    settings = projects.load_settings(root)
+                    settings = projects.load_settings(pnode.path)
                 except projects.ProjectError as e:
                     serr = str(e)
-            return rows, settings, serr, self.project_list(), root.is_dir()
+            rows = tree.below(folder) if deep else tree.direct(folder)
+            names = {r.entry.profile for r in rows if r.entry.profile}
+            runs = self.last_runs(names | ({pname0} if pname0 else set()))
+            cut = len(folder.rel) + 1 if folder.rel else 0
+            return {
+                "tree": tree,
+                "folder": folder,
+                "trail": tree.trail(folder),
+                "pnode": pnode,
+                "pid": pid,
+                "rows": [
+                    (r, runs.get((r.entry.profile or pname0 or "", r.entry.name)), r.rel[cut:])
+                    for r in rows
+                ],
+                "subfolders": [] if deep else folder.subfolders,
+                "settings": settings,
+                "error": ferr or serr,
+                "plist": plist,
+                "exists": folder.path.is_dir(),
+            }
 
-        rows, settings, serr, plist, exists = await off_loop(gather)
+        g = await off_loop(gather)
         picker = self.ui.templates.env.globals.get("ssis_picker")
         ssis_sp = None
         if callable(picker):
@@ -393,27 +421,70 @@ class Designer:
             except HTTPException:
                 # A slow first scan keeps going in the background; searching finds it.
                 ssis_sp = {"results": [], "total": 0, "truncated": True, "roots": []}
-        error = error or serr
+        error = error or g["error"]
         pname = pname0
+        folder = g["folder"]
+
+        def folder_url(ref: str) -> str:
+            return jf.href(ref, profile=q.get("profile"))
+
         return self.render(
             request,
             "jobs.html",
-            rows=rows,
-            root=str(root),
+            tree=g["tree"],
+            folder=folder,
+            trail=g["trail"],
+            pnode=g["pnode"],
+            rows=g["rows"],
+            subfolders=g["subfolders"],
+            deep=deep,
+            filter_q=q.get("q") or "",
+            folder_url=folder_url,
+            counts_text=jf.counts_text,
+            root=str(folder.path),
             jobs_root=str(self.ws.root),
-            exists=exists,
-            cloud=sum(1 for e, _ in rows if e.cloud),
+            exists=g["exists"],
+            cloud=folder.cloud,
             ssis_sp=ssis_sp,
-            error=error or request.query_params.get("error"),
+            error=error or q.get("error"),
             profile=pname,
-            project=project,
-            project_info=next((p for p in plist if p["id"] == project), None),
-            project_settings=settings,
-            projects=plist,
-            saved=request.query_params.get("saved"),
-            import_open=request.query_params.get("import") == "ssis",
+            project=g["pid"],
+            project_info=g["pnode"].project if g["pnode"] else None,
+            project_settings=g["settings"],
+            projects=g["plist"],
+            saved=q.get("saved"),
+            import_open=q.get("import") == "ssis",
             status=400 if error else 200,
         )
+
+    def new_file_ref(self, request: Request, filename: str) -> tuple[str, str | None]:
+        """The ref for a new job or flow file in the `?folder=` folder (else the
+        `?project=` one), and the id of the project it lands in."""
+        from d365tool.ui import jobfolders as jf
+
+        if "folder" in request.query_params:
+            try:
+                path = jf.locate(self.ws, request.query_params.get("folder"))
+            except jf.FolderError as e:
+                raise PathError(str(e)) from e
+            e = self.ws.registry.containing(path)
+            return self.ws.ref(path / filename), e.id if e else None
+        project = self.project_param(request)
+        return self.ws.prefix(project) + filename, project
+
+    async def new_folder(self, request: Request) -> Response:
+        from d365tool.ui import jobfolders as jf
+        from d365tool.ui.projects import BrowseError, make_dir
+
+        form = await self.form(request)
+        ref = jf.norm_ref(request.query_params.get("folder"))
+        name = str(form.get("name") or "").strip()
+        try:
+            parent = jf.locate(self.ws, ref)
+            await asyncio.to_thread(make_dir, parent, name)
+        except (jf.FolderError, BrowseError, OSError) as e:
+            return await self.workspace(request, error=f"New folder: {e}")
+        return self.redirect(request, jf.href(f"{ref}/{name}" if ref else name))
 
     def project_profile(self, project: str | None) -> str | None:
         from d365tool import projects
@@ -428,7 +499,10 @@ class Designer:
     async def new_job(self, request: Request) -> Response:
         form = await self.form(request)
         name = str(form.get("name") or "").strip()
-        project = self.project_param(request)
+        try:
+            ref, project = self.new_file_ref(request, self.ws.job_ref_for(name))
+        except PathError as e:
+            return await self.workspace(request, error=str(e))
         pname, _, _ = self.profile_for(request, None)
         if not request.query_params.get("profile"):
             pname = self.project_profile(project) or pname
@@ -437,7 +511,7 @@ class Designer:
             data["profile"] = pname
         data |= {"sources": {}, "steps": [], "destinations": []}
         try:
-            ref = self.ws.create(name, data, project=project)
+            ref = self.ws.create(name, data, ref=ref)
         except (PathError, ValidationError, ValueError) as e:
             return await self.workspace(request, error="; ".join(validation_messages(e)))
         return self.redirect(request, self.url("/jobs/edit", job=ref))
@@ -463,11 +537,14 @@ class Designer:
 
     async def delete(self, request: Request) -> Response:
         await self.form(request)
+        from d365tool.ui import jobfolders as jf
+
+        ref = self.ref(request)
         try:
-            self.ws.delete(self.ref(request))
+            self.ws.delete(ref)
         except PathError as e:
             raise HTTPException(404, str(e)) from e
-        return self.redirect(request, "/jobs")
+        return self.redirect(request, jf.href(jf.parent_of(ref)))
 
     # designer
 
@@ -1866,6 +1943,7 @@ class Designer:
         return [
             Route("/jobs", self.workspace),
             Route("/jobs/new", self.new_job, methods=["POST"]),
+            Route("/jobs/folders/new", self.new_folder, methods=["POST"]),
             Route("/jobs/duplicate", self.duplicate, methods=["POST"]),
             Route("/jobs/confirm-delete", self.confirm_delete),
             Route("/jobs/delete", self.delete, methods=["POST"]),

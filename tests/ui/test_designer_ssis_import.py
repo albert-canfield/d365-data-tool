@@ -43,7 +43,7 @@ def test_import_from_a_path_inside_the_jobs_folder(client, jobs_dir):
     assert (jobs_dir / "imported" / "mini" / "report.md").exists()
     again = client.post("/jobs/import-ssis", data={"path": "legacy"}, headers=H)
     assert "into <code>imported/legacy</code>" in again.text
-    listing = client.get("/jobs")
+    listing = client.get("/jobs?folder=imported/mini")
     assert "imported/mini/load-prices.yaml" in listing.text
 
 
