@@ -9,6 +9,7 @@ without loop indexes (`load_all/each_file/import`, `on_error/alert`, `a/on_error
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 import secrets
@@ -393,7 +394,7 @@ class FlowDesigner:
     def diagram(self, op: OpenFlow, selected: str | None, findings: list[Finding] | None = None
                 ) -> Markup:  # fmt: skip
         notes, _ = self.notes(findings if findings is not None else self.findings(op))
-        g = flowdag.build(op.data, notes)
+        g = flowdag.build(op.data, notes, local=local_job_tasks(op.flow, op.path.parent))
         href = self.url("/flows/edit", flow=op.ref) + "&node="
         return flowdag.render(g, href, selected)
 
@@ -1144,6 +1145,39 @@ def _job_tasks(flow: Flow) -> list[Any]:
     from d365tool.jobs.flow_models import JobTask, walk
 
     return [t for _, t in walk(flow.tasks) if isinstance(t, JobTask)]
+
+
+def local_job_tasks(flow: Any, base: Path) -> set[str]:
+    """Paths of the flow's job tasks whose job file says `local_only: true`."""
+    if flow is None:
+        return set()
+    from d365tool.jobs.flow_models import JobTask, walk
+
+    out = set()
+    for path, t in walk(flow.tasks):
+        if isinstance(t, JobTask) and "{" not in t.job and _job_is_local(base / t.job):
+            out.add(path)
+    return out
+
+
+def _job_is_local(p: Path) -> bool:
+    try:
+        if not p.is_file() or is_dataless(p):
+            return False
+        return _local_flag(str(p), p.stat().st_mtime_ns)
+    except OSError:
+        return False
+
+
+@functools.lru_cache(maxsize=256)
+def _local_flag(path: str, mtime_ns: int) -> bool:
+    from d365tool.jobs.io import yaml_load
+
+    try:
+        data = yaml_load(Path(path).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - an unreadable job just gets no badge
+        return False
+    return isinstance(data, dict) and data.get("local_only") is True
 
 
 def _load_job(p: Path) -> Any:

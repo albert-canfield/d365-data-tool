@@ -51,6 +51,8 @@ class RowResult:
     error: str | None = None
     retries: int = 0
     duration_ms: int = 0
+    # Planned rows (dry run): the coerced values the row would send, keys included.
+    values: dict[str, Any] | None = None
 
 
 @dataclass
@@ -427,7 +429,11 @@ class ODataWriter:
 def plan_only(ops: list[_Op], results: list[RowResult]) -> WriteOutcome:
     """Dry run: what each row would do, without contacting the server."""
     for o in ops:
-        results[o.row] = RowResult(f"would_{o.action}", key=key_text(o.keys) if o.keys else None)
+        results[o.row] = RowResult(
+            f"would_{o.action}",
+            key=key_text(o.keys) if o.keys else None,
+            values={**o.keys, **o.body},
+        )
     return WriteOutcome(results)
 
 

@@ -1250,6 +1250,8 @@ class Designer:
                 except Exception as e:
                     notes.append(f"Metadata checks skipped: {describe_error(e)}")
                     findings = await offline_validate(op.job, base)
+        infos = [f.message for f in findings if f.level == "info"]
+        findings = [f for f in findings if f.level != "info"]
         g, loose = self.graph(op, findings)
         by_node: list[tuple[dag.Node, list[str], list[str]]] = [
             (n, n.errors, n.warnings) for n in g.real_nodes() if n.errors or n.warnings
@@ -1258,6 +1260,7 @@ class Designer:
             request,
             "_findings.html",
             findings=findings,
+            infos=infos,
             by_node=by_node,
             loose=loose,
             notes=notes,
@@ -1313,9 +1316,13 @@ class Designer:
         pname, prof, perr = self.profile_for(request, op.data)
         if prof is None or pname is None:
             return self.render(request, "_error.html", message=perr or "No profile")
-        if not prof.allow_writes:
+        if op.job is not None and op.job.local_only:
+            # Nothing reaches the environment, so there is nothing to confirm first.
+            t = self._start(request, op, "run", False, form)
+        elif not prof.allow_writes:
             return self.render(request, "_error.html", message=self.readonly_message(pname))
-        t = self._start(request, op, "plan", True, form)
+        else:
+            t = self._start(request, op, "plan", True, form)
         if isinstance(t, str):
             return self.render(request, "_error.html", message=t)
         await started(t)

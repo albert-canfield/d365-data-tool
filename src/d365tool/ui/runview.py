@@ -164,6 +164,7 @@ def run_view(
         shown = run["status"]
     detail = {**_json(ctl["detail"] if ctl else None), **_json(run.get("detail"))}
     dry = bool(detail.get("dry_run"))
+    local = bool(detail.get("local_only"))
     resuming = resume is not None and not resume.done
     resumable = (
         run["kind"] in CONTROLLED_KINDS
@@ -188,6 +189,7 @@ def run_view(
         "resuming": resuming,
         "resume": resume,
         "dry_run": dry,
+        "local_only": local,
     }
 
 
@@ -262,6 +264,25 @@ def _report(log_dir: str | None) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def change_file(store: Store, run_id: int, index: int, rejected: bool) -> Path | None:
+    """A local-only job run's change file (or rejected-rows file) of destination `index`,
+    as its report names it."""
+    run = store.get_run(run_id)
+    if run is None or run["kind"] != "job":
+        return None
+    ctl = store.control_get(run_id)
+    detail = {**_json(ctl["detail"] if ctl else None), **_json(run.get("detail"))}
+    report = _report(detail.get("log_dir"))
+    if not report or not report.get("local_only"):
+        return None
+    d = next((x for x in report.get("destinations") or [] if x.get("index") == index), None)
+    name = (d or {}).get("rejected_file" if rejected else "change_file")
+    if not name:
+        return None
+    path = Path(name)
+    return path if path.suffix.lower() == ".csv" and path.is_file() else None
 
 
 ACCOUNT_COLS = ("input", "filtered", "written", "unchanged", "skipped", "rejected", "not_sent")

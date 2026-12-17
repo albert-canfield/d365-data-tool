@@ -1,8 +1,8 @@
 """Read-only environments, enforced where requests leave the app.
 
 Every Dataverse, Finance & Operations and Business Central request goes through one of two
-clients; both ask `refusal` before sending. When the profile doesn't allow writes, only
-reads get through:
+clients; both ask `refusal` before sending. When the profile doesn't allow writes, or the
+client is made `read_only` (a local-only job run), only reads get through:
 
 - GET and HEAD requests;
 - `$batch` bodies whose every part is a GET;

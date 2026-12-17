@@ -87,6 +87,8 @@ class DataverseClient:
         timeout: float = 120.0,
     ):
         self.profile = profile
+        # Refuse writes whatever the profile allows (local-only job runs).
+        self.read_only = False
         self.base_url = profile.url.rstrip("/") + API_PATH
         self._tokens = token_provider or build_token_provider(profile)
         self._max_retries = max_retries
@@ -209,7 +211,7 @@ class DataverseClient:
     ) -> httpx.Response:
         body = content if content is not None else _json_bytes(json)
         why = writeguard.refusal(
-            allow_writes=self.profile.allow_writes,
+            allow_writes=self.profile.allow_writes and not self.read_only,
             env=_host(self.profile.url),
             method=method,
             path=path,

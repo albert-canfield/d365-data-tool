@@ -135,6 +135,14 @@ def run(
     ] = None,
     logs: Annotated[Path | None, typer.Option(help="Log folder root (default ./logs)")] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask for confirmation")] = False,
+    local_only: Annotated[
+        bool,
+        typer.Option(
+            "--local-only",
+            help="Every job task writes only local files: Dataverse, F&O and Business "
+            "Central destinations write change files instead",
+        ),
+    ] = False,
 ) -> None:
     """Run a flow. Exit 0 succeeded, 1 failed or stopped (resume with --resume)."""
     flow = _load(flow_file)
@@ -152,7 +160,7 @@ def run(
         for f in errors:
             console.print(f"[red]error[/red] {escape(f.where)}: {escape(f.message)}")
         raise fail(f"{len(errors)} error(s) in flow {flow.flow}; nothing was run")
-    if not dry_run and not yes:
+    if not dry_run and not local_only and not yes:
         typer.confirm(
             f"Run flow '{flow.flow}' for real"
             + (f" in environment '{env}'" if env else "")
@@ -161,6 +169,7 @@ def run(
         )
     opts = FlowOptions(
         dry_run=dry_run,
+        local_only=local_only,
         env=env,
         vars=parse_vars(var),
         base_dir=base,

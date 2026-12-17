@@ -23,6 +23,7 @@ from d365tool.jobs import dvsource
 from d365tool.jobs.compile import CompileError, NeedColumns
 from d365tool.jobs.mapping import MappingError, build_write_mapping, option_warnings
 from d365tool.jobs.models import (
+    DEFAULT_CHANGES_FOLDER,
     DELETED_COLUMNS,
     DELETED_SUFFIX,
     ERROR_COLUMNS,
@@ -90,7 +91,7 @@ _PASS_THROUGH |= {"validate", "dedupe", "row_number", "fuzzy_lookup", "fuzzy_gro
 
 
 class Finding(BaseModel):
-    level: Literal["error", "warning"]
+    level: Literal["error", "warning", "info"]
     where: str
     message: str
 
@@ -304,6 +305,16 @@ def check_structure(
         f.append(Finding(level="warning", where=where, message=msg))
 
     base = base_dir or Path.cwd()
+    if job.local_only:
+        f.append(
+            Finding(
+                level="info",
+                where="job",
+                message="local only: Dataverse destinations write change files to "
+                f"{job.changes_folder or DEFAULT_CHANGES_FOLDER}; nothing is written to the "
+                "environment",
+            )
+        )
     for p in job.problems():
         err("job", p)
     for t in job.todo:
@@ -327,7 +338,8 @@ def check_structure(
         warn("job", f"runs after {', '.join(job.after)}; the runner doesn't order jobs")
     for i, d in enumerate(job.destinations):
         if isinstance(d, DataverseDestination):
-            for w in option_warnings(d)[1]:
+            # A local-only run never switches business logic off.
+            for w in option_warnings(d)[1] if not job.local_only else []:
                 warn(destination_label(job, i), w)
             if d.options.input_time_zone:
                 from d365tool.write.timezone import TimeZoneError, parse_time_zone

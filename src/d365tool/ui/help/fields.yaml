@@ -67,6 +67,13 @@ job.todo:
           kind: expression
           reason: Uses a function with no equivalent here
           original: 'FirstName + " " + LastName'
+job.local_only: On never writes to the environment; its Dataverse destinations write change files (CSV) instead.
+job.changes_folder:
+  text: Folder for the change files of a local-only run, relative to the job file (default ./output/changes).
+  format: A folder path; created when missing.
+  examples:
+    - ./output/changes
+    - ../shared/changes
 job.checks:
   text: Checks on any table, run as soon as the table exists.
   format: A YAML list like a table's checks, with `table:` naming the table checked.

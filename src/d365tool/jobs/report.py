@@ -38,8 +38,24 @@ def reconciled_line(rep: JobReport) -> str:
     return "Reconciled ✗ (" + ", ".join(bad) + ")"
 
 
-def render_markdown(rep: JobReport) -> str:
+def _kind(rep: JobReport) -> str:
     kind = "Dry run" if rep.dry_run else "Run"
+    return kind + (" (local files only)" if rep.local_only else "")
+
+
+def change_file_lines(rep: JobReport) -> list[str]:
+    """`label: path (N rows)` for each change file a local-only run wrote."""
+    out = []
+    for d in rep.destinations:
+        if d.change_file:
+            out.append(f"{d.label}: {d.change_file} ({d.change_rows} rows)")
+        if d.rejected_file:
+            out.append(f"{d.label}: {d.rejected_file} ({d.rejected_rows} rejected rows)")
+    return out
+
+
+def render_markdown(rep: JobReport) -> str:
+    kind = _kind(rep)
     out = [
         f"# {kind}: {rep.job}",
         "",
@@ -53,6 +69,18 @@ def render_markdown(rep: JobReport) -> str:
             "for real. Records a create would make carry placeholder ids starting "
             f"`{PLACEHOLDER_PREFIX}` so that later destinations could be planned.",
         ]
+    elif rep.local_only:
+        out += [
+            "",
+            "Local files only: nothing was written to Dataverse, Finance & Operations or "
+            "Business Central, and no business logic was switched off. Their destinations "
+            "were planned and written as change files; file destinations and file actions "
+            "ran for real. Records a create would make carry placeholder ids starting "
+            f"`{PLACEHOLDER_PREFIX}`.",
+        ]
+    lines = change_file_lines(rep)
+    if lines:
+        out += ["", "## Change files", ""] + [f"- {_cell(x)}" for x in lines]
     if rep.vars:
         out += ["", "Vars: " + ", ".join(f"`{k}={v}`" for k, v in rep.vars.items())]
     if rep.resumed:
@@ -254,7 +282,7 @@ def print_report(rep: JobReport, console: Console) -> None:
         "completed_with_errors": "yellow",
         "stopped": "yellow",
     }.get(rep.status, "red")
-    kind = "Dry run" if rep.dry_run else "Run"
+    kind = _kind(rep)
     src = Table(title=f"{kind} {rep.run_id} of {rep.job} ({rep.profile}): sources and steps")
     for c in ("Table", "Kind", "Rows", "Requests"):
         src.add_column(c, justify="right" if c in ("Rows", "Requests") else "left")
@@ -322,6 +350,11 @@ def print_report(rep: JobReport, console: Console) -> None:
     for e in rep.errors:
         if not any(e.endswith(x) for d in rep.destinations for x in d.errors):
             console.print(f"[red]Error:[/red] {escape(e)}", soft_wrap=True)
+    lines = change_file_lines(rep)
+    if lines:
+        console.print("Change files (nothing was sent to the environment):", soft_wrap=True)
+        for x in lines:
+            console.print(f"  {escape(x)}", soft_wrap=True)
     line = reconciled_line(rep)
     style = "green" if rep.reconciled else "red" if rep.reconciled is False else "dim"
     console.print(f"[{style}]{escape(line)}[/{style}]", soft_wrap=True)

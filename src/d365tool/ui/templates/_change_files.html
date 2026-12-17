@@ -1,0 +1,20 @@
+{% from "_ui.html" import icon %}
+{% set cq = 'profile=' ~ (profile | urlencode) %}
+{% set cdests = rep.destinations | selectattr('change_file') | list %}
+<div class="changefiles">
+  <h3>Change files <small class="muted">what would have been sent; nothing reached the environment</small></h3>
+  {% if cdests %}
+  <ul class="postlist">
+  {% for d in cdests %}
+    <li><span class="badge local">{{ d.change_rows }} row{{ '' if d.change_rows == 1 else 's' }}</span>
+      <a href="/runs/{{ rep.run_id }}/changes/{{ d.index }}?{{ cq }}" download title="Download">{{ icon('download') }} {{ d.label }}</a>
+      <code>{{ d.change_file }}</code></li>
+    {% if d.rejected_file %}
+    <li><span class="badge bad">{{ d.rejected_rows }} rejected</span>
+      <a href="/runs/{{ rep.run_id }}/changes/{{ d.index }}?kind=rejected&amp;{{ cq }}" download title="Download">{{ icon('download') }} {{ d.label }}</a>
+      <code>{{ d.rejected_file }}</code></li>
+    {% endif %}
+  {% endfor %}
+  </ul>
+  {% else %}<p class="muted">No Dataverse, Finance &amp; Operations or Business Central destination ran.</p>{% endif %}
+</div>

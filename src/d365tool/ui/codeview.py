@@ -244,6 +244,8 @@ async def check_text(
         else:
             findings = await validate_job(model, base_dir=base_dir, entity_of=entity_of)
         for f in findings:
+            if f.level == "info":
+                continue
             where, message = f.where, f.message
             head, sep, rest = message.partition(": ")
             if where == "job" and sep and job_where_line(doc, head):

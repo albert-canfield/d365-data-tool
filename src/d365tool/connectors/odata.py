@@ -146,6 +146,8 @@ class ODataClient:
         from d365tool.auth import build_token_provider
 
         self.profile = profile
+        # Refuse writes whatever the profile allows (local-only job runs).
+        self.read_only = False
         self.base_url = base_url if base_url.endswith("/") else base_url + "/"
         self._tokens = token_provider or build_token_provider(profile)
         self._max_retries = max_retries
@@ -213,7 +215,7 @@ class ODataClient:
         if with_defaults:
             params = {**self.default_params, **(params or {})}
         why = writeguard.refusal(
-            allow_writes=self.profile.allow_writes,
+            allow_writes=self.profile.allow_writes and not self.read_only,
             env=self.profile.url.split("://", 1)[-1].split("/", 1)[0] or self.profile.url,
             method=method,
             path=path,

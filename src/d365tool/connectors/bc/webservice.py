@@ -56,6 +56,7 @@ class BCWebServiceClient(BCClient):
         ws._company = api._company
         ws._api = api
         ws.on_retry = api.on_retry
+        ws.read_only = api.read_only
         return ws
 
     async def companies(self) -> list[dict[str, Any]]:
