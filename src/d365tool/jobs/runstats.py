@@ -266,6 +266,12 @@ class RunStats:
                 n.total, n.estimate = n.rows, False
         elif k == "node_failed":
             n.status, n.finished = "failed", ts
+        elif k in ("check_passed", "check_failed"):
+            # A table can carry several checks; one that fails (and isn't only a warning) sticks.
+            failed = k == "check_failed" and e.data.get("severity") != "warn"
+            if failed or n.status != "failed":
+                n.status = "failed" if failed else "done"
+            n.started, n.finished = n.started or ts, ts
         elif k == "node_skipped":
             n.status = "skipped"
             if e.rows is not None:

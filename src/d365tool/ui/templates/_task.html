@@ -1,3 +1,4 @@
+{% from "_ui.html" import icon %}
 {% set label = {'dryrun': 'Dry run', 'plan': 'Dry run before writing', 'run': 'Run'}[t.kind] %}
 {% if rep and rep.local_only and t.kind == 'run' %}{% set label = 'Run (local files only)' %}{% endif %}
 <div class="card task" id="task-{{ t.id }}">
@@ -5,7 +6,7 @@
   <div class="card-head"><h2>{{ label }} <small class="muted">{{ t.job_name }} on {{ t.profile }}</small>
     {% if not t.done %}<span class="badge on"><span class="spinner" aria-hidden="true"></span>running&hellip;</span>
     {% elif t.status != 'done' %}<span class="badge bad">{{ t.status }}</span>
-    {% elif rep %}<span class="badge {{ 'ok' if rep.ok and rep.status != 'completed_with_errors' else 'bad' }}">{{ rep.status }}</span>{% endif %}</h2>
+    {% elif rep %}{% set quiet = rep.ok and rep.status != 'completed_with_errors' and (rep.dry_run or rep.local_only) %}<span class="badge {{ 'dry' if quiet else 'ok' if rep.ok and rep.status != 'completed_with_errors' else 'bad' }}"{% if quiet %} title="{{ 'Dry run: nothing was written' if rep.dry_run else 'Local files only: nothing was written to Dynamics' }}"{% endif %}>{% if quiet %}{{ icon('check') }} {% endif %}{{ rep.status }}</span>{% endif %}</h2>
     {% if rep %}<a class="btn ghost small" href="/runs/{{ rep.run_id }}?profile={{ t.profile | urlencode }}">Open run {{ rep.run_id }}</a>{% endif %}</div>
   {% if t.error %}<div class="msg err">{{ t.error }}</div>{% endif %}
   {% if stats and (not t.done or stats.nodes) %}{% with sid = 'task-' ~ t.id, poll = '/jobs/task/' ~ t.id ~ '/stats', stats_every = none if t.done else '1s' %}{% include "_run_stats.html" %}{% endwith %}{% endif %}

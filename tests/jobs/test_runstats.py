@@ -346,3 +346,16 @@ def test_dataverse_page_totals_only_when_exact():
     capped = {key: 5000, "@Microsoft.Dynamics.CRM.totalrecordcountlimitexceeded": True}
     assert runner_mod._annotated_count(capped, None) is None
     assert runner_mod._annotated_count({"value": []}, None) is None
+
+
+def test_checks_finish_as_done_or_failed():
+    s = RunStats()
+    started(s, ["source:a"])
+    s.feed(ev("check_passed", 1, "check:a", data={"severity": "error"}))
+    s.feed(ev("check_failed", 2, "check:b", rows=3, data={"severity": "warn"}))
+    s.feed(ev("check_failed", 3, "check:c", rows=1, data={"severity": "error"}))
+    s.feed(ev("check_passed", 4, "check:c", data={"severity": "error"}))
+    s.feed(ev("run_finished", 5, data={"status": "failed"}))
+    status = {n["id"]: n["status"] for n in s.snapshot(now=T0 + 9)["nodes"]}
+    assert status["check:a"] == status["check:b"] == "done", "a warning still counts as done"
+    assert status["check:c"] == "failed", "a failed check stays failed"
