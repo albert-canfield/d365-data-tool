@@ -92,30 +92,62 @@ window.__d365install = window.__d365install || function (force) {
 window.__d365install();
 """
 
-BANNER_JS = r"""
-(function (info) {
-  if (document.getElementById("d365-update")) return;
+# The update panel, drawn from a view the app keeps (see DesktopApp.set_update_view):
+# {stage: offer|downloading|installing|error, title, message, url, percent, version, install}.
+UPDATE_JS = r"""
+(function (v) {
+  var old = document.getElementById("d365-update");
+  if (old) old.remove();
+  if (!v || !document.body) return;
+  var api = function () { return window.pywebview && window.pywebview.api; };
   var bar = document.createElement("div");
   bar.id = "d365-update";
-  bar.setAttribute("role", "status");
-  bar.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:9999;display:flex;gap:10px;" +
-    "align-items:center;padding:10px 14px;border-radius:8px;font:13px system-ui,sans-serif;" +
-    "background:#1f2937;color:#fff;box-shadow:0 4px 16px rgba(0,0,0,.25)";
-  var text = document.createElement("span");
-  text.textContent = "Version " + info.version + " is available.";
-  var get = document.createElement("button");
-  get.textContent = "Download";
-  get.style.cssText = "cursor:pointer;border:0;border-radius:5px;padding:4px 10px;" +
-    "background:#3b82f6;color:#fff";
-  get.onclick = function () { window.pywebview.api.open_external(info.url); };
-  var close = document.createElement("button");
-  close.textContent = "Not now";
-  close.setAttribute("aria-label", "Dismiss");
-  close.style.cssText = "cursor:pointer;border:0;background:transparent;color:#cbd5e1";
-  close.onclick = function () { bar.remove(); window.pywebview.api.dismiss_update(info.version); };
-  bar.append(text, get, close);
+  bar.setAttribute("role", v.stage === "error" ? "alert" : "status");
+  bar.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:9999;width:340px;" +
+    "max-width:calc(100vw - 32px);box-sizing:border-box;padding:12px 14px;border-radius:8px;" +
+    "font:13px/1.4 system-ui,sans-serif;background:#1f2937;color:#fff;" +
+    "border:1px solid rgba(255,255,255,.12);box-shadow:0 4px 16px rgba(0,0,0,.25)";
+  var title = document.createElement("div");
+  title.style.cssText = "font-weight:600;margin-bottom:4px;" +
+    (v.stage === "error" ? "color:#fca5a5" : "");
+  title.textContent = v.title || "";
+  var text = document.createElement("div");
+  text.style.cssText = "color:#e5e7eb;white-space:pre-line";
+  text.textContent = v.message || "";
+  bar.append(title, text);
+  if (v.stage === "downloading" || v.stage === "installing") {
+    var meter = document.createElement("progress");
+    meter.max = 100;
+    if (v.stage === "downloading" && v.percent != null) meter.value = v.percent;
+    meter.style.cssText = "width:100%;margin-top:8px";
+    bar.append(meter);
+  }
+  var row = document.createElement("div");
+  row.style.cssText = "display:flex;gap:8px;justify-content:flex-end;margin-top:10px;" +
+    "flex-wrap:wrap";
+  function button(label, primary, onclick) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.style.cssText = "cursor:pointer;border-radius:5px;padding:4px 10px;font:inherit;" +
+      (primary ? "border:0;background:#3b82f6;color:#fff"
+               : "border:1px solid rgba(255,255,255,.25);background:transparent;color:#e5e7eb");
+    b.onclick = onclick;
+    row.append(b);
+  }
+  function page() { if (api() && v.url) api().open_external(v.url); }
+  if (v.stage === "offer") {
+    button("Skip this version", false, function () { api().dismiss_update(v.version); });
+    button("Later", false, function () { api().update_later(); });
+    if (v.install) button("Update and restart", true, function () { api().install_update(); });
+    else button("Open release page", true, page);
+  } else if (v.stage === "error") {
+    button("Close", false, function () { api().update_later(); });
+    button("Open release page", true, page);
+  }
+  if (row.childNodes.length) bar.append(row);
   document.body.appendChild(bar);
-})(%s);
+})(__VIEW__);
 """
 
 ZOOM_JS = "document.documentElement.style.zoom = %s;"
@@ -124,8 +156,9 @@ ZOOM_JS = "document.documentElement.style.zoom = %s;"
 PATTERN_RE = re.compile(r"^\*\.[A-Za-z0-9]{1,10}$")
 
 
-def banner_js(version: str, url: str) -> str:
-    return BANNER_JS % json.dumps({"version": version, "url": url})
+def update_js(view: dict[str, Any] | None) -> str:
+    """Draw (or, for None, remove) the update panel."""
+    return UPDATE_JS.replace("__VIEW__", json.dumps(view))
 
 
 def zoom_js(zoom: float) -> str:
@@ -173,8 +206,12 @@ class Api:
         jobs_dir: Path | None = None,
         open_folder: Callable[[Path], Any] | None = None,
         on_restart_engine: Callable[[], Any] | None = None,
+        on_install_update: Callable[[], Any] | None = None,
+        on_update_later: Callable[[], Any] | None = None,
     ) -> None:
         self._on_restart_engine = on_restart_engine
+        self._on_install_update = on_install_update
+        self._on_update_later = on_update_later
         self._ask_save_path = ask_save_path
         self._on_dismiss_update = on_dismiss_update
         self._on_error = on_error
@@ -203,8 +240,17 @@ class Api:
         return True
 
     def dismiss_update(self, version: str) -> None:
+        """Skip this version: no more notices until a newer one."""
         if self._on_dismiss_update:
             self._on_dismiss_update(str(version))
+
+    def install_update(self) -> None:
+        if self._on_install_update:
+            self._on_install_update()
+
+    def update_later(self) -> None:
+        if self._on_update_later:
+            self._on_update_later()
 
     def report_error(self, message: str) -> None:
         if self._on_error:

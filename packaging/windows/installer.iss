@@ -58,6 +58,9 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; The app's own updater runs this installer with /VERYSILENT /RELAUNCH=1 and quits; start
+; the new version when the install is done. Other silent installs don't start the app.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: RelaunchRequested
 
 [UninstallDelete]
 ; The d365.cmd shim written by "Install Command-Line Tool". User data and jobs are kept.
@@ -72,6 +75,11 @@ begin
     (RegQueryStringValue(HKLM, '{#WebView2Key}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
     (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
     (RegQueryStringValue(HKCU, '{#WebView2Key}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
+end;
+
+function RelaunchRequested(): Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

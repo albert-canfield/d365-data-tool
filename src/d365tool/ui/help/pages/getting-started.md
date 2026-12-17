@@ -17,6 +17,14 @@ uv run d365 ui
 
 `--all-extras` also installs the optional connector libraries; see [Connectors](/help/connectors#extras) for which connector needs which.
 
+## Updates {#updates}
+
+The desktop app checks the project's releases when it starts (at most once a day) and from **Check for Updates…** in the app menu (the **File** menu on Windows). When a newer version is out, a panel in the corner says so and offers **Update and restart**, **Later** or **Skip this version**; nothing is downloaded until you choose to update.
+
+**Update and restart** downloads the file for your system, checks it against the checksums published with the release, installs it and opens the new version. On macOS the app replaces itself where it is (normally Applications); on Windows the installer runs silently and starts the app again. If a job is running, finish it first. If anything goes wrong (no connection, a checksum that doesn't match, a folder your account can't change), the panel says why, your current version stays as it was, and **Open release page** lets you download the new version by hand. On macOS, open the app from Applications rather than straight from the disk image, or it can't update itself.
+
+To stop the check on start, set `"check_updates": false` in `desktop/settings.json` in the app's data folder (**Open Data Folder** in the app menu). A copy run from source (`uv run`, `d365 ui`, `d365 desktop`) never checks; update it with `git pull` and `uv sync`.
+
 ## Sign in {#sign-in}
 
 The first time you open the app with no environments, the **Welcome** page walks through three steps: sign in, choose an environment, start.

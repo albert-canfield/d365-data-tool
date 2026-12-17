@@ -185,15 +185,107 @@ def test_cancel_keeps_window(monkeypatch, tmp_path):
     assert not d.window.destroyed and d.indicator is None
 
 
-def test_update_banner_and_dismiss(tmp_path):
+def test_update_panel_and_skip(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(desktop_app.installer, "unsupported_reason", lambda *a, **k: None)
     d = desktop_app.DesktopApp(jobs_dir=tmp_path)
     d.window = FakeWindow("t", "u")
     d.show_update(desktop_app.updates.Release("9.0.0", "https://example.test/r"))
-    assert "9.0.0" in d.window.js[-1]
+    assert "Version 9.0.0 is available (you have " in d.window.js[-1]
+    assert d.update_view["install"] is True
     d.on_loaded()
     assert any("9.0.0" in js for js in d.window.js[-2:])
     d.dismiss_update("9.0.0")
     assert d.pending_release is None and d.settings.skipped_version == "9.0.0"
+    assert d.update_view is None and d.window.js[-1].rstrip().endswith("(null);")
+
+
+def test_update_later_keeps_version(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    d = desktop_app.DesktopApp(jobs_dir=tmp_path)
+    d.window = FakeWindow("t", "u")
+    d.show_update(desktop_app.updates.Release("9.0.0", "https://example.test/r"))
+    d.update_later()
+    assert d.update_view is None and d.settings.skipped_version is None
+
+
+def test_updates_do_nothing_from_source(monkeypatch, tmp_path):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    calls = []
+    monkeypatch.setattr(desktop_app.updates, "check", lambda *a, **k: calls.append(1))
+    d = desktop_app.DesktopApp(jobs_dir=tmp_path)
+    d.window = FakeWindow("t", "u")
+    d.check_updates()
+    d.menu_check_updates()
+    d.show_update(desktop_app.updates.Release("9.0.0", "https://example.test/r"))
+    d.install_update()
+    assert calls == [] and d.window.js == [] and d.update_view is None
+
+
+def test_check_for_updates_menu_only_when_frozen(monkeypatch, tmp_path):
+    pytest.importorskip("webview.menu", reason="pywebview (desktop extra) not installed")
+    d = desktop_app.DesktopApp(jobs_dir=tmp_path)
+
+    def titles():
+        out = []
+        for m in d.menus():
+            out += [getattr(i, "title", "") for i in m.items]
+        return out
+
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert "Check for Updates…" not in titles()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert "Check for Updates…" in titles()
+
+
+def test_install_update_downloads_installs_and_quits(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(desktop_app.installer, "unsupported_reason", lambda *a, **k: None)
+    steps = []
+
+    def fetch(release, progress):
+        progress(50, 100)
+        progress(100, 100)
+        steps.append("fetched")
+        return tmp_path / "file"
+
+    monkeypatch.setattr(desktop_app.installer, "fetch_release", fetch)
+    monkeypatch.setattr(desktop_app.installer, "install", lambda p: steps.append("installed"))
+    monkeypatch.setattr(desktop_app, "running_jobs", lambda app: 0)
+    d = desktop_app.DesktopApp(jobs_dir=tmp_path)
+    d.window = FakeWindow("t", "u")
+    d.show_update(desktop_app.updates.Release("9.0.0", "https://example.test/r"))
+    d._install_update(d.pending_release)
+    assert steps == ["fetched", "installed"] and d.window.destroyed
+    assert any('"percent": 50' in js for js in d.window.js)
+
+
+def test_failed_update_leaves_app_running(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+    def fetch(release, progress):
+        raise desktop_app.installer.UpdateError("checksum mismatch")
+
+    monkeypatch.setattr(desktop_app.installer, "fetch_release", fetch)
+    d = desktop_app.DesktopApp(jobs_dir=tmp_path)
+    d.window = FakeWindow("t", "u")
+    rel = desktop_app.updates.Release("9.0.0", "https://example.test/r")
+    d.pending_release = rel
+    d._updating = True
+    d._install_update(rel)
+    assert not d.window.destroyed and not d._updating
+    assert d.update_view["stage"] == "error" and "checksum mismatch" in d.update_view["message"]
+    assert d.update_view["url"] == "https://example.test/r"
+
+
+def test_update_waits_for_running_jobs(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(desktop_app, "running_jobs", lambda app: 2)
+    d = desktop_app.DesktopApp(jobs_dir=tmp_path)
+    d.window = FakeWindow("t", "u")
+    d.pending_release = desktop_app.updates.Release("9.0.0", "https://example.test/r")
+    d.install_update()
+    assert not d._updating and "2 jobs are still running" in d.update_view["message"]
 
 
 def test_zoom_menu(tmp_path):

@@ -81,3 +81,29 @@ jobs:
           name: D365DataTools-windows-x64
           path: dist/D365DataTools-Setup.exe
           if-no-files-found: error
+
+  release-files:
+    name: Release files and checksums
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      # The app's updater picks its file by these names and refuses any file that
+      # SHA256SUMS.txt does not list, so upload all of them to the release together.
+      - name: Name the installer by version and write SHA256SUMS.txt
+        working-directory: release
+        run: |
+          VERSION="$(ls *-macos-arm64.app.zip | sed -E 's/^D365DataTools-(.+)-macos-arm64\.app\.zip$/\1/')"
+          mv D365DataTools-Setup.exe "D365DataTools-$VERSION-windows-x64-Setup.exe"
+          sha256sum D365DataTools-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: D365DataTools-release
+          path: release/*
+          if-no-files-found: error
