@@ -1765,4 +1765,8 @@ details.pop.pop-wide[open] > .floating { position: fixed; z-index: 900; right: a
   .jf-main { padding: var(--s3); }
   #jobs-table td[data-label]:empty { display: none; }
 }
+.jobs-table td.jf-when { min-width: 6.5rem; }
+.jobs-table td.jf-when small { white-space: nowrap; }
+.jobs-table td.actions { width: 1%; }
+.jobs-table td.actions .btn { padding-inline: 8px; }
 /* end jobs page */
