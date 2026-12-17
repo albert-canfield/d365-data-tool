@@ -252,3 +252,52 @@ def test_a_real_flow_run_needs_the_confirm_post(client, jobs_dir, world):
     t = client.app.state.flows.tasks.latest_for("names.flow.yaml")
     t.wait(20)
     assert update.called and t.report.status == "succeeded", (t.error, t.report)
+
+
+FILE_JOB = """\
+job: contoso-export
+profile: dev
+sources:
+  people:
+    type: csv
+    path: data/people.csv
+destinations:
+- type: csv
+  name: copy
+  from: people
+  path: out/people.csv
+"""
+
+
+def test_file_outputs_are_listed_and_downloadable(client, jobs_dir):
+    write(jobs_dir, "data/people.csv", "name\nLovelace\nHopper\n")
+    write(jobs_dir, "export.yaml", FILE_JOB)
+    r = client.post("/jobs/dryrun?job=export.yaml&profile=dev", headers=H)
+    html = wait_task(client, task_id(r.text))
+    assert "File previews" in html and "Files written" not in html
+    assert not (jobs_dir / "out" / "people.csv").exists()
+    dry_run = re.search(r'href="/runs/(\d+)\?', html).group(1)
+    assert f'href="/runs/{dry_run}/output/0?profile=dev"' in html
+    got = client.get(f"/runs/{dry_run}/output/0?profile=dev")
+    assert got.status_code == 200 and got.text.lstrip("\ufeff").splitlines() == [
+        "name",
+        "Lovelace",
+        "Hopper",
+    ]
+
+    # A local-only run writes its files for real (on a read-only environment too).
+    write(
+        jobs_dir,
+        "export.yaml",
+        FILE_JOB.replace("profile: dev\n", "profile: dev\nlocal_only: true\n"),
+    )
+    r = client.post("/jobs/run?job=export.yaml&profile=dev", headers=H)
+    html = wait_task(client, task_id(r.text))
+    assert "Files written" in html and "File previews" not in html, html
+    run_id = re.search(r'href="/runs/(\d+)\?', html).group(1)
+    got = client.get(f"/runs/{run_id}/output/0?profile=dev")
+    assert got.status_code == 200 and got.text.splitlines()[1:] == ["Lovelace", "Hopper"]
+    assert str(jobs_dir / "out" / "people.csv") in html
+    page = client.get(f"/runs/{run_id}?profile=dev").text
+    assert "Files written" in page and f"/runs/{run_id}/output/0?" in page
+    assert client.get(f"/runs/{run_id}/output/7?profile=dev").status_code == 404

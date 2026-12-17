@@ -172,16 +172,17 @@ def safe_filename(name: str) -> str:
 
 
 def reveal_folder(p: Path) -> None:
-    """Open a folder in Finder, Explorer or the desktop's file manager."""
+    """Open a folder in Finder, Explorer or the desktop's file manager; for a file, its
+    folder with the file selected (where the system can)."""
     import subprocess
     import sys
 
     if sys.platform == "darwin":
-        cmd = ["open", str(p)]
+        cmd = ["open", "-R", str(p)] if p.is_file() else ["open", str(p)]
     elif sys.platform == "win32":
-        cmd = ["explorer", str(p)]
+        cmd = ["explorer", f"/select,{p}"] if p.is_file() else ["explorer", str(p)]
     else:
-        cmd = ["xdg-open", str(p)]
+        cmd = ["xdg-open", str(p.parent if p.is_file() else p)]
     subprocess.Popen(cmd)  # noqa: S603
 
 
@@ -295,18 +296,19 @@ class Api:
         return path
 
     def reveal(self, path: str) -> bool:
-        """Show a project folder (or the jobs folder) in Finder / Explorer / the file
-        manager; other folders are refused."""
+        """Show a folder or file inside the jobs folder or a listed project in Finder /
+        Explorer / the file manager (a file: selected in its folder); others are refused."""
         from d365tool import projects
 
         try:
             p = Path(str(path)).expanduser().resolve()
         except (OSError, ValueError):
             return False
-        known = projects.Registry().by_path(p) is not None
-        if self._jobs_dir is not None and p == Path(self._jobs_dir).resolve():
-            known = True
-        if not known or not p.is_dir():
+        roots = [Path(e.path).resolve() for e in projects.Registry().list()]
+        if self._jobs_dir is not None:
+            roots.append(Path(self._jobs_dir).resolve())
+        known = any(p == r or p.is_relative_to(r) for r in roots)
+        if not known or not (p.is_dir() or p.is_file()):
             return False
         self._open_folder(p)
         return True

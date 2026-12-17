@@ -394,6 +394,10 @@ class DestinationReport(BaseModel):
     changed_rows: int = 0
     unchanged_rows: int = 0
     compare_seconds: float | None = None
+    # A file destination's local file: the one written, or in a dry run its preview in the
+    # run folder (`output_preview`).
+    output_file: str | None = None
+    output_preview: bool = False
 
 
 class JobReport(BaseModel):
@@ -3951,6 +3955,7 @@ class JobRunner:
             if total:
                 self._write_file(d, preview, header, batches, mode="overwrite")
                 dr.warnings.append(f"preview of the rows: {preview}")
+                dr.output_file, dr.output_preview = str(preview), True
             self.log(f"{dr.label}: would {verb} {total} rows to {target}")
         elif not total and (d.skip_if_empty or d.mode == "append"):
             dr.status = "ok"
@@ -3965,6 +3970,8 @@ class JobRunner:
                 self._fail(dr, str(e), stop=True)
             dr.written = total
             dr.status = "ok"
+            if not staged:
+                dr.output_file = str(target)
             self.log(f"{dr.label}: {verb} {total} rows to {target}")
         self._copy_output(d, table)
 

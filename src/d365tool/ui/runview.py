@@ -386,6 +386,23 @@ def change_file(store: Store, run_id: int, index: int, rejected: bool) -> Path |
     return None
 
 
+def output_file(store: Store, run_id: int, index: int) -> Path | None:
+    """The local file a job run's file destination `index` wrote (or, in a dry run, its
+    preview), as its report names it."""
+    run = store.get_run(run_id)
+    if run is None or run["kind"] != "job":
+        return None
+    ctl = store.control_get(run_id)
+    detail = {**_json(ctl["detail"] if ctl else None), **_json(run.get("detail"))}
+    report = _report(detail.get("log_dir"))
+    d = next((x for x in (report or {}).get("destinations") or [] if x.get("index") == index), None)
+    name = (d or {}).get("output_file")
+    if not name:
+        return None
+    path = Path(name)
+    return path if path.is_file() else None
+
+
 ACCOUNT_COLS = ("input", "filtered", "written", "unchanged", "skipped", "rejected", "not_sent")
 
 

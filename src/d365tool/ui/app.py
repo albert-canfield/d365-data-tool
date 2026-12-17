@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import logging
+import mimetypes
 import re
 import secrets
 from collections.abc import Callable
@@ -55,6 +56,7 @@ from d365tool.ui.runview import (
     change_file,
     detail_context,
     list_context,
+    output_file,
     review_file,
     run_folder,
     run_mark,
@@ -595,6 +597,25 @@ class UI:
             raise HTTPException(404, "No such change file")
         return FileResponse(path, filename=path.name, media_type="text/csv; charset=utf-8")
 
+    async def run_output_file(self, request: Request) -> Response:
+        """The local file a run's file destination wrote (a dry run's: its preview)."""
+        run_id = int(request.path_params["run_id"])
+        index = int(request.path_params["index"])
+        try:
+            name, _ = self._runs_profile(request)
+        except ConfigError as e:
+            raise HTTPException(404, str(e)) from e
+
+        def find() -> Path | None:
+            with open_store(name) as store:
+                return output_file(store, run_id, index)
+
+        path = await cloud.off_loop(find)
+        if path is None:
+            raise HTTPException(404, "No such output file")
+        media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        return FileResponse(path, filename=path.name, media_type=media)
+
 
 def asset_url(name: str) -> str:
     """A static file's URL with its modification time, so browsers never keep a stale copy."""
@@ -770,6 +791,7 @@ def create_app(
         Route("/runs/{run_id:int}/resume", run_actions.resume, methods=["POST"]),
         Route("/runs/{run_id:int}/files/{fname}", ui.run_file),
         Route("/runs/{run_id:int}/changes/{index:int}", ui.run_change_file),
+        Route("/runs/{run_id:int}/output/{index:int}", ui.run_output_file),
         Route("/runs/{run_id:int}/review", ui.run_review),
         Route("/runs/{run_id:int}/trace/{fname}", ui.run_trace_file),
         *SsisImport(ui, designer).routes(),
