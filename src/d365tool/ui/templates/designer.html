@@ -5,6 +5,7 @@
 {% set jq = 'job=' ~ (ref | urlencode) ~ ('&profile=' ~ (profile | urlencode) if profile else '') %}
 {% set crumbs = [('Jobs', '/jobs' ~ ('?profile=' ~ (profile | urlencode) if profile else '')), (op.data.job or ref, '/jobs/edit?job=' ~ (ref | urlencode), 'crumb-job'), (panel.title if panel and panel.kind != 'job' else ('Job settings' if panel else ''), None, 'crumb-node')] %}
 {% set nproblems = (todos | length) + (loose | length) + (op.errors | length) %}
+{% set local_only = op.data.local_only is sameas true %}
 {% block body %}
 <script>document.documentElement.classList.add("nav-collapsed");</script>
 <script src="{{ asset('scripteditor.js') }}" defer></script>
@@ -13,6 +14,7 @@
 
 <div class="card dz-top" role="toolbar" aria-label="Job actions" data-debug-scope="job" data-debug-key="job:{{ ref }}" data-profile="{{ profile or '' }}">
   {% with name = op.data.job or ref %}{% include "_jobname.html" %}{% endwith %}
+  {% if local_only %}<span class="badge local" title="Never writes to the environment: Dataverse destinations write change files (CSV) to {{ op.data.changes_folder or './output/changes' }}">{{ icon('file') }} Local files only</span>{% endif %}
   {% if op.data.enabled is sameas false %}<span class="badge">disabled</span>{% endif %}
   {% if draft %}<span class="badge on">wizard draft</span>{% endif %}
   {% if not draft %}{% with kind = 'job', q = jq %}{% include "_viewtabs.html" %}{% endwith %}{% endif %}
@@ -42,8 +44,13 @@
   <button type="button" class="secondary small" hx-post="/jobs/validate?{{ jq }}" hx-target="#problems">{{ icon('shield') }} Validate</button>
   <button type="button" class="ghost small debug-toggle" data-debug-toggle aria-pressed="false" title="Debug: show breakpoint dots; runs hold at them">{{ icon('target') }} Debug</button>
   <button type="button" class="secondary small" hx-post="/jobs/dryrun?{{ jq }}" hx-target="#out">{{ icon('flask') }} Dry run</button>
+  {% if local_only %}
+  <button type="button" class="small" hx-post="/jobs/run?{{ jq }}" hx-target="#out"
+    title="Runs now: reads {{ profile or 'the environment' }}, writes only local files and change files">{{ icon('play') }} Run (local files only)</button>
+  {% else %}
   <button type="button" class="small{{ ' danger' if writes }}" hx-post="/jobs/run?{{ jq }}" hx-target="#out"
     title="{{ 'Does a dry run first, then asks before writing to ' ~ profile if writes else 'The environment is read-only; use Dry run' }}">{{ icon('play') }} Run&hellip;</button>
+  {% endif %}
   <span class="sep" aria-hidden="true"></span>
   {% if not draft %}<button type="button" class="ghost small" data-dialog-open="#hist-dlg" data-dialog-load="/jobs/history?{{ jq }}" data-dialog-target="#hist-body" title="Saved versions: compare, restore, tag">{{ icon('history') }}<span class="lbl"> History</span></button>{% endif %}
   <a class="btn ghost small" href="/jobs/download?{{ jq }}" title="Download YAML">{{ icon('download') }}<span class="lbl"> Download</span></a>

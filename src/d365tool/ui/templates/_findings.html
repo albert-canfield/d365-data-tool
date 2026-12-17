@@ -5,6 +5,7 @@
     {% if nwarn %}<span class="badge on">{{ nwarn }} warning{{ '' if nwarn == 1 else 's' }}</span>{% endif %}
     <span class="sr-only">Validation</span></h2></div>
   {% for n in notes %}<p class="muted">{{ n }}</p>{% endfor %}
+  {% for i in infos or [] %}<div class="msg info">{{ i }}</div>{% endfor %}
   {% for n, errs, warns in by_node %}
   <div class="finding-node">
     <a href="/jobs/edit?job={{ ref | urlencode }}&node={{ n.id | urlencode }}" data-node-ref="{{ n.id }}"

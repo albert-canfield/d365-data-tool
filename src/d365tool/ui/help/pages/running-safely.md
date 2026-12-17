@@ -22,6 +22,43 @@ Other guards on a real run:
 - Without `--yes`, a real run asks for confirmation. In the app a confirmation dialog appears first.
 - `d365 validate job.yaml` checks a job against live metadata (read-only); `--offline` checks structure only.
 
+## Local files only {#local-only}
+
+A **local-only** job never writes to Dataverse, Finance & Operations or Business Central. It reads its sources for real, runs every step, and writes its local outputs for real, but each Dataverse, F&O or Business Central destination is only planned and its planned rows go to a **change file** instead. Use it to hand a set of changes to someone else, to review them in a spreadsheet, or to work against an environment you must not change.
+
+Turn it on in the job, or for one run:
+
+```yaml
+job: contoso-price-fix
+local_only: true
+changes_folder: ./output/changes   # the default; relative to the job file
+```
+
+```sh
+d365 run job.yaml --local-only
+d365 flow run flow.yaml --local-only   # every job task of the flow
+```
+
+What a local-only run does:
+
+- **Nothing that changes data is sent.** The run's connections refuse every write, even when the environment allows writes, and plug-in steps, workflows and auditing are never switched off (`disable_plugins` and the like are ignored). The environment can be read-only.
+- **Dataverse, F&O and Business Central destinations** are planned exactly like a dry run: the same row selection, matching, value conversion and invalid or skipped rows. Records a create would make get placeholder ids starting `00000000-0000-0000-dddd-`, so steps and destinations that read a destination's results (`SavedRecordId`, `IsNew`) still work. A "create the new line, then update the old line with its id" chain plans both.
+- **File outputs** (CSV, Excel, Parquet, JSON, XML) and **file actions** after the job are written and done for real. Script steps run as usual.
+- **HTTP, email and database destinations**, and file outputs to a remote store, send data out, so they are skipped with a note.
+- A change-tracking source saves its delta token only when the job itself says `local_only: true`; `--local-only` on a job that normally writes leaves the token alone, so its next real run still sees those changes.
+
+Each planned destination writes `<changes_folder>/<job> - <destination>.csv`. Its columns are `action` (create, update, upsert, delete and so on; `none` for a row left out because nothing changed), `table`, the match key (the primary key, which is a placeholder id for a create, then any alternate key or match fields), every mapped column with the value that would be sent (lookups as `entityset(id)`; a choice mapped from its label also gets a `<column>_label` column), and `note`:
+
+```csv
+action,table,x_lineid,x_product,x_unitprice,statuscode,statuscode_label,note
+create,x_line,00000000-0000-0000-dddd-000000000001,products(bbbbbbbb-0000-0000-0000-000000000001),1.5,900,Historic,placeholder id
+upsert,x_line,aaaaaaaa-0000-0000-0000-000000000001,,1.6,,,
+```
+
+Rows that would not be sent go to `<job> - <destination> - rejected.csv` with the input values, a `code` and the `reason`; invalid rows count as failed rows, so the run ends **completed with errors** (unless the destination has `errors: ignore`). A destination with nothing to do still writes a change file with just the header, so you can see it ran.
+
+The run report says **local only**, the run log lists every change file written, reconciliation works as usual, and the run folder holds `localonly.md`, a readable summary like a dry run's `dryrun.md`. In the app the job shows a **Local files only** badge, **Run (local files only)** runs straight away (there is nothing to confirm), and the run lists its change files to download. A flow shows the badge on the job tasks whose job is local only.
+
 ## Quality checks {#checks}
 
 `checks:` are data-quality assertions on a table. They run as soon as the table is made, and an `error` check that fails stops the run before any later node, so the checks on the tables a destination reads always run before it writes. A `warn` check only reports. They can be put on a source, on a step or on the job (where `table:` names the table).

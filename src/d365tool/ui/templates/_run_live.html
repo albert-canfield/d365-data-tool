@@ -15,6 +15,7 @@
     <span class="badge kind kind-{{ run.kind }}">{{ run.kind }}</span>
     <span class="badge {{ rv.badge }}" role="status">{% if rv.live %}{{ icon('clock') }} {% endif %}{{ rv.state | replace('_', ' ') }}</span>
     {% if rv.dry_run %}<span class="badge">dry run</span>{% endif %}
+    {% if rv.local_only %}<span class="badge local" title="Nothing was written to the environment">local files only</span>{% endif %}
     {% if rdetail.env %}<span class="muted">environment <code>{{ rdetail.env }}</code></span>{% endif %}
     {% if reconciled is not none %}
       <span class="run-recon {{ 'ok-text' if reconciled else 'err-text' }}" title="{{ 'Every input row is accounted for' if reconciled else 'Some input rows are not accounted for' }}">Reconciled {{ '✓' if reconciled else '✗' }}</span>
@@ -54,6 +55,10 @@
     </tr>{% endfor %}</tbody>
   </table></div>
 </div>
+{% endif %}
+
+{% if report and report.local_only and not report.dry_run %}
+<div class="card">{% with rep = report %}{% include "_change_files.html" %}{% endwith %}</div>
 {% endif %}
 
 {% if report and report.profiles %}{% for step, pr in report.profiles | dictsort %}

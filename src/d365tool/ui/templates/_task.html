@@ -1,4 +1,5 @@
 {% set label = {'dryrun': 'Dry run', 'plan': 'Dry run before writing', 'run': 'Run'}[t.kind] %}
+{% if rep and rep.local_only and t.kind == 'run' %}{% set label = 'Run (local files only)' %}{% endif %}
 <div class="card task" id="task-{{ t.id }}"
   {% if not t.done %}hx-get="/jobs/task/{{ t.id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
   {% if t.run_id %}<span hidden data-debug-run="{{ t.run_id }}" data-profile="{{ t.profile }}" data-done="{{ '1' if t.done else '0' }}"></span>{% endif %}
@@ -15,7 +16,8 @@
   {% if rep %}
   {% for e in rep.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
   {% for w in rep.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
-  <p>{% if rep.dry_run %}Nothing was written.{% endif %}
+  {% if rep.local_only and not rep.dry_run %}{% include "_change_files.html" %}{% endif %}
+  <p>{% if rep.dry_run %}Nothing was written.{% elif rep.local_only %}Nothing was written to {{ t.profile }}.{% endif %}
     Totals: {% for k, v in sums.totals.items() %}<strong>{{ k }} {{ v }}</strong>{{ ', ' if not loop.last }}{% else %}nothing to do{% endfor %}
     {% if sums.invalid %} &middot; <span class="badge bad">{{ sums.invalid }} invalid rows</span>{% endif %}
     {% if not rep.dry_run %} &middot; written {{ sums.written }}, failed {{ sums.failed }}{% endif %}

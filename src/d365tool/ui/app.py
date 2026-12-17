@@ -48,7 +48,7 @@ from d365tool.store import open_store
 from d365tool.ui import cloud, errors, fieldhelp, shell
 from d365tool.ui.limits import QUERY_SECONDS, page_deadline, remote
 from d365tool.ui.querytasks import QueryTask, QueryTasks
-from d365tool.ui.runview import Resumes, detail_context, list_context
+from d365tool.ui.runview import Resumes, change_file, detail_context, list_context
 from d365tool.ui.timing import RequestTiming
 
 HERE = Path(__file__).parent
@@ -504,6 +504,25 @@ class UI:
             raise HTTPException(404, "No such file")
         return FileResponse(path, filename=fname, media_type="text/csv; charset=utf-8")
 
+    async def run_change_file(self, request: Request) -> Response:
+        """A local-only run's change file (`?kind=rejected`: its rejected rows)."""
+        run_id = int(request.path_params["run_id"])
+        index = int(request.path_params["index"])
+        rejected = request.query_params.get("kind") == "rejected"
+        try:
+            name, _ = self._runs_profile(request)
+        except ConfigError as e:
+            raise HTTPException(404, str(e)) from e
+
+        def find() -> Path | None:
+            with open_store(name) as store:
+                return change_file(store, run_id, index, rejected)
+
+        path = await cloud.off_loop(find)
+        if path is None:
+            raise HTTPException(404, "No such change file")
+        return FileResponse(path, filename=path.name, media_type="text/csv; charset=utf-8")
+
 
 def asset_url(name: str) -> str:
     """A static file's URL with its modification time, so browsers never keep a stale copy."""
@@ -669,6 +688,7 @@ def create_app(
         Route("/runs/{run_id:int}/command", run_actions.command, methods=["POST"]),
         Route("/runs/{run_id:int}/resume", run_actions.resume, methods=["POST"]),
         Route("/runs/{run_id:int}/files/{fname}", ui.run_file),
+        Route("/runs/{run_id:int}/changes/{index:int}", ui.run_change_file),
         *SsisImport(ui, designer).routes(),
         *ProjectsPage(ui, designer).routes(),
         *designer.routes(),
