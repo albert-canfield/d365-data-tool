@@ -4,7 +4,7 @@
 {% set bare = not has_profiles %}
 {% set crumbs = [('Environments', '/connections'), ('Add environment', None)] if has_profiles else [] %}
 {% block body %}
-<div class="page narrow welcome">
+<div class="page welcome">
 {% if has_profiles %}
 <a class="back" href="/connections">{{ icon('arrow-right') }} Environments</a>
 {% call page_header('Add an environment', 'Sign in with Microsoft and pick from the environments your account can open.') %}
