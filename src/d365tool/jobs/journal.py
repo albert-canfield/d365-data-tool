@@ -33,6 +33,11 @@ and, depending on `kind`:
 `progress.json` says where the run is ("where we are" after an incident); it is replaced
 atomically (temporary file, then rename) at every gate (page, batch, step), at node
 boundaries and otherwise at most once a second.
+
+A flow run keeps the same two files in its run folder: its events are the tasks' (`node` is
+the task's node id; a job task also gets a `job_run` line naming the job run it started,
+a failed task an `error` line with the traceback), and `progress.json` adds `tasks` (done /
+failed / skipped / pending counts, the tasks running now) and `kind: "flow"`.
 """
 
 from __future__ import annotations
@@ -147,6 +152,8 @@ class Journal:
         self._last_progress = clock()
         self._last_stall = 0.0
         self._last_write = 0.0
+        # Extra fields for progress.json (a flow run's task counts).
+        self.extra: Callable[[], dict[str, Any]] | None = None
 
     # writing
 
@@ -274,7 +281,7 @@ class Journal:
     def progress(self) -> dict[str, Any]:
         now = self._clock()
         snap = self.stats.snapshot(now)
-        return {
+        out: dict[str, Any] = {
             "run_id": self.run_id,
             "job": self.job,
             "profile": self.profile,
@@ -297,6 +304,12 @@ class Journal:
             "waiting_on": self.waiting_on(),
             "events": self.seq,
         }
+        if self.extra is not None:
+            try:
+                out.update(self.extra())
+            except Exception:  # noqa: BLE001 - progress must not break the run
+                pass
+        return out
 
     def write_progress(self, force: bool = False) -> None:
         now = time.monotonic()

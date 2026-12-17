@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from rich.markup import escape
 from rich.table import Table
 
+from d365tool.asyncutil import stoppable
 from d365tool.cli._common import ProfileOpt, console, fail
 from d365tool.cli._common import run as arun
 from d365tool.cli.jobs import VarOpt, parse_vars
@@ -23,6 +24,7 @@ from d365tool.jobs.flow_runner import (
     FlowOptions,
     FlowReport,
     FlowRun,
+    FlowRunner,
     default_launcher,
     execute_flow,
     load_environment,
@@ -195,19 +197,30 @@ def run(
     async def go() -> FlowReport:
         done = asyncio.Event()
         watcher = asyncio.create_task(_watch(holder, done))
+        runners: list[FlowRunner] = []
+
+        def stop(why: str) -> None:
+            if runners:
+                runners[0].request_stop(why)
+
         try:
-            return await execute_flow(
-                flow,
-                FlowRun(
-                    path=flow_file.resolve(),
-                    options=opts,
-                    profile_name=pname,
-                    resume=resume,
-                    breakpoints=list(breakpoint or []),
-                    launcher=default_launcher(profile_override=profile),
-                    on_event=event,
-                    on_control=lambda c: holder.__setitem__("control", c),
+            return await stoppable(
+                lambda: execute_flow(
+                    flow,
+                    FlowRun(
+                        path=flow_file.resolve(),
+                        options=opts,
+                        profile_name=pname,
+                        resume=resume,
+                        breakpoints=list(breakpoint or []),
+                        launcher=default_launcher(profile_override=profile),
+                        on_event=event,
+                        on_control=lambda c: holder.__setitem__("control", c),
+                        on_runner=runners.append,
+                    ),
                 ),
+                stop,
+                lambda: runners[0].report if runners else None,
             )
         finally:
             done.set()

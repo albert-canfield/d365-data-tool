@@ -461,7 +461,7 @@ class UI:
             if run is None:
                 raise HTTPException(404, f"No run {run_id}")
             live = detail_context(store, run, name, self.resumes, ev_page)
-            folder = run_folder(store, run) if run["kind"] == "job" else None
+            folder = run_folder(store, run) if run["kind"] in ("job", "flow") else None
             live.update(trace_context(folder, errors_only))
             wr = store.get_write_run(run_id)
             ops: list[dict[str, Any]] = []

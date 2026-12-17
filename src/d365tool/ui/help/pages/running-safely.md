@@ -286,17 +286,20 @@ d365 run job.yaml --resume 42
 ```
 
 - **Closed, killed or crashed**: the next command or app start that looks at the runs finds the process gone and marks the run *interrupted*, in the run history and in the run folder (`report.json`, `progress.json`, and an `interrupted` line in `events.jsonl`). A run is never left "running" for ever.
-- **Stopped by the system** (`kill`, a service manager, a container shutting down): `d365 run` treats SIGTERM as a stop request. The run stops at its next page, batch or step, closes its logs and switches business logic back on; if it is still going 60 seconds later it is cancelled (status *interrupted*). A second SIGTERM cancels it at once.
+- **Stopped by the system** (`kill`, a service manager, a container shutting down): `d365 run`, `d365 flow run`, `d365 run-all` and scheduled runs (which are `run-all`) treat SIGTERM as a stop request. The run stops at its next page, batch, step or task, closes its logs and switches business logic back on; if it is still going 60 seconds later it is cancelled (status *interrupted*). A second SIGTERM cancels it at once.
+- **Flows**: a flow run stops before its next task (a job task stops at its next page or batch), and ends *stopped*, or *interrupted* when it was cancelled or killed. Resume it with `d365 flow run flow.yaml --resume 42`: tasks that finished are skipped (the journal says *done earlier* for each) and the flow continues at the first task that did not, a job task continuing its own job run where it stopped.
+- **run-all**: the first SIGTERM stops the entry that is running at its next gate and starts no other; after 60 seconds, or on a second SIGTERM, it is cancelled. The orchestration ends *interrupted*; `d365 run-all --resume 42` skips the jobs and flows that finished and continues the interrupted one. The same holds for a scheduled run, since the scheduler runs `d365 run-all`.
 - **Resuming** skips finished sources, steps and destination batches, continues a Dataverse source from the page after the last one staged, and sends again only the batches whose outcome wasn't recorded. Creates keep the ids of the first attempt, so a batch the service had stored before the crash is recognised and nothing is created twice.
 - **Business logic** (plug-in steps, workflows, auditing) a destination switched off is switched back on however the run ends. If the process was killed before it could, the next run on that environment switches it back on first, or run `d365 runs restore-logic`.
 
 ## Tracing an incident {#trace}
 
-Every job run keeps an incident trace in its run folder, next to `run.log` and `report.json`:
+Every job run and every flow run keeps an incident trace in its run folder, next to `run.log` (`flow.log` for a flow) and `report.json`:
 
 - **`events.jsonl`**: the run's journal, one JSON object per line, written as things happen and flushed line by line, so it survives a crash. Each line has `ts` (UTC), `run_id`, `seq`, `kind` and `node` (for example `source:accounts/page:37` or `dest:load/chunk:2/batch:14`), plus details: rows, the checkpoint key and page, the retry attempt and wait, the HTTP status, the Dataverse error code, and for errors the exception type, message and traceback. Requests that failed carry the service's request id (`x-ms-service-request-id`), which Microsoft support asks for.
 - **`progress.json`**: where the run is, rewritten at every page, batch and step: status, the current node and stage, the last checkpoint, rows read / written / failed so far, retries, the last error, and what the run is waiting on.
 - **`report.json`**: written when the run starts (status *running*), after each source, step and destination, and at the end.
+- **For a flow run** the same files describe the flow: `events.jsonl` has a line for each task that started, finished, failed, was skipped (with the reason, such as *done earlier* on a resume) or was tried again, a `job_run` line naming the job run a job task started (open that run for its own trace), and an `error` line with the exception type, message and traceback for each failed attempt; `progress.json` has `tasks` (how many top-level tasks are done, failed, skipped and not started, and which are running now) and the last error; `report.json` is written when the flow starts and after every task, so a flow that was killed shows which tasks had finished.
 - **`run.log`**: the text log; each line names the node it was written at.
 
 The run's page in the app has a **Trace** card: where the run is, its latest journal lines (or only errors, retries and warnings), tracebacks, and buttons to download `events.jsonl` and `progress.json`. On the command line:
@@ -306,6 +309,8 @@ d365 runs show 42 --trace            # where it is and the last 30 journal lines
 d365 runs show 42 --trace --errors   # only errors, retries and warnings
 d365 runs show 42 --trace --last 200
 ```
+
+`runs show --trace` works for flow runs too, and a flow run's page has the same Trace card. A `run-all` orchestration has no folder of its own: its run page lists its jobs and flows, and each of those has its own run and trace.
 
 If nothing progresses for 10 minutes (`stall_warning`), the run writes a warning naming what it is waiting on, for example *no progress for 10 min 02 s; waiting on GET accounts for 9 min 58 s*.
 

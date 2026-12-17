@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import signal
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from typer.testing import CliRunner
 
 from d365tool.cli import app
@@ -308,3 +313,58 @@ def test_flow_follows_orchestration_pause_resume_and_stop():
         assert child.cmds == ["pause", "resume", "stop"]
 
     asyncio.run(go())
+
+
+def _signal_entry(monkeypatch, calls, *, times: int, hang: bool):
+    def job_factory(**kw):
+        async def one(e):
+            calls.append(e.name)
+            if e.name == "load-accounts":
+                for _ in range(times):
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    await asyncio.sleep(0.05)
+                if hang:
+                    await asyncio.sleep(30)
+            return JobOutcome("ok", run_id=11, profile="dev")
+
+        return one
+
+    monkeypatch.setattr("d365tool.cli.runall.make_job_runner", job_factory)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_sigterm_stops_run_all_before_the_next_entry_and_it_resumes(tmp_path, monkeypatch):
+    add_profile()
+    write_job(tmp_path, "load-accounts")
+    write_job(tmp_path, "load-contacts", after=("load-accounts",))
+    calls: list[str] = []
+    _signal_entry(monkeypatch, calls, times=1, hang=False)
+    r = runner.invoke(app, ["run-all", str(tmp_path), "-p", "dev", "--yes"])
+    assert r.exit_code == 1, r.output
+    assert calls == ["load-accounts"] and "Stop requested (SIGTERM)" in r.output
+    with open_store("dev") as s:
+        row = s.list_runs_of_kind("orchestration")[0]
+        assert row["status"] == "stopped"
+        oid = row["id"]
+    calls.clear()
+    _signal_entry(monkeypatch, calls, times=0, hang=False)
+    r = runner.invoke(app, ["run-all", "--resume", str(oid), "-p", "dev", "--yes"])
+    assert r.exit_code == 0, r.output
+    assert calls == ["load-contacts"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_second_sigterm_cancels_run_all_which_ends_interrupted(tmp_path, monkeypatch):
+    add_profile()
+    write_job(tmp_path, "load-accounts")
+    write_job(tmp_path, "load-contacts", after=("load-accounts",))
+    calls: list[str] = []
+    _signal_entry(monkeypatch, calls, times=2, hang=True)
+    r = runner.invoke(app, ["run-all", str(tmp_path), "-p", "dev", "--yes"])
+    assert r.exit_code == 1, r.output
+    assert calls == ["load-accounts"] and "Interrupted." in r.output
+    with open_store("dev") as s:
+        row = s.list_runs_of_kind("orchestration")[0]
+        assert row["status"] == "interrupted"
+        assert s.control_get(row["id"])["state"] == "interrupted"
+    assert f"--resume {row['id']}" in r.output

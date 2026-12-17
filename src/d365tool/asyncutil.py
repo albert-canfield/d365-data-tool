@@ -81,3 +81,30 @@ def stop_on_terminate(
             loop.remove_signal_handler(signal.SIGTERM)
         elif prev is not False:
             signal.signal(signal.SIGTERM, prev)
+
+
+async def stoppable[T](
+    run: Callable[[], Awaitable[T]],
+    request_stop: Callable[[str], None],
+    interrupted: Callable[[], T | None],
+    *,
+    grace: float = STOP_GRACE_S,
+) -> T:
+    """Await `run()` with SIGTERM handling (`stop_on_terminate`). When SIGTERM cancelled the
+    run, `interrupted()` supplies the result (the report of the run that ended interrupted);
+    without a result, or for any other cancellation (Ctrl+C), the cancellation is raised."""
+    asked = False
+
+    def stop(why: str) -> None:
+        nonlocal asked
+        asked = True
+        request_stop(why)
+
+    with stop_on_terminate(stop, grace):
+        try:
+            return await run()
+        except asyncio.CancelledError:
+            result = interrupted() if asked else None
+            if result is None:
+                raise
+            return result

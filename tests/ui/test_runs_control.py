@@ -382,3 +382,30 @@ def test_run_page_shows_the_trace_and_serves_its_files(client, tmp_path):
     assert r.status_code == 200 and r.text.count("\n") == 3
     assert client.get(f"/runs/{run_id}/trace/progress.json?profile=dev").json()["retries"] == 1
     assert client.get(f"/runs/{run_id}/trace/run.log?profile=dev").status_code == 404
+
+
+def test_flow_run_page_shows_the_trace(client, tmp_path):
+    from d365tool.jobs import journal
+
+    folder = tmp_path / "flow-run"
+    folder.mkdir()
+    run_id = interrupted("flow", "contoso-nightly", {"log_dir": str(folder)})
+    j = journal.Journal(folder, run_id, job="contoso-nightly", profile="dev")
+    j.extra = lambda: {
+        "kind": "flow",
+        "tasks": {"total": 3, "done": 1, "failed": 0, "skipped": 0, "pending": 1,
+                  "running": ["load"]},
+    }  # fmt: skip
+    j.note("job_run", node="task:load", job_run_id=77)
+    try:
+        raise ValueError("contoso is down")
+    except ValueError as e:
+        j.error("task load", e, "task:load")
+    j.close("interrupted")
+
+    t = client.get(f"/runs/{run_id}?profile=dev").text
+    trace = t.split('id="trace"', 1)[1]
+    assert "1 of 3 done" in trace and "1 not started" in trace and "<code>load</code>" in trace
+    assert "contoso is down" in trace and "job run" in trace and "Traceback" in trace
+    r = client.get(f"/runs/{run_id}/trace/progress.json?profile=dev")
+    assert r.status_code == 200 and r.json()["tasks"]["done"] == 1
