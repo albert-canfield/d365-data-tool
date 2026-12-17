@@ -1,0 +1,44 @@
+{# Check environments of a folder: findings grouped by file, each linking to the job or flow
+   at the node. Needs t (the folder), rep (jobs.envcheck.EnvCheck), groups, choices,
+   compare, expect, profiles. #}
+{% from "_ui.html" import icon %}
+{% set status = rep.status() %}
+<section class="card envcheck" id="envcheck" role="region" aria-labelledby="envcheck-h" data-envcheck-status="{{ status }}">
+  <div class="card-head">
+    <h2 id="envcheck-h">{{ icon('shield') }} Environments of {{ t.name }}</h2>
+    <button type="button" class="btn ghost small icon-only" onclick="this.closest('.envcheck').remove()" title="Close" aria-label="Close">{{ icon('x') }}</button>
+  </div>
+  <div class="envcheck-sum">
+    <span class="badge {{ 'bad' if status == 'error' else 'warn' if status == 'warning' else 'ok' }}">{{ icon('alert' if status != 'ok' else 'check') }} {{ {'error': 'errors', 'warning': 'warnings', 'ok': 'all in step'}[status] }}</span>
+    <span>{{ rep.summary() }}</span>
+  </div>
+  <p class="muted">Expected environment: {% if rep.expected %}<strong>{{ rep.expected }}</strong> <small>({{ rep.expected_from }})</small>{% else %}not known (no jobs name one){% endif %}.
+    {% if rep.profiles %}Jobs per environment: {% for name, files in rep.profiles | dictsort %}<span class="badge">{{ name or 'none' }}: {{ files | length }}</span>{{ ' ' }}{% endfor %}{% endif %}</p>
+  <form class="row envcheck-form" hx-get="/jobs/folders/check" hx-target="#project-out" hx-swap="innerHTML">
+    <input type="hidden" name="folder" value="{{ t.ref }}">
+    <label>Expected environment
+      <select name="expect" autocomplete="off">
+        <option value="">(from the project settings, else most jobs)</option>
+        {% for n in profiles %}<option{{ ' selected' if n == expect }}>{{ n }}</option>{% endfor %}
+      </select></label>
+    <label>Compare with
+      <select name="compare" autocomplete="off">
+        <option value="">(no other folder)</option>
+        {% for ref, label in choices %}<option value="{{ ref }}"{{ ' selected' if ref == compare }}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <button type="submit" class="secondary small">{{ icon('refresh') }} Check again</button>
+  </form>
+  {% if not rep.findings %}
+  <p class="msg ok">{{ icon('check') }} Every job and flow here uses one environment{% if rep.compared %}, and matches {{ rep.compared.name }} except for the job <code>profile:</code> lines{% endif %}.</p>
+  {% endif %}
+  {% for file, items in groups %}
+  <h3>{% if file %}{{ icon('workflow' if items[0][0].kind == 'flow' else 'table') }} {{ file }}{% else %}{{ icon('folder') }} The folder{% endif %}</h3>
+  <ul>
+    {% for f, href in items %}
+    <li><span class="badge {{ 'bad' if f.level == 'error' else 'warn' if f.level == 'warning' else '' }}">{{ 'hint' if f.level == 'info' else f.level }}</span>
+      <span>{% if href %}<a href="{{ href }}">{{ f.where }}</a>{% else %}{{ f.where }}{% endif %}: {{ f.message }}</span></li>
+    {% endfor %}
+  </ul>
+  {% endfor %}
+  <p class="muted"><small>Same check on the command line: <code>d365 project check {{ t.path }}{{ ' --expect ' ~ expect if expect }}{{ ' --compare OTHER_FOLDER' if compare }}</code></small></p>
+</section>

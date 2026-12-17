@@ -79,6 +79,10 @@ class WriteSummary:
     # Destinations that send data off this machine without being environment writes (HTTP,
     # SQL Server, databases, email, remote files).
     external: list[str] = field(default_factory=list)
+    # Every environment the run reads from and writes to (`envguard.EnvUse`).
+    environments: list[Any] = field(default_factory=list)
+    # Other environments a job reads or writes on purpose (`cross_environment: true`).
+    crossing: list[str] = field(default_factory=list)
 
     @property
     def nothing_to_confirm(self) -> bool:
@@ -101,7 +105,55 @@ class WriteSummary:
 
     def text(self) -> str:
         out = [self.headline(), *(f" • {x.text()}" for x in self.lines)]
+        if self.environments:
+            out.append("Environments:")
+            out += [f" • {u.text()}" for u in self.environments]
+        out += [f"Another environment, allowed: {c}" for c in self.crossing]
         return "\n".join(out + self.problems)
+
+    def add_environments(
+        self,
+        job: Job,
+        profile_name: str,
+        *,
+        task: str = "",
+        base_dir: Path | None = None,
+        refused: list[str] | None = None,
+        run_config: Profile | None = None,
+        resolve: Resolve | None = None,
+    ) -> None:
+        """The environments a run of `job` on `profile_name` reads and writes, and why a
+        real run is refused (`refused`: from the dry run's report, else worked out)."""
+        from d365tool.jobs import envguard
+
+        resolve = resolve or configured
+        names = {
+            job.profile or "",
+            *(getattr(x, "profile", None) or "" for x in job.sources.values()),
+        }
+        names |= {getattr(d, "profile", None) or "" for d in job.destinations}
+        known: dict[str, Profile] = {}
+        for n in sorted(x.strip() for x in names if x and x.strip()):
+            got = resolve(n)
+            if got is not None:
+                known[n] = got[1]
+        run_config = run_config or known.get(profile_name)
+
+        self.environments += envguard.uses(
+            job, profile_name, known, task=task, run_config=run_config
+        )
+        found = envguard.run_mismatches(
+            job, profile_name, known, base_dir=base_dir, run_config=run_config
+        )
+        if refused is None:
+            refused = [m.message for m in envguard.blocking(job, found)]
+        for m in refused:
+            msg = f"Environment mismatch{' in task ' + task if task else ''}: {m}."
+            if msg not in self.problems:
+                self.problems.append(msg)
+                self.blocking.append(msg)
+        for m in envguard.allowed(job, found):
+            self.crossing.append(f"task {task}: {m.message}" if task else m.message)
 
     def _add(self, line: WriteLine, prof: Profile | None) -> None:
         self.lines.append(line)
@@ -225,6 +277,13 @@ def plan_summary(
         if getattr(d, "compared", False) and any(k != "create" for k in counts):
             line.changed, line.unchanged = d.changed_rows, d.unchanged_rows
         out._add(line, prof)
+    out.add_environments(
+        job,
+        profile_name,
+        refused=list(getattr(report, "environment_errors", None) or []),
+        run_config=profile,
+        resolve=resolve,
+    )
     return out._group()
 
 
@@ -235,10 +294,14 @@ def job_summary(
     resolve: Resolve = configured,
     task: str = "",
     out: WriteSummary | None = None,
+    base_dir: Path | None = None,
 ) -> WriteSummary:
     """Without a plan: each enabled Dataverse / F&O / Business Central destination with its
-    action."""
+    action, and the environments the run reads and writes."""
     out = out if out is not None else WriteSummary()
+    out.add_environments(
+        job, profile_name, task=task, base_dir=base_dir, run_config=profile, resolve=resolve
+    )
     profiles = _Profiles(profile_name, profile, resolve)
     for i, d in enumerate(job.destinations):
         kind = _kind(d)
@@ -318,17 +381,20 @@ def flow_summary(
         except Exception as e:  # noqa: BLE001 - listed, the run reports it properly
             note(f"can't read {t.job}: {e}")
             continue
-        if local_only or job.local_only:
-            note("local files only")
-            continue
         jp = (job.profile or "").strip()
         name = override or t.profile or (jp if jp and jp != PLACEHOLDER_PROFILE else None)
         name = name or flow_profile
+        where = (base_dir / t.job).parent
+        if local_only or job.local_only:
+            note("local files only")
+            if name:
+                out.add_environments(job, name, task=path, base_dir=where, resolve=resolve)
+            continue
         if not name:
             if any(_kind(d) and d.enabled for d in job.destinations):
                 note("no profile to write to")
             continue
         got = resolve(name)
         pname, prof = got if got is not None else (name, None)
-        job_summary(job, pname, prof, resolve, task=path, out=out)
+        job_summary(job, pname, prof, resolve, task=path, out=out, base_dir=where)
     return out._group()

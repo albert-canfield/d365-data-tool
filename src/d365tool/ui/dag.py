@@ -47,6 +47,11 @@ class Node:
     # staging table the node leaves behind, for the debugger and the data viewer.
     run: str = ""
     table: str = ""
+    # The environment a source / destination names (`profile:`), how it compares with the
+    # job's (err: refused, warn: allowed or unknown, off: the job's own) and why.
+    env: str = ""
+    env_level: str = ""
+    env_note: str = ""
 
 
 @dataclass
@@ -485,6 +490,8 @@ def render_svg(g: Graph, href: str, selected: str | None = None) -> Markup:
             cls.append("sel")
         link = href + quote(n.id, safe="")
         tip = [KIND_LABEL.get(n.kind, n.kind), n.title, n.subtitle, *n.errors, *n.warnings]
+        if n.env_note:
+            tip.append(n.env_note)
         if n.todo:
             tip.append(f"{n.todo} TODO item(s)")
         attrs = ""
@@ -547,4 +554,6 @@ def _badges(n: Node) -> list[tuple[str, str]]:
         b.append((f"TODO {n.todo}", "todo"))
     if n.disabled:
         b.append(("off", "off"))
+    if n.env:
+        b.append((f"env {_short(n.env, 12)}", f"env b-{n.env_level or 'off'}"))
     return b

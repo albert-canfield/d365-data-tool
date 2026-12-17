@@ -332,6 +332,10 @@ def check_structure(
             "no environment is set in the job; it runs on the one you choose "
             "(the environment selected in the app, or --profile on the command line)",
         )
+    from d365tool.jobs import envguard
+
+    for level, where, msg in envguard.job_notes(job, base_dir=base_dir):
+        f.append(Finding(level=level, where=where, message=msg))  # type: ignore[arg-type]
     if not job.enabled:
         warn("job", "enabled: false; `d365 run` needs --force")
     if job.after:

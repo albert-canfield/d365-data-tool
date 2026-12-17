@@ -127,3 +127,58 @@ def reimport(
     for label, items in (("added", s.added), ("changed", s.changed)):
         for p in items:
             console.print(f"  {label}: {p}", soft_wrap=True, highlight=False)
+
+
+def _folder(key: str) -> Path:
+    p = Path(key).expanduser()
+    if p.is_dir():
+        return p
+    return Path(_find(key).path)
+
+
+@app.command("check")
+def check(
+    folder: Annotated[str, typer.Argument(help="A folder of jobs and flows, or a project id.")],
+    expect: Annotated[
+        str | None,
+        typer.Option("--expect", help="The environment (profile) every job here should run on."),
+    ] = None,
+    compare: Annotated[
+        Path | None,
+        typer.Option(
+            "--compare",
+            help="A sibling folder (e.g. the UAT copy of PROD): list job and flow files that "
+            "differ beyond the job's profile line.",
+        ),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Check that a folder's jobs and flows all use one environment: job profiles, sources,
+    destinations and flow tasks that name another one, local paths that leave the folder or
+    inputs that are missing, and (--compare) drift from a sibling folder. Exits 1 on errors."""
+    from rich.markup import escape
+
+    from d365tool.jobs.envcheck import check_folder
+
+    root = _folder(folder)
+    rep = check_folder(root, expect=expect, compare=compare.expanduser() if compare else None)
+    if as_json:
+        typer.echo(json.dumps(rep.to_dict(), indent=2))
+        raise typer.Exit(1 if rep.errors else 0)
+    env = f"{rep.expected} ({rep.expected_from})" if rep.expected else "not known"
+    console.print(f"Folder {root}: environment {env}", soft_wrap=True, highlight=False)
+    for name, files in sorted(rep.profiles.items()):
+        console.print(
+            f"  {name or '(no profile)'}: {len(files)} job(s)", soft_wrap=True, highlight=False
+        )
+    colour = {"error": "red", "warning": "yellow", "info": "cyan"}
+    for file, items in rep.by_file():
+        console.print(f"[bold]{escape(file or '(folder)')}[/bold]", soft_wrap=True)
+        for f in items:
+            c = colour[f.level]
+            label = "hint" if f.level == "info" else f.level
+            console.print(
+                f"  [{c}]{label}[/{c}] {escape(f.where)}: {escape(f.message)}", soft_wrap=True
+            )
+    console.print(rep.summary(), soft_wrap=True, highlight=False)
+    raise typer.Exit(1 if rep.errors else 0)

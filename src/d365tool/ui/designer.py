@@ -252,6 +252,8 @@ class Designer:
         self.flows: Any = None  # the FlowDesigner, set by create_app
         self._structures: dict[tuple[str, str], Structure] = {}
         self._preview_cols: dict[tuple[str, str, str], list[str]] = {}
+        # The last environment check of each folder (resolved path): its status and counts.
+        self.env_checks: dict[str, dict[str, Any]] = {}
         ui.templates.env.globals["folder_crumbs"] = self.folder_crumbs
 
     def folder_crumbs(self, ref: str, profile: str | None = None) -> list[tuple[str, str]]:
@@ -469,6 +471,7 @@ class Designer:
             project_settings=g["settings"],
             projects=g["plist"],
             saved=q.get("saved"),
+            env_check=self.env_checks.get(str(folder.path.resolve())),
             import_open=q.get("import") == "ssis",
             status=400 if error else 200,
         )
@@ -526,6 +529,98 @@ class Designer:
             panel=panel,
             error=None,
             menu_url=self.url("/jobs/folders/menu", folder=t.ref),
+        )
+
+    def folder_ref(self, path: Path) -> str | None:
+        """The `?folder=` ref of a folder in the jobs folder or a listed project."""
+        from d365tool.ui.workspace import PROJECT_PREFIX
+
+        try:
+            ref = self.ws.ref(path)
+        except ValueError:
+            return None
+        if ref in (".", ""):
+            return ""
+        if ref.endswith("/."):
+            ref = ref[:-2]
+        return ref if ref.startswith(PROJECT_PREFIX) or not ref.startswith("..") else None
+
+    def compare_choices(self, path: Path) -> list[tuple[str, str]]:
+        """Folders to compare a folder with: its sibling folders and the other projects."""
+        here = path.resolve()
+        out: dict[str, str] = {}
+        try:
+            siblings = sorted(d for d in here.parent.iterdir() if d.is_dir())
+        except OSError:
+            siblings = []
+        for d in siblings[:60]:
+            if d.name.startswith(".") or d.resolve() == here:
+                continue
+            ref = self.folder_ref(d)
+            if ref:
+                out[ref] = d.name
+        for e in self.ws.projects():
+            p = Path(e.path)
+            if p.resolve() != here and p.is_dir():
+                ref = self.folder_ref(p)
+                if ref:
+                    out.setdefault(ref, e.name)
+        return list(out.items())[:40]
+
+    async def check_folder(self, request: Request) -> Response:
+        """Check environments of a folder (`jobs.envcheck`): the result panel, remembered for
+        the folder's header badge."""
+        from d365tool.jobs.envcheck import check_folder
+        from d365tool.ui import jobfolders as jf
+
+        q = request.query_params
+        try:
+            t = await off_loop(jf.target, self.ws, q.get("folder"))
+            other = jf.locate(self.ws, q["compare"]) if q.get("compare") else None
+        except jf.FolderError as e:
+            return self.ui.error(request, f"Check environments: {e}")
+        if t.missing:
+            return self.ui.error(request, f"Check environments: {t.name} is not found.")
+        expect = (q.get("expect") or "").strip() or None
+        rep = await off_loop(lambda: check_folder(t.path, expect=expect, compare=other))
+        self.env_checks[str(t.path.resolve())] = {
+            "status": rep.status(),
+            "errors": len(rep.errors),
+            "warnings": len(rep.warnings),
+            "summary": rep.summary(),
+            "ref": t.ref,
+        }
+
+        def link(f: Any) -> str | None:
+            if not f.file:
+                return None
+            ref = self.folder_ref(t.path)
+            if ref is None:
+                return None
+            fref = f"{ref}/{f.file}" if ref else f.file
+            if f.kind == "flow":
+                return (
+                    self.url("/flows/edit", flow=fref, node=f.node)
+                    if f.node
+                    else self.url("/flows/edit", flow=fref)
+                )
+            return (
+                self.url("/jobs/edit", job=fref, node=f.node)
+                if f.node
+                else self.url("/jobs/edit", job=fref)
+            )
+
+        groups = [(file, [(f, link(f)) for f in items]) for file, items in rep.by_file()]
+        return self.render(
+            request,
+            "_envcheck.html",
+            t=t,
+            rep=rep,
+            groups=groups,
+            choices=await off_loop(self.compare_choices, t.path),
+            compare=q.get("compare") or "",
+            expect=expect or "",
+            profiles=list(load_profiles()),
         )
 
     async def rename_folder(self, request: Request) -> Response:
@@ -647,6 +742,8 @@ class Designer:
             except ValueError:
                 order = []
         g = dag.build_graph(op.data, order)
+        if op.job is not None:
+            self.env_badges(op, g)
         loose: list[str] = []
         items: list[Finding] = list(findings or [])
         if findings is None and op.job is not None:
@@ -660,6 +757,75 @@ class Designer:
             else:
                 loose.append(str(f))
         return g, loose
+
+    def run_env_note(
+        self, op: Opened, pname: str | None, prof: Profile | None
+    ) -> dict[str, Any] | None:
+        """Why a real run from this page would be refused: the environment picked in the app
+        isn't the job's, a source or destination names another one, or the folder expects
+        another one."""
+        from d365tool.jobs import envguard
+
+        if op.job is None or not pname:
+            return None
+        try:
+            found = envguard.run_mismatches(
+                op.job, pname, base_dir=self.ws.base_dir(op.ref), run_config=prof
+            )
+        except Exception:  # noqa: BLE001 - a note only; the run checks again
+            return None
+        block = envguard.blocking(op.job, found)
+        own = envguard.job_environment(op.job)
+        return (
+            {
+                "blocked": [m.message for m in block],
+                "allowed": [m.message for m in envguard.allowed(op.job, found)],
+                "own": own if own and own != pname else None,
+            }
+            if found
+            else None
+        )
+
+    def env_badges(self, op: Opened, g: dag.Graph) -> None:
+        """A badge on each source / destination that names its own environment."""
+        from d365tool.jobs import envguard
+
+        assert op.job is not None
+        level = {"other": "err" if not op.job.cross_environment else "warn", "unknown": "warn"}
+        for pin in envguard.pins(op.job, envguard.job_environment(op.job)):
+            n = g.nodes.get(pin.node)
+            if n is None or pin.status == "system":
+                continue
+            n.env = pin.env.profile
+            n.env_level = level.get(pin.status, "off")
+            n.env_note = pin.message()
+
+    def env_ctx(self, op: Opened, data: dict[str, Any], pname: str | None) -> dict[str, Any]:
+        """The environment note of a source / destination panel: the job's environment and
+        how the node's `profile:` compares with it."""
+        from d365tool.jobs import envguard
+
+        pin = str(data.get("profile") or "").strip()
+        own = envguard.job_environment(op.job) if op.job is not None else None
+        if op.job is None:
+            jp = str(op.data.get("profile") or "").strip()
+            own = jp if jp and jp != PLACEHOLDER_PROFILE else None
+        profiles = envguard.known_profiles()
+        base = own or pname
+        out: dict[str, Any] = {
+            "pin": pin,
+            "job": envguard.base_env(base, profiles).label if base else None,
+            "job_profile": base,
+            "own": bool(own),
+            "cross": bool(op.data.get("cross_environment") is True),
+            "status": None,
+        }
+        if pin:
+            env = envguard.env_of(pin, profiles, envguard.system_of(data.get("type")))
+            benv = envguard.base_env(base, profiles) if base else None
+            out["label"] = env.label
+            out["status"] = envguard.status_of(env, benv)
+        return out
 
     def finding_node(self, op: Opened, where: str, message: str) -> str | None:
         data = op.data
@@ -714,6 +880,7 @@ class Designer:
                 node = None
         g, loose = self.graph(op)
         pname, prof, perr = self.profile_for(request, op.data)
+        env_note = self.run_env_note(op, pname, prof)
         ctx = await self.panel_ctx(request, op, node or "job") if node else None
         todos = [t for t in op.data.get("todo") or [] if isinstance(t, dict)]
         return self.render(
@@ -729,6 +896,7 @@ class Designer:
             writes=bool(prof and prof.allow_writes),
             profile_error=perr,
             draft=self.ws.is_draft(ref),
+            env_note=env_note,
             palette=stepforms.palette(),
             saved=request.query_params.get("saved"),
             task=self.tasks.latest_for(ref),
@@ -881,6 +1049,7 @@ class Designer:
         elif kind == "source":
             ctx["title"] = f"Source {key}"
             ctx["types"] = list(SOURCE_MODELS)
+            ctx["env"] = self.env_ctx(op, data, self.profile_for(request, op.data)[0])
         elif kind == "step":
             ctx["title"] = f"Step {data.get('name') or int(key) + 1}"
             if script_draft is not None:
@@ -894,6 +1063,7 @@ class Designer:
             )
             ctx["index"] = key
             ctx["mapped"] = len(data.get("columns") or {})
+            ctx["env"] = self.env_ctx(op, data, self.profile_for(request, op.data)[0])
             entity = str(data.get("entity") or "")
             pname, prof, _ = self.profile_for(request, op.data)
             if t == "dataverse" and entity and prof is not None and pname:
@@ -1074,6 +1244,14 @@ class Designer:
                 pending = scriptfiles.prepare_save(
                     self, op, form, raw_plain["script"], vals["script"]
                 )
+            if kind in ("source", "dest") and "env.orig" in form:
+                # Only a change the user made writes `profile:` (never a value the form
+                # carried along).
+                now = str(form.get("f.profile") or "").strip()
+                if now == str(form.get("env.orig") or "").strip():
+                    vals.pop("profile", None)
+                    if "profile" in raw_plain:
+                        vals["profile"] = raw_plain["profile"]
             aliases = {i.alias or a for a, i in model.model_fields.items()}
             if kind == "source":
                 vals = {"type": t, **vals}
@@ -1133,6 +1311,26 @@ class Designer:
                 params["profile"] = request.query_params["profile"]
             resp.headers["HX-Replace-Url"] = self.url("/jobs/edit", **params)
         return resp
+
+    async def use_job_env(self, request: Request) -> Response:
+        """Remove a source's or destination's `profile:` so it uses the job's environment."""
+        await self.form(request)
+        ref = self.ref(request)
+        op = self.open(ref)
+        node = request.query_params.get("node", "")
+        kind, key, _ = self.node_parts(op, node)
+        if kind not in ("source", "dest"):
+            raise HTTPException(400, "Only sources and destinations name an environment.")
+        target = op.doc.doc["sources"][key] if kind == "source" else op.doc.doc["destinations"][key]
+        message = "This already uses the job's environment."
+        if "profile" in target:
+            del target["profile"]
+            try:
+                op.doc.save()
+            except (ValidationError, ValueError) as e:
+                return await self.panel(request, op, node, errors=validation_messages(e))
+            message = "Removed the environment override: this now uses the job's environment."
+        return await self.panel(request, self.open(ref), node, message=message)
 
     def parse_script(self, form: FormData, op: Opened, old: dict[str, Any]) -> dict[str, Any]:
         """A script step's settings from the panel; the path map comes from the Files &
@@ -2121,6 +2319,7 @@ class Designer:
             Route("/jobs/new", self.new_job, methods=["POST"]),
             Route("/jobs/folders/new", self.new_folder, methods=["POST"]),
             Route("/jobs/folders/menu", self.folder_menu),
+            Route("/jobs/folders/check", self.check_folder),
             Route("/jobs/folders/rename", self.rename_folder, methods=["POST"]),
             Route("/jobs/folders/confirm-delete", self.confirm_delete_folder),
             Route("/jobs/folders/delete", self.delete_folder, methods=["POST"]),
@@ -2131,6 +2330,7 @@ class Designer:
             Route("/jobs/rename", self.rename, methods=["POST"]),
             Route("/jobs/node", self.save_node, methods=["POST"]),
             Route("/jobs/node/form", self.panel_form),
+            Route("/jobs/node/use-job-env", self.use_job_env, methods=["POST"]),
             Route("/jobs/add", self.add_node, methods=["POST"]),
             Route("/jobs/confirm-remove", self.confirm_remove),
             Route("/jobs/remove", self.remove_node, methods=["POST"]),

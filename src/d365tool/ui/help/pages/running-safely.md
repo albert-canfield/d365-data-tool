@@ -70,6 +70,49 @@ This applies everywhere a run starts: **Run** in the job and flow designers, `d3
 
 To write for real, allow writes on the environment first (**Environments**, or `d365 profile set NAME --allow-writes`). Real runs on an environment that allows writes keep the dry run and confirmation described above.
 
+## Keeping UAT and PROD copies in step {#uat-prod}
+
+Keep **one folder per environment**, for example `Contoso UAT/` and `Contoso PROD/`, holding the same jobs and flows. The only line that differs between the two copies is the job's own `profile:`:
+
+```yaml
+job: contoso-accounts
+profile: prod        # uat in the UAT folder; nothing else differs
+sources:
+  accounts:
+    type: dataverse  # no profile: here, so it reads the job's environment
+    sql: SELECT name, accountnumber FROM account
+```
+
+Sources and destinations read and write the job's environment unless they name their own `profile:`. A pinned `profile:` is easy to miss: copy the UAT folder to make PROD, change the job's `profile:` line, and a source still pinned to `uat` keeps reading UAT. So:
+
+- **A mismatch refuses a real run.** When an enabled source or destination names another environment than the job's, or a flow task, `--profile` or the environment picked in the app runs the job on another one, a real run stops before anything is read or written and says which part reads or writes where:
+
+  > environment mismatch, nothing was read or written:
+  > - source subs reads from environment uat (contoso-uat.crm.dynamics.com), the job runs on prod (contoso.crm.dynamics.com)
+
+  This holds for **Run** in the app, `d365 run`, `d365 flow run` (checked for every job task before the first one starts), `d365 run-all` (checked for every job before the first one starts) and scheduled runs. **Dry runs still run** (they never write): the result starts with an *Environment mismatch* banner, and so do the dry-run report and the review workbook's Summary sheet.
+- **Copies between environments are declared.** A job that reads or writes another environment on purpose (an environment-to-environment copy) says `cross_environment: true`. Its runs go ahead, and the write confirmation lists every environment the run **reads from** as well as writes to, with an *another environment* badge, so "read UAT, write PROD" is visible before you confirm.
+- **A folder can name its environment.** Set **Expected environment** in the project's **Settings** (or `environment: prod` in `d365-project.yaml`). A real run of a job in that folder on any other environment is refused, whatever the job says.
+- **Leave out redundant pins.** A `profile:` equal to the job's own is shown as a hint: remove it, so a copy for another environment doesn't keep it. In a source or destination panel, **Use the job's environment** removes the line; the diagram marks a node that names an environment with a small *env* badge, and the panel shows *other environment: …* when it differs.
+
+**Validate** (and `d365 validate`) reports each override: an error when a real run would be refused, a warning when the job allows it, a hint when it is redundant. Flow validation flags a task whose `profile:` differs from its job's, and a flow `profile:` that a job's own profile overrides.
+
+### Check environments {#check-environments}
+
+**Check environments** in a folder's or project's menu on the Jobs page checks every job and flow in it, and lists the findings by file with links to the job or flow at the node:
+
+- the job profiles used: one environment per folder (the project's expected environment, else its default environment, else the one most jobs use). A job on another one is an error;
+- sources, destinations and flow tasks that name another environment (redundant ones as hints), flow tasks whose job file or `after:` names are missing;
+- local paths that leave the folder (`..` or absolute paths, a warning: both copies would share them) and inputs or script files that don't exist (an error). Outputs a run creates are fine;
+- with **Compare with** another folder, the job and flow files that differ beyond the job's `profile:` line, and those only one side has, so drift between UAT and PROD is visible.
+
+After a check the folder's header shows a small status badge; click it to check again. The same check on the command line exits 1 on errors, so it can gate a release:
+
+```
+d365 project check "Contoso PROD" --compare "Contoso UAT"
+d365 project check "Contoso PROD" --expect prod --json
+```
+
 ## Local files only {#local-only}
 
 A **local-only** job never writes to Dataverse, Finance & Operations or Business Central. It reads its sources for real, runs every step, and writes its local outputs for real, but each Dataverse, F&O or Business Central destination is only planned and its planned rows go to a **change file** instead. Use it to hand a set of changes to someone else, to review them in a spreadsheet, or to work against an environment you must not change.

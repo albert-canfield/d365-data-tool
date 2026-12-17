@@ -1,0 +1,34 @@
+{# The `profile:` of a source or destination panel: a pick list (never free text, so nothing
+   is filled in by autofill), the original value (only a change is saved), how it compares
+   with the job's environment and a button that removes it. Needs p (with p.env), f, nq. #}
+{% from "_ui.html" import icon %}
+{% from "_fieldhelp.html" import popover %}
+{% set e = p.env %}
+{% set id = 'fld-f-profile' %}
+<div class="envfield wide" id="envfield">
+  <label for="{{ id }}">Environment{% if f.fhelp %}{{ popover(f.fhelp, 'fh-' ~ id, f.label, f.kind, id) }}{% endif %}
+    <input type="hidden" name="env.orig" value="{{ f.text }}">
+    <select id="{{ id }}" name="{{ f.name }}" autocomplete="off">
+      <option value="">The job's environment{{ ' (' ~ e.job ~ ')' if e and e.job else '' }}</option>
+      {% for n in p.profiles %}<option value="{{ n }}"{{ ' selected' if n == f.text }}>{{ n }}</option>{% endfor %}
+      {% if f.text and f.text not in p.profiles %}<option value="{{ f.text }}" selected>{{ f.text }} (not configured)</option>{% endif %}
+    </select>
+    <small class="help">{{ 'Reads from' if p.kind == 'source' else 'Writes to' }} the job's environment unless another one is picked here (an environment-to-environment copy).</small></label>
+  {% if e and e.pin %}
+  <div class="envpin" role="note" data-env-status="{{ e.status }}">
+    {% if e.status == 'other' %}
+    <span class="badge {{ 'warn' if e.cross else 'bad' }}" title="other environment: {{ e.label }}">{{ icon('alert') }} <span>other environment: {{ e.label }}</span></span>
+    <small>{% if e.cross %}Allowed: the job says <code>cross_environment: true</code>.{% else %}A real run is refused while this differs from the job's environment ({{ e.job }}).{% endif %}</small>
+    {% elif e.status in ('same', 'alias') %}
+    <span class="badge">{{ icon('info') }} <span>names the job's own environment</span></span>
+    <small>The line can be removed, so a copy of this job for another environment doesn't keep it.</small>
+    {% elif e.status == 'unknown' %}
+    <span class="badge warn">{{ icon('alert') }} <span>always {{ e.label }}</span></span>
+    <small>The job names no environment, so this always uses {{ e.pin }}.</small>
+    {% else %}
+    <span class="badge">{{ icon('server') }} <span>{{ e.label }}</span></span>
+    {% endif %}
+    <button type="button" class="ghost small" hx-post="/jobs/node/use-job-env?{{ nq }}" hx-target="#panel" data-use-job-env>{{ icon('refresh') }} Use the job's environment</button>
+  </div>
+  {% endif %}
+</div>

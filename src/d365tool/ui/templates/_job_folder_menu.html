@@ -41,6 +41,13 @@
       {% for n in profiles %}<option {{ 'selected' if pinfo.profile == n }}>{{ n }}</option>{% endfor %}
     </select>
     <small class="help">Used for new jobs in this project.</small></label>
+  <label for="proj-env-{{ t.key }}">Expected environment{{ field_help('project.environment', 'proj-env-' ~ t.key) }}
+    <select id="proj-env-{{ t.key }}" name="environment">
+      <option value="">(any)</option>
+      {% for n in profiles %}<option {{ 'selected' if pinfo.environment == n }}>{{ n }}</option>{% endfor %}
+      {% if pinfo.environment and pinfo.environment not in profiles %}<option selected>{{ pinfo.environment }}</option>{% endif %}
+    </select>
+    <small class="help">Real runs of jobs here on any other environment are refused (one folder per environment, e.g. UAT and PROD copies).</small></label>
   <small class="help">Saved in <code>d365-project.yaml</code> in the project folder.</small>
   <div class="row"><button type="submit" class="small">Save</button></div>
 </form>
@@ -50,6 +57,7 @@
   <button type="button" role="menuitem" class="menu-link" hx-get="{{ menu_url ~ q }}panel=settings" hx-target="closest .menu-list" hx-swap="innerHTML">{{ icon('sliders') }} Settings&hellip;</button>
   {% endif %}
   {% if not t.missing %}
+  <button type="button" role="menuitem" class="menu-link" hx-get="/jobs/folders/check?folder={{ t.ref | urlencode }}" hx-target="#project-out" hx-swap="innerHTML" data-jf-close title="Job profiles, sources, destinations and flow tasks that name another environment, paths that leave the folder, missing inputs">{{ icon('shield') }} Check environments</button>
   <button type="button" role="menuitem" class="menu-link" data-reveal="{{ t.path }}" data-desktop-only data-jf-close hidden>{{ icon('external') }} Reveal in Finder or Explorer</button>
   {% if pinfo and pinfo.source %}<button type="button" role="menuitem" class="menu-link" hx-get="/projects/confirm-reimport?project={{ pinfo.id | urlencode }}" hx-target="#project-out" hx-swap="innerHTML" data-jf-close title="Import {{ pinfo.source }} again into this folder">{{ icon('refresh') }} Re-import from SSIS&hellip;</button>{% endif %}
   <button type="button" role="menuitem" class="menu-link" hx-get="{{ menu_url ~ q }}panel=new" hx-target="closest .menu-list" hx-swap="innerHTML">{{ icon('plus') }} New folder here&hellip;</button>

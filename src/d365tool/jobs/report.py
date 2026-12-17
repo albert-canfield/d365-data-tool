@@ -75,6 +75,9 @@ def render_markdown(rep: JobReport) -> str:
         f"Profile `{rep.profile}`, run {rep.run_id}, started {_when(rep.started_at)}, "
         f"status **{rep.status}**.",
     ]
+    if rep.environment_errors:
+        out += ["", "**Environment mismatch: a real run of this job is refused.**", ""]
+        out += [f"- {_cell(m)}" for m in rep.environment_errors]
     if rep.acting_as:
         out += ["", f"Acting as {_cell(acting_label(rep))} (Run as on the profile)."]
     if rep.dry_run:
@@ -299,6 +302,11 @@ def print_report(rep: JobReport, console: Console) -> None:
         "stopped": "yellow",
     }.get(rep.status, "red")
     kind = _kind(rep)
+    for m in rep.environment_errors:
+        console.print(
+            f"[bold red]ENVIRONMENT MISMATCH (a real run is refused):[/bold red] {escape(m)}",
+            soft_wrap=True,
+        )
     src = Table(title=f"{kind} {rep.run_id} of {rep.job} ({rep.profile}): sources and steps")
     for c in ("Table", "Kind", "Rows", "Requests"):
         src.add_column(c, justify="right" if c in ("Rows", "Requests") else "left")

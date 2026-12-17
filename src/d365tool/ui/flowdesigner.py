@@ -408,7 +408,7 @@ class FlowDesigner:
         loose: list[Finding] = []
         for f in findings:
             where = f.where
-            if where in ("flow",) or where.startswith("vars."):
+            if where in ("flow",) or where.startswith("vars.") or f.level == "info":
                 loose.append(f)
                 continue
             errs, warns = out.setdefault(where, ([], []))

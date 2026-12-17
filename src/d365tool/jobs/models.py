@@ -1678,6 +1678,13 @@ class Job(_Model):
     job: str
     description: str | None = None
     profile: str | None = None
+    cross_environment: bool = Field(
+        False,
+        description="This job intentionally reads or writes another environment, e.g. an "
+        "environment-to-environment copy. Without it a real run is refused when a source or "
+        "destination names another environment than the job's, or a flow task or --profile "
+        "runs the job on another one.",
+    )
     enabled: bool = True
     # Jobs that must finish before this one starts.
     after: list[str] = Field(default_factory=list)

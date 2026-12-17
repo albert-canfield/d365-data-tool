@@ -434,6 +434,9 @@ class JobReport(BaseModel):
     dry_reason: str | None = None
     read_only: list[str] = Field(default_factory=list)
     environment_url: str | None = None
+    # Environment mismatches a real run would be refused for (`jobs.envguard`); a dry run
+    # still runs and shows them.
+    environment_errors: list[str] = Field(default_factory=list)
     # The review workbook (`jobs.review`) in the run folder, and its copy next to the change
     # files.
     review_file: str | None = None
@@ -477,7 +480,15 @@ def preflight(job: Job, profile_name: str, profile: Profile, options: RunOptions
     ]
     if todos:
         raise JobRefused("the job has unfinished TODOs:\n- " + "\n- ".join(todos))
-    warnings = []
+    from d365tool.jobs import envguard
+
+    found = envguard.run_mismatches(
+        job, profile_name, base_dir=options.base_dir, run_config=profile
+    )
+    block = envguard.blocking(job, found)
+    if block and not options.dry_run:
+        raise JobRefused(envguard.refusal(job, block))
+    warnings = [f"{m.message} (allowed: {envguard.OPT_IN})" for m in envguard.allowed(job, found)]
     if not job.enabled:
         if not options.force:
             raise JobRefused(f"job '{job.job}' is disabled (enabled: false); pass --force")
@@ -1316,6 +1327,15 @@ class JobRunner:
         )
         if self.profile.impersonate is not None:
             self.log(runas.identity_line(self.profile) or "")
+        if opts.dry_run:
+            from d365tool.jobs import envguard
+
+            found = envguard.run_mismatches(
+                job, self.profile_name, base_dir=opts.base_dir, run_config=self.profile
+            )
+            rep.environment_errors = [m.message for m in envguard.blocking(job, found)]
+            for m in rep.environment_errors:
+                self.log(f"ENVIRONMENT MISMATCH (a real run is refused): {m}")
         if opts.dry_reason == "read_only":
             msg = (
                 f"read-only: {', '.join(self.read_only)} doesn't allow writes, so this runs as "

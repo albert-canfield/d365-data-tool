@@ -261,6 +261,8 @@ class ProjectsPage:
                 str(form.get("files_folder") or projects.DEFAULT_FILES_FOLDER)
             )
             s.profile = str(form.get("profile") or "").strip() or None
+            if "environment" in form:
+                s.environment = str(form.get("environment") or "").strip() or None
             projects.save_settings(folder, s)
             if name and name != e.name:
                 self.ws.registry.rename(e.id, name)

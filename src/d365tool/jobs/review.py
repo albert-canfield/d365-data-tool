@@ -88,6 +88,8 @@ class Run:
     dry_reason: str | None = None
     local_only: bool = False
     started_at: float | None = None
+    # Why a real run would be refused (`envguard`): shown first on the Summary sheet.
+    environment_errors: list[str] = field(default_factory=list)
 
     @property
     def mode(self) -> str:
@@ -151,6 +153,7 @@ def run_of(report: dict[str, Any]) -> Run:
         dry_reason=report.get("dry_reason"),
         local_only=bool(report.get("local_only")),
         started_at=report.get("started_at"),
+        environment_errors=[str(x) for x in report.get("environment_errors") or []],
     )
 
 
@@ -280,7 +283,11 @@ class Review:
         from openpyxl.styles import Font
 
         r = self.run
+        mismatch = [
+            ("ENVIRONMENT MISMATCH", f"{m} (a real run is refused)") for m in r.environment_errors
+        ]
         facts = [
+            *mismatch,
             ("Run", r.run_id),
             ("Flow" if self.flow else "Job", r.name),
             ("Environment", r.environment_url),
@@ -326,6 +333,12 @@ class Review:
         for k, v in facts:
             c = WriteOnlyCell(ws, value=k)
             c.font = Font(bold=True)
+            if (k, v) in mismatch:
+                c.font = Font(bold=True, color="C00000")
+                cv = WriteOnlyCell(ws, value=v)
+                cv.font = Font(bold=True, color="C00000")
+                ws.append([c, cv])
+                continue
             ws.append([c, v])
         ws.append([])
         cells = []
@@ -488,8 +501,10 @@ def write_flow_review(
     parts: list[Part] = []
     env = ""
     profiles: list[str] = []
+    mismatch: list[str] = []
     for task, rep in jobs:
         parts += parts_of(rep, task)
+        mismatch += [f"task {task}: {m}" for m in rep.get("environment_errors") or []]
         env = env or str(rep.get("environment_url") or "")
         if rep.get("profile") and rep["profile"] not in profiles:
             profiles.append(str(rep["profile"]))
@@ -504,6 +519,7 @@ def write_flow_review(
         or next((r.get("dry_reason") for _, r in jobs if r.get("dry_reason")), None),
         local_only=bool(flow.get("local_only")),
         started_at=flow.get("started_at"),
+        environment_errors=mismatch,
     )
     return Review(run, parts, **kw).write(path)
 

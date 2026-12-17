@@ -161,7 +161,14 @@ def test_project_inside_the_jobs_folder_is_a_folder_with_actions(client, tree):
     row = nav_row(page, "/jobs?folder=Fabrikam")
     assert ">SSIS</span>" in row and 'hx-get="/jobs/folders/menu?folder=Fabrikam"' in row
     menu = items(client, "Fabrikam")
-    assert menu == ["Settings", "Reveal", "Re-import", "New folder here", "Remove from list"]
+    assert menu == [
+        "Settings",
+        "Check environments",
+        "Reveal",
+        "Re-import",
+        "New folder here",
+        "Remove from list",
+    ]
     text = client.get("/jobs/folders/menu?folder=Fabrikam").text
     assert f"/projects/confirm-remove?project={e.id}" in text
     assert f"/projects/confirm-reimport?project={e.id}" in text
@@ -172,7 +179,7 @@ def test_project_inside_the_jobs_folder_is_a_folder_with_actions(client, tree):
     # The same menu through the project ref.
     assert items(client, f"@{e.id}")[0] == "Settings"
     # Its sub-folders are plain folders.
-    assert items(client, "Fabrikam/Spring%20prices")[:3] == ["Reveal", "New folder here", "Rename"]
+    assert items(client, "Fabrikam/Spring%20prices")[1:4] == ["Reveal", "New folder here", "Rename"]
     assert client.get(f"/projects/confirm-remove?project={e.id}").status_code == 200
     assert client.get(f"/projects/confirm-reimport?project={e.id}").status_code == 200
 
@@ -213,15 +220,22 @@ def test_every_folder_has_a_cog_menu(client, tree, outside):
     root = nav_row(page, "/jobs")
     assert 'hx-get="/jobs/folders/menu"' in root and 'hx-trigger="toggle[this.open]"' in root
     assert 'hx-select="unset"' in root and 'hx-boost="false"' in root
-    assert items(client, "") == ["Reveal", "New folder here"]
-    assert items(client, "Fabrikam") == ["Reveal", "New folder here", "Rename", "Delete folder"]
+    assert items(client, "") == ["Check environments", "Reveal", "New folder here"]
+    assert items(client, "Fabrikam") == [
+        "Check environments",
+        "Reveal",
+        "New folder here",
+        "Rename",
+        "Delete folder",
+    ]
     assert items(client, f"@{outside.id}") == [
         "Settings",
+        "Check environments",
         "Reveal",
         "New folder here",
         "Remove from list",
     ]
-    assert items(client, f"@{outside.id}/Monthly")[2] == "Rename"
+    assert items(client, f"@{outside.id}/Monthly")[3] == "Rename"
     # A listed project whose folder is gone can only be removed from the list.
     gone = Path(outside.path)
     for p in sorted(gone.rglob("*"), reverse=True):
