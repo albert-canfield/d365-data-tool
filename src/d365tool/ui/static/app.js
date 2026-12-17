@@ -67,7 +67,9 @@
   function applyFilter(input) {
     var table = document.querySelector(input.dataset.filter);
     if (!table || !table.tBodies[0]) return;
-    var q = input.value.trim().toLowerCase(), rows = table.tBodies[0].rows, shown = 0;
+    var rows = [];
+    Array.prototype.forEach.call(table.tBodies, function (b) { rows = rows.concat(Array.prototype.slice.call(b.rows)); });
+    var q = input.value.trim().toLowerCase(), shown = 0;
     Array.prototype.forEach.call(rows, function (tr) {
       var hit = !q || tr.textContent.toLowerCase().indexOf(q) >= 0;
       tr.hidden = !hit;
@@ -490,15 +492,22 @@
 /* Float open menus above scroll containers so tables and panes can't clip them. */
 (function () {
   var GAP = 6, MARGIN = 8;
+  /* a menu list, or the body of a <details class="pop pop-float"> */
+  function bodyOf(d) {
+    return d.querySelector(":scope > .menu-list") ||
+      (d.classList.contains("pop-float") ? d.querySelector(":scope > .popbody, :scope > form") : null);
+  }
   function place(d) {
-    var list = d.querySelector(":scope > .menu-list");
+    var list = bodyOf(d);
     var trigger = d.querySelector(":scope > summary");
     if (!list || !trigger) return;
     list.classList.add("floating");
     var r = trigger.getBoundingClientRect();
     var w = list.offsetWidth, h = list.offsetHeight;
     var vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
-    var left = list.classList.contains("align-right") ? r.right - w : r.left;
+    var right = list.classList.contains("align-right") ||
+      (d.classList.contains("pop-float") && r.left + r.width / 2 > vw / 2);
+    var left = right ? r.right - w : r.left;
     left = Math.max(MARGIN, Math.min(left, vw - w - MARGIN));
     var top = r.bottom + GAP;
     if (top + h > vh - MARGIN && r.top - GAP - h >= MARGIN) top = r.top - GAP - h;
@@ -507,7 +516,7 @@
     list.style.top = top + "px";
   }
   function reset(d) {
-    var list = d.querySelector(":scope > .menu-list");
+    var list = bodyOf(d);
     if (!list) return;
     list.classList.remove("floating");
     list.style.left = list.style.top = "";
@@ -563,5 +572,54 @@
     b.replaceWith(a);
     old.replaceWith(neu);
     if (window.htmx) window.htmx.process(neu);
+  });
+})();
+
+/* Jobs page folders: expand and collapse groups, the narrow-screen folder button, focus
+   kept where it was after a folder opens, and floating pops that close on Escape or a click
+   elsewhere. */
+(function () {
+  var refocus = null;
+  document.addEventListener("click", function (ev) {
+    var t = ev.target.closest && ev.target.closest("[data-jf-twisty]");
+    if (t) {
+      var list = document.getElementById(t.getAttribute("aria-controls"));
+      var open = t.getAttribute("aria-expanded") !== "true";
+      t.setAttribute("aria-expanded", open ? "true" : "false");
+      if (list) list.hidden = !open;
+      return;
+    }
+    var nb = ev.target.closest && ev.target.closest("[data-jf-nav-toggle]");
+    if (nb) {
+      var on = nb.getAttribute("aria-expanded") !== "true";
+      nb.setAttribute("aria-expanded", on ? "true" : "false");
+      if (nb.parentElement) nb.parentElement.classList.toggle("nav-open", on);
+      return;
+    }
+    Array.prototype.forEach.call(document.querySelectorAll("details.pop-float[open]"), function (d) {
+      if (!d.contains(ev.target) && !(ev.target.closest && ev.target.closest("dialog"))) d.open = false;
+    });
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape") return;
+    var d = ev.target.closest && ev.target.closest("details.pop-float[open]");
+    if (!d) return;
+    ev.preventDefault();
+    d.open = false;
+    var s = d.querySelector(":scope > summary");
+    if (s) s.focus();
+  });
+  document.addEventListener("htmx:beforeRequest", function (ev) {
+    var target = ev.detail && ev.detail.target;
+    if (!target || target.id !== "jobs-page") return;
+    var a = document.activeElement;
+    refocus = a && a.closest && a.closest("#jf-nav") ? "nav" : a && a.id ? a.id : "here";
+  });
+  document.addEventListener("htmx:afterSettle", function (ev) {
+    if (!refocus || !document.getElementById("jobs-page")) return;
+    var el = refocus === "nav" ? document.querySelector("#jf-nav [aria-current]")
+      : document.getElementById(refocus) || document.getElementById("jf-here");
+    refocus = null;
+    if (el) el.focus({ preventScroll: true });
   });
 })();

@@ -120,7 +120,7 @@ def test_workspace_refs_in_a_second_folder(reg, tmp_path):
         ws.ref(tmp_path / "loose.yaml")
     assert ws.job_ref_for("New Job", e.id) == f"@{e.id}/New-Job.yaml"
     assert ws.create("New Job", {"job": "New Job"}, project=e.id) == f"@{e.id}/New-Job.yaml"
-    assert ws.duplicate(ref, "copy") == f"@{e.id}/copy.yaml"
+    assert ws.duplicate(ref, "copy") == f"@{e.id}/sub/copy.yaml"
     up = ws.save_upload("people.csv", b"id\n1\n", ref=ref)
     assert up == f"@{e.id}/data/people.csv" and (d / "data" / "people.csv").exists()
 

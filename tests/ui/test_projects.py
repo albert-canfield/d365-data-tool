@@ -95,7 +95,7 @@ def test_jobs_page_lists_and_switches_projects(client, jobs_dir, second):
     write(jobs_dir, "root.yaml", "job: root-job\nsteps: []\n")
     page = client.get("/jobs").text
     assert "root.yaml" in page and "people.yaml" not in page
-    assert f'project={second.id}" >Contoso Sales</option>' in page
+    assert f'href="/jobs?folder=@{second.id}"' in page and "Contoso Sales" in page
     assert "Add an existing folder" in page and "data-folder-pick" in page
     page = client.get(f"/jobs?project={second.id}").text
     assert f"/jobs/edit?job=%40{second.id}/people.yaml" in page and "root.yaml" not in page
@@ -103,7 +103,7 @@ def test_jobs_page_lists_and_switches_projects(client, jobs_dir, second):
     assert f"/flows/edit?flow=%40{second.id}/nightly.flow.yaml" in page
     assert projects.Registry().get(second.id).last_opened is not None
     # The list shows counts; removing keeps the files.
-    assert '<td class="num">1</td>' in page
+    assert '<span class="sr-only">, </span>2</span>' in page
     r = client.post(f"/projects/remove?project={second.id}", headers=HX)
     assert r.status_code == 204
     assert projects.Registry().get(second.id) is None
@@ -363,7 +363,7 @@ def test_import_into_a_chosen_folder_and_reimport(client, user_home, tmp_path, j
     job = dest / "load-prices.yaml"
     job.write_text(job.read_text(encoding="utf-8") + "# my note\n", encoding="utf-8")
     page = client.get(f"/jobs?project={e.id}").text
-    assert "Re-import from SSIS" in page
+    assert f"/projects/confirm-reimport?project={e.id}" in page and "Re-import" in page
     assert "Import " in client.get(f"/projects/confirm-reimport?project={e.id}").text
     r = client.post(f"/projects/reimport?project={e.id}", headers=H)
     assert r.status_code == 200, r.text

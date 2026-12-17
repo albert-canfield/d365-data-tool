@@ -344,7 +344,9 @@ class Workspace:
 
     def duplicate(self, ref: str, name: str) -> str:
         src = self.resolve(ref)
-        new_ref = self.job_ref_for(name, self.project_of(ref))
+        folder = "" if self.is_draft(ref) else ref.rpartition("/")[0]
+        new_ref = self.job_ref_for(name)
+        new_ref = f"{folder}/{new_ref}" if folder else new_ref
         dst = self.resolve(new_ref)
         if dst.exists():
             raise PathError(f"{new_ref} already exists")
