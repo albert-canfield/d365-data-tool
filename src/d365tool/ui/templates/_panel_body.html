@@ -47,6 +47,7 @@
   {% endif %}
   <div class="fields">{% for f in p.fields %}{% if f.key == 'profile' and p.env is defined and p.env %}{% include "_env_field.html" %}{% else %}{{ field(f, lists) }}{% endif %}{% endfor %}</div>
   {% if p.checks %}{% include "_checks.html" %}{% endif %}
+  {% if p.guards %}{% include "_guards.html" %}{% endif %}
   {% if p.kind == 'step' and p.step_kind == 'transform' %}{% include "_transform.html" %}{% endif %}
   {% if p.kind == 'step' and p.step_kind == 'script' %}
   {% set lang_label = {'python': 'Python', 'csharp': 'C#', 'vb': 'VB.NET'}[p.script_lang] if p.script_lang in ('python', 'csharp', 'vb') else p.script_lang %}

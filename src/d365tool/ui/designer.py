@@ -92,7 +92,7 @@ from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, UnknownEntityError
 from d365tool.query_runner import explain_query
 from d365tool.store import open_store
-from d365tool.ui import checkforms, dag, stepforms
+from d365tool.ui import checkforms, dag, guardforms, stepforms
 from d365tool.ui.app import UI, describe_error, split_explain
 from d365tool.ui.cloud import PROVIDER, cloud_inputs, ensure_editable, ensure_local, off_loop
 from d365tool.ui.forms import FormErrors, describe, parse
@@ -1014,7 +1014,7 @@ class Designer:
         kind, key, data = self.node_parts(op, node)
         data = raw if raw is not None else data
         model, t, skip = self.model_for(kind, data, typ)
-        skip = checkforms.hook(model, skip)
+        skip = guardforms.hook(model, checkforms.hook(model, skip))
         if typ and typ != data.get("type"):
             data = {k: v for k, v in data.items() if k in model.model_fields or k == "from"}
         fields = describe(model, data, prefix="f.", skip=skip)
@@ -1036,6 +1036,7 @@ class Designer:
             "check_types": checkforms.TYPES,
             "check_help": checkforms.RULE_HELP,
         }
+        ctx.update(guardforms.context(model, {**data, "type": t}))
         ctx.update(self.connection_ctx(kind, t))
         if kind in ("source", "dest") and t in FILE_KINDS and not data.get("connection"):
             from d365tool.ui import scriptpanel
@@ -1220,7 +1221,7 @@ class Designer:
         kind, key, raw_plain = self.node_parts(op, node)
         typ = str(form.get("type") or "") or None
         model, t, skip = self.model_for(kind, raw_plain, typ)
-        skip = checkforms.hook(model, skip)
+        skip = guardforms.hook(model, checkforms.hook(model, skip))
         doc = op.doc
         if kind == "job":
             target = doc.doc
@@ -1238,6 +1239,7 @@ class Designer:
         try:
             vals, managed = parse(model, form, raw_plain, prefix="f.", skip=skip)
             checkforms.apply(form, vals, managed)
+            guardforms.apply(form, vals, managed)
             if kind == "step" and isinstance(raw_plain.get("transform"), dict):
                 typ = str(form.get("ttype") or raw_plain["transform"].get("type") or "")
                 vals["transform"] = stepforms.parse_transform(typ, form)

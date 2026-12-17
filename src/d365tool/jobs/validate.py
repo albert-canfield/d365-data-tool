@@ -581,6 +581,11 @@ def check_structure(
                 gone = [c for c in review if c.lower() not in have]
                 if gone:
                     warn(where, f"review_columns not in '{d.from_}': {', '.join(gone)}")
+            if getattr(d, "guards", None) and d.enabled:
+                from d365tool.jobs.guards import guard_problems
+
+                for level, msg in guard_problems(d, cols, params):
+                    (err if level == "error" else warn)(where, f"guards: {msg}")
             if isinstance(d, ODataDestination) and d.etag_column and cols is not None:
                 if d.etag_column.lower() not in {c.lower() for c in cols}:
                     err(where, f"etag_column '{d.etag_column}' not in '{d.from_}'")

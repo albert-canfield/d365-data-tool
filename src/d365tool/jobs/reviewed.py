@@ -17,7 +17,8 @@ run writes those rows to a "changed since review" file with the reviewed, curren
 values. Other destinations (files, databases, HTTP, email) and file actions are produced
 from the dry run's staged tables, as the dry run previewed them.
 
-It is refused unless the dry run planned, finished without errors, is of the same job
+It is refused unless the dry run planned, finished without errors (and without a guard
+that stops a real run), is of the same job
 (`job_hash`: the job's definition and vars), ran on the same profile and environment, is
 at most `max_age` hours old (default 24, `apply_max_age` in the job) and was not applied
 before. The runs that applied it are kept in the store's `kv` (`applied:<dry run>`, in
@@ -345,6 +346,11 @@ def check(
         raise ApplyRefused(
             f"dry run {dry_run_id} found environment mismatches: {info['environment_errors'][0]}"
         )
+    if info.get("guard_stops"):
+        raise ApplyRefused(
+            f"in dry run {dry_run_id} a guard with on_fail: stop failed on "
+            f"{', '.join(info['guard_stops'])}; fix the data and do a new dry run"
+        )
     if not info.get("writes"):
         raise ApplyRefused(f"dry run {dry_run_id} planned no writes; there is nothing to apply")
     entries = chain(store, dry_run_id)
@@ -414,6 +420,8 @@ def can_apply(store: Store, run: dict[str, Any], max_age_hours: float) -> str | 
         return "the dry run planned no writes"
     if rv.info.get("environment_errors"):
         return "the dry run found environment mismatches"
+    if rv.info.get("guard_stops"):
+        return "a guard with on_fail: stop failed in the dry run"
     runs = applied_runs(store, int(run["id"]))
     if runs:
         return f"already applied in run {runs[-1]}"

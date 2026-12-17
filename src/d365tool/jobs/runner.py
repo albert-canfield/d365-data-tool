@@ -146,6 +146,8 @@ from d365tool.jobs.files import (
     write_csv_batches,
     write_xlsx_batches,
 )
+from d365tool.jobs.guard_run import GuardRun, RowGuards, guard_notes, held_result, held_rows
+from d365tool.jobs.guards import GUARD_CODES, HELD
 from d365tool.jobs.journal import Journal, exception_fields
 from d365tool.jobs.mapping import MappingError, build_write_mapping, option_warnings
 from d365tool.jobs.models import (
@@ -417,6 +419,12 @@ class DestinationReport(BaseModel):
     # record changed since it was read, and the file listing them.
     changed_since_review: int = 0
     changed_file: str | None = None
+    # Guards (`jobs.guards`): each rule's result (`RuleStat.as_dict`), the rows they held
+    # back and clamped, and whether one stops a real run.
+    guards: list[dict[str, Any]] = Field(default_factory=list)
+    held_by_guard: int = 0
+    guard_clamped: int = 0
+    guard_stop: bool = False
 
 
 class JobReport(BaseModel):
@@ -470,6 +478,10 @@ class JobReport(BaseModel):
     @property
     def changed_since_review(self) -> int:
         return sum(d.changed_since_review for d in self.destinations)
+
+    @property
+    def held_by_guard(self) -> int:
+        return sum(d.held_by_guard for d in self.destinations)
 
     @property
     def ok(self) -> bool:
@@ -645,7 +657,7 @@ def _split_code(message: str | None) -> tuple[str | None, str | None]:
     return None, message
 
 
-class JobRunner(ReviewedRun):
+class JobRunner(ReviewedRun, GuardRun):
     def __init__(
         self,
         job: Job,
@@ -723,6 +735,7 @@ class JobRunner(ReviewedRun):
         self._made_control = False
         self._cursors: list[Iterator[Any]] = []
         self._init_review()
+        self._init_guards()
         self._guard(client)
 
     def _changes_mode(self) -> None:
@@ -2972,6 +2985,8 @@ class JobRunner(ReviewedRun):
             self._dest_done(low, dr, 0)
             return
         dr.rows_in = self._count(table)
+        if isinstance(d, FileDestination | SqlServerDestination | DbDestination):
+            await self._write_guards(d, dr, table, cols)
         if isinstance(d, FileDestination):
             self._file_destination(d, dr, table, cols)
         elif isinstance(d, HttpDestination):
@@ -2997,7 +3012,8 @@ class JobRunner(ReviewedRun):
                 rejected = dr.invalid if plan_only else dr.failed
             else:
                 rejected = dr.failed + dr.invalid
-            self._reconcile(dr, done_like, dr.unchanged, dr.skipped, rejected)
+            held = dr.held_by_guard if getattr(d, "guards", None) else None
+            self._reconcile(dr, done_like, dr.unchanged, dr.skipped, rejected, held=held)
         self._dest_done(low, dr, self._failed_rows - failed_before)
 
     def _dest_done(self, low: str, dr: DestinationReport, failed_rows: int) -> None:
@@ -3037,10 +3053,11 @@ class JobRunner(ReviewedRun):
         rejected: int,
         not_sent: int = 0,
         extra: dict[str, int] | None = None,
+        held: int | None = None,
     ) -> None:
         """Every input row must be accounted for: input = filtered (by `when`) + written +
-        unchanged + skipped + rejected (+ not sent, only when the destination stopped).
-        A mismatch is a run error."""
+        unchanged + skipped + rejected (+ not sent, only when the destination stopped)
+        (+ held by guards, when it has guards). A mismatch is a run error."""
         if dr.status not in ("ok", "completed_with_errors", "planned"):
             return
         filtered = dr.rows_in - dr.rows_selected
@@ -3052,9 +3069,10 @@ class JobRunner(ReviewedRun):
             "skipped": skipped,
             "rejected": rejected,
             "not_sent": not_sent,
+            **({HELD: held} if held is not None else {}),
             **(extra or {}),
         }
-        accounted = written + unchanged + skipped + rejected + not_sent
+        accounted = written + unchanged + skipped + rejected + not_sent + (held or 0)
         problems = []
         if filtered < 0:
             problems.append(f"{dr.rows_selected} rows selected from {dr.rows_in}")
@@ -3062,7 +3080,9 @@ class JobRunner(ReviewedRun):
             problems.append(
                 f"{dr.rows_selected} rows selected but {accounted} accounted for "
                 f"(written {written}, unchanged {unchanged}, skipped {skipped}, rejected "
-                f"{rejected}, not sent {not_sent})"
+                f"{rejected}, not sent {not_sent}"
+                + (f", held by guards {held}" if held is not None else "")
+                + ")"
             )
         elif not_sent:
             problems.append(f"{not_sent} rows were never sent")
@@ -3114,6 +3134,10 @@ class JobRunner(ReviewedRun):
             self._outputs(d, cols, [], [])
             self._fail(dr, str(e), stop=True)
             return
+        guard_error = self._guard_config(d, dr, cols)
+        if guard_error:
+            self._outputs(d, cols, [], [])
+            self._fail(dr, guard_error, stop=True)
         try:
             names, total, chunks = self._chunks(table, d.when, wm.expressions, self.opts.chunk_rows)
         except sqlite3.Error as e:
@@ -3154,6 +3178,10 @@ class JobRunner(ReviewedRun):
                 "plan_id",
                 "chunks",
                 "value_stats",
+                "guards",
+                "held_by_guard",
+                "guard_clamped",
+                "guard_stop",
             ):
                 setattr(dr, f, getattr(saved, f))
             self.log(f"{dr.label}: reusing the {len(plans)} chunk plan(s) of the earlier attempt")
@@ -3164,6 +3192,7 @@ class JobRunner(ReviewedRun):
             except _Stop:
                 self._outputs(d, input_cols, [], [])
                 raise
+            await self._guard_stop(d, dr, conn, wm, plans, input_cols, dry)
             self._checkpoint(
                 f"{nid}/plan",
                 {
@@ -3270,6 +3299,7 @@ class JobRunner(ReviewedRun):
                     stop=not self.opts.dry_run,
                 )
                 return
+            await self._guard_stop(d, dr, conn, wm, plans, input_cols, dry)
             if not dry and self.job.write_if_unchanged:
                 await self._stamp_versions(d, dr, conn, wm, plans, input_cols)
             if not dry:
@@ -3359,7 +3389,10 @@ class JobRunner(ReviewedRun):
                     if res.counts.get(name):
                         counts[op] = counts.get(op, 0) + res.counts[name]
             dr.counts = counts
-            dr.skipped = sum(r.counts.get("skipped", 0) for r in results.values())
+            # Rows a guard held back are logged as skipped; they are counted apart.
+            dr.skipped = sum(r.counts.get("skipped", 0) for r in results.values()) - sum(
+                int(p.get("held") or 0) for n, p in enumerate(plans) if n in results
+            )
             dr.unchanged = sum(r.counts.get("unchanged", 0) for r in results.values())
             dr.skipped += sum(p["skipped"] for n, p in enumerate(plans) if n not in results)
             dr.unchanged += sum(p["unchanged"] for n, p in enumerate(plans) if n not in results)
@@ -3645,6 +3678,7 @@ class JobRunner(ReviewedRun):
             rejected,
             tallies.get("not_sent", 0),
             extra,
+            held=tallies.get(HELD, 0) if dr.guards or tallies.get(HELD) else None,
         )
 
     def _change_paths(self, dr: DestinationReport) -> tuple[Path, Path]:
@@ -3721,6 +3755,7 @@ class JobRunner(ReviewedRun):
             sets=sets,
             primary_name=meta.primary_name_attribute if meta else None,
             context=self._review_columns(d, dr, input_cols),
+            guarded=bool(d.guards),
         )
 
     def _review_columns(self, d: Any, dr: DestinationReport, input_cols: list[str]) -> list[str]:
@@ -3870,6 +3905,14 @@ class JobRunner(ReviewedRun):
             for raw in data["skipped"]:
                 if raw["code"] == "UNCHANGED":
                     outcome[raw["row"] - 1] = ("unchanged", raw.get("record_id"), 0, None, None)
+                elif raw["code"] in GUARD_CODES:
+                    outcome[raw["row"] - 1] = (
+                        HELD,
+                        raw.get("record_id"),
+                        None,
+                        raw["code"],
+                        raw["message"],
+                    )
                 else:
                     outcome[raw["row"] - 1] = ("skipped", None, None, raw["code"], raw["message"])
             for rec in data["records"]:
@@ -3893,6 +3936,9 @@ class JobRunner(ReviewedRun):
                         code,
                         msg,
                     )
+                for row in held_rows(data):
+                    if outcome[row - 1][0] == "skipped":
+                        outcome[row - 1] = (HELD, *outcome[row - 1][1:])
             if dry:
                 for k, (r, rid, _, code, msg) in enumerate(outcome):
                     if r in PLACEHOLDER_OPS and rid is None:
@@ -3900,7 +3946,11 @@ class JobRunner(ReviewedRun):
                         dr.placeholders_made += 1
                         outcome[k] = (r, placeholder(self._placeholders), 1, code, msg)
             current = None
-            if reader is not None:
+            cached = self._guard_current.pop((dr.index, n), None)
+            if reader is not None and cached is not None:
+                current = cached
+                dr.compared = True
+            elif reader is not None:
                 t0 = time.monotonic()
                 try:
                     current = await reader.read(data["records"])
@@ -3915,7 +3965,13 @@ class JobRunner(ReviewedRun):
                     self.log(f"warning: {dr.label}: {msg}")
                 took += time.monotonic() - t0
             if changes is not None:
-                changes.add(rows, outcome, data["records"], current)
+                changes.add(
+                    rows,
+                    outcome,
+                    [*data["records"], *(data.get("held") or [])],
+                    current,
+                    guards=guard_notes(data),
+                )
             if dry:
                 self._review_chunk(dr.index, n, ch, conn, data, current)
             del current
@@ -4129,27 +4185,29 @@ class JobRunner(ReviewedRun):
         target: Any = target_label(d, self.path) if staged else self.path(d.path)
         verb = "append" if d.mode == "append" else "write"
         dr.action = verb
-        dr.counts = {verb: total} if total else {}
+        guards = self._row_guards.get(dr.index)
+        held = guards.held if guards is not None else 0
+        dr.counts = {verb: total - held} if total - held else {}
 
         nid = self._node_id(f"dest[{dr.index}]")
         phase = "plan" if self.plan_only(d) else "write"
 
         def batches() -> Iterator[list[tuple[Any, ...]]]:
             done = 0
-            for rows in self._rows_of(table, d.when, sources):
+            for rows in self._guarded_tuples(guards, header, self._rows_of(table, d.when, sources)):
                 yield rows
                 done += len(rows)
-                self._progress(nid, done, total, phase=phase)
+                self._progress(nid, done, total - held, phase=phase)
 
         if self.plan_only(d):
             dr.status = "planned"
             preview = self.run_dir / "files" / member_name(d)
-            if total:
+            if total - held:
                 self._write_file(d, preview, header, batches, mode="overwrite")
                 dr.warnings.append(f"preview of the rows: {preview}")
                 dr.output_file, dr.output_preview = str(preview), True
-            self.log(f"{dr.label}: would {verb} {total} rows to {target}")
-        elif not total and (d.skip_if_empty or d.mode == "append"):
+            self.log(f"{dr.label}: would {verb} {total - held} rows to {target}")
+        elif not total - held and (d.skip_if_empty or d.mode == "append"):
             dr.status = "ok"
         else:
             try:
@@ -4160,11 +4218,11 @@ class JobRunner(ReviewedRun):
             except (FileError, StorageError) as e:
                 self._copy_output(d, table)
                 self._fail(dr, str(e), stop=True)
-            dr.written = total
+            dr.written = total - held
             dr.status = "ok"
             if not staged:
                 dr.output_file = str(target)
-            self.log(f"{dr.label}: {verb} {total} rows to {target}")
+            self.log(f"{dr.label}: {verb} {total - held} rows to {target}")
         self._copy_output(d, table)
 
     def _write_file(
@@ -4377,12 +4435,14 @@ class JobRunner(ReviewedRun):
             missing = [k for k in d.keys if k.lower() not in low]
             if missing:
                 self._fail(dr, f"key column(s) not written: {', '.join(missing)}", stop=True)
-        dr.counts = {verb: total} if total else {}
+        guards = self._row_guards.get(dr.index)
+        held = guards.held if guards is not None else 0
+        dr.counts = {verb: total - held} if total - held else {}
         if self.plan_only(d):
             dr.status = "planned"
             if d.mode == "truncate_insert":
                 dr.warnings.append(f"a real run empties {d.table} first")
-            self.log(f"{dr.label}: would {verb} {total} rows into {d.table}")
+            self.log(f"{dr.label}: would {verb} {total - held} rows into {d.table}")
             self._copy_output(d, table)
             return
         nid = self._node_id(f"dest[{dr.index}]")
@@ -4391,12 +4451,14 @@ class JobRunner(ReviewedRun):
             try:
                 conn, writer = await asyncio.to_thread(open_writer, header)
                 done = 0
-                for rows in self._rows_of(table, d.when, sources):
+                for rows in self._guarded_tuples(
+                    guards, header, self._rows_of(table, d.when, sources)
+                ):
                     if done:
                         await self.gate(f"{nid}/rows:{done}")
                     await asyncio.to_thread(writer.write, rows)
                     done += len(rows)
-                    self._progress(nid, done, total, phase="write")
+                    self._progress(nid, done, total - held, phase="write")
                 dr.written = await asyncio.to_thread(writer.commit)
             except error as e:
                 self._copy_output(d, table)
@@ -4692,6 +4754,7 @@ class JobRunner(ReviewedRun):
                 sent=self.changes_kind == "sent",
                 action=d.action,
                 context=self._review_columns(d, dr, self._columns(table)),
+                guarded=bool(d.guards),
             )
         dr.target = entity.name
         try:
@@ -4727,6 +4790,21 @@ class JobRunner(ReviewedRun):
                 self._fail(dr, f"etag_column '{d.etag_column}' not in '{d.from_}'", stop=True)
         keyset = {k.lower() for k in (d.keys or entity.keys)} if d.action == "delete" else None
         company = oc.profile.company if oc.profile.kind == ProfileKind.FO else None
+        guards: RowGuards | None = None
+        if d.guards:
+            guard_error = self._guard_config(d, dr, names)
+            if guard_error is None:
+                read_was = None
+                if d.action in ("update", "upsert"):
+                    read_was = self._odata_was(client, entity, d, mapping, company)
+                guards, guard_error = await self._guard_rows(d, dr, table, mapping, read_was)
+            if guard_error and dry:
+                self._fail(dr, guard_error, stop=False)
+            elif guard_error:
+                if changes is not None:
+                    changes.discard()
+                self._copy_odata_input(d, table, names)
+                self._fail(dr, guard_error, stop=True)
         selected: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
 
         def select_once(t: str) -> tuple[list[str], list[dict[str, Any]]]:
@@ -4735,9 +4813,37 @@ class JobRunner(ReviewedRun):
                 selected[t.lower()] = self._select(t, None)
             return selected[t.lower()]
 
-        def chunks() -> Iterator[list[dict[str, Any]]]:
+        def chunks() -> Iterator[tuple[int, list[dict[str, Any]]]]:
+            # (index of the chunk's first row, rows), clamped values set.
+            base = 0
             for got in self._rows_of(table, d.when, names):
-                yield [dict(zip(names, r, strict=True)) for r in got]
+                rows = [dict(zip(names, r, strict=True)) for r in got]
+                if guards is not None:
+                    for k, r in enumerate(rows):
+                        guards.clamp(base + k, r)
+                yield base, rows
+                base += len(rows)
+
+        def unheld(base: int, rows: list[dict[str, Any]]) -> list[int]:
+            if guards is None:
+                return list(range(len(rows)))
+            return [k for k in range(len(rows)) if not guards.hold(base + k)]
+
+        def with_held(
+            base: int, rows: list[dict[str, Any]], keep: list[int], got: list[Any]
+        ) -> list[Any]:
+            """Results for every row: the sent rows' and the held rows'."""
+            if guards is None or len(keep) == len(rows):
+                return got
+            out: list[Any] = [None] * len(rows)
+            for j, k in enumerate(keep):
+                out[k] = got[j]
+            for k in range(len(rows)):
+                if out[k] is None:
+                    review = guards.hold(base + k) == "review"
+                    values = {f: rows[k].get(c) for f, c in mapping.items()} if review else None
+                    out[k] = held_result(guards, base + k, values)
+            return out
 
         async def write_chunk(
             rows: list[dict[str, Any]], *, dry_run: bool, max_errors: int | None, on_result: Any
@@ -4769,8 +4875,9 @@ class JobRunner(ReviewedRun):
         first_bad: odatawrite.RowResult | None = None
         if not dry and (d.errors.mode == "fail" or max_errors is not None):
             try:
-                for rows in chunks():
-                    got = await write_chunk(rows, dry_run=True, max_errors=None, on_result=None)
+                for base, rows in chunks():
+                    send = [rows[k] for k in unheld(base, rows)]
+                    got = await write_chunk(send, dry_run=True, max_errors=None, on_result=None)
                     bad = [r for r in got.rows if r.result == "invalid"]
                     invalid_by_chunk.append(len(bad))
                     first_bad = first_bad or (bad[0] if bad else None)
@@ -4814,8 +4921,10 @@ class JobRunner(ReviewedRun):
         created = False
         first_failed: odatawrite.RowResult | None = None
         try:
-            for n, rows in enumerate(chunks()):
-                current = rows
+            for n, (base, rows) in enumerate(chunks()):
+                keep = unheld(base, rows)
+                send = [rows[k] for k in keep]
+                current = send
                 if done and not dry:
                     await self.gate(f"{nid}/rows:{done}")
                 over = (
@@ -4825,7 +4934,7 @@ class JobRunner(ReviewedRun):
                 )
                 if refuse or stopped or over:
                     # Nothing more is sent: invalid rows say so, the rest are not sent.
-                    got = await write_chunk(rows, dry_run=True, max_errors=None, on_result=None)
+                    got = await write_chunk(send, dry_run=True, max_errors=None, on_result=None)
                     results = [
                         r
                         if r.result == "invalid"
@@ -4839,12 +4948,13 @@ class JobRunner(ReviewedRun):
                         others = sum(invalid_by_chunk) - invalid_by_chunk[n]
                         budget = max_errors - failed_sent - others
                     outcome = await write_chunk(
-                        rows, dry_run=dry, max_errors=budget, on_result=logged
+                        send, dry_run=dry, max_errors=budget, on_result=logged
                     )
                     results = outcome.rows
                     requests += outcome.requests
                     stopped = outcome.stopped
                     failed_sent += sum(1 for r in results if r.result == "failed")
+                results = with_held(base, rows, keep, results)
                 if logs is not None:
                     for k, res in enumerate(results):
                         if res.result == "invalid":
@@ -4857,7 +4967,12 @@ class JobRunner(ReviewedRun):
                     (r for r in results if r.result == "failed"), None
                 )
                 if changes is not None:
-                    changes.add(rows, results)
+                    notes = (
+                        [guards.note(base + k) for k in range(len(rows))]
+                        if guards is not None
+                        else None
+                    )
+                    changes.add(rows, results, notes)
                 self._odata_outputs(d, names, rows, results, create=not created)
                 created = True
                 if not dry and d.errors.file:

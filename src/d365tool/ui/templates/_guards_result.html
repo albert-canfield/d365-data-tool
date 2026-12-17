@@ -1,0 +1,25 @@
+{% from "_ui.html" import icon %}
+{# Guard results of a run's destinations (jobs.guards): one line per rule. Needs `gdests`
+   (destinations with `guards`, report dicts or DestinationReport) and `gdry` (dry run). #}
+{% for d in gdests %}
+<div class="guards-result">
+  <p><strong>{{ d.label }}</strong>
+    {% if d.held_by_guard %}<span class="badge warn">{{ d.held_by_guard }} held by guards</span>{% endif %}
+    {% if d.guard_clamped %}<span class="badge">{{ d.guard_clamped }} clamped</span>{% endif %}
+    {% if d.guard_stop %}<span class="badge bad">{{ icon('alert') }} {{ 'a real run would stop' if gdry else 'stopped by a guard' }}</span>{% endif %}</p>
+  <div class="tablewrap"><table data-sortable>
+    <thead><tr><th>Guard</th><th>Rule</th><th>On fail</th><th class="num">Checked</th><th class="num">Failed</th><th class="num">Clamped</th><th class="num">Held</th><th class="num">Not checked</th><th>Examples</th></tr></thead>
+    <tbody>{% for g in d.guards %}<tr>
+      <td>{{ g.guard }}</td>
+      <td><code>{{ g.rule }}</code>{% if g.kind == 'total' and g.value is not none %} <small class="muted">= {{ g.value }}</small>{% endif %}</td>
+      <td>{{ g.on_fail }}</td>
+      <td class="num">{{ g.checked }}</td>
+      <td class="num{{ ' err-text' if g.failed }}">{{ g.failed }}</td>
+      <td class="num">{{ '' if g.kind == 'total' else g.clamped }}</td>
+      <td class="num">{{ g.held }}</td>
+      <td class="num">{{ g.not_checked or '' }}</td>
+      <td><small>{{ g.examples | join('; ') }}</small></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endfor %}

@@ -43,6 +43,7 @@ from d365tool.connectors.bc.jobspec import (
     BcParent,
     ExpandSpec,
 )
+from d365tool.jobs.guards import Guard, guards_field
 from d365tool.jobs.transforms import (
     Name,
     ScriptStep,
@@ -1224,6 +1225,7 @@ class DataverseDestination(_Model):
         None, description="After writing, read back and compare (see Verify)."
     )
     review_columns: list[str] = _review_columns_field()
+    guards: list[Guard] = guards_field()
     notes: list[str] = Field(default_factory=list)
     todo: list[str] = Field(default_factory=list)
 
@@ -1315,6 +1317,7 @@ class FileDestination(_Model):
     member: str | None = Field(
         None, description="Name of the file inside a zip; empty: the path without .zip."
     )
+    guards: list[Guard] = guards_field()
     notes: list[str] = Field(default_factory=list)
     todo: list[str] = Field(default_factory=list)
 
@@ -1407,6 +1410,7 @@ class SqlServerDestination(SqlConnection):
     batch_size: int = Field(1000, ge=1, le=100000, description="Rows per executemany call.")
     # Target column -> source column. Empty: every column of `from`.
     columns: dict[str, str] = Field(default_factory=dict)
+    guards: list[Guard] = guards_field()
     notes: list[str] = Field(default_factory=list)
     todo: list[str] = Field(default_factory=list)
 
@@ -1445,6 +1449,7 @@ class DbDestination(DbConnection):
     batch_size: int = Field(1000, ge=1, le=100000, description="Rows per executemany call.")
     # Target column -> source column. Empty: every column of `from`.
     columns: dict[str, str] = Field(default_factory=dict)
+    guards: list[Guard] = guards_field()
     notes: list[str] = Field(default_factory=list)
     todo: list[str] = Field(default_factory=list)
 
@@ -1571,6 +1576,7 @@ class ODataDestination(_Model):
     )
     errors: Errors = Field(default_factory=Errors)
     review_columns: list[str] = _review_columns_field()
+    guards: list[Guard] = guards_field()
     notes: list[str] = Field(default_factory=list)
     todo: list[str] = Field(default_factory=list)
 

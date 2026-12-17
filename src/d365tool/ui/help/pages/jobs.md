@@ -843,6 +843,21 @@ Under `options:` for a Dataverse destination:
 | `strip_invalid_chars` | Remove characters Dataverse can't store from text values: control characters other than tab, CR and LF, and unpaired surrogates. Off by default; the run reports how many values were cleaned. |
 | `truncate_text` | Cut text longer than the column's maximum length (from metadata) instead of failing the row. Off by default; the run reports how many values were cut. Match columns are never cut. |
 
+### Guards {#guards}
+
+`guards` on a Dataverse, `fo`, `bc`, file or database destination are numeric safety rules checked after its rows are planned and before anything is written: bounds on a field's new value, caps on its change from the current value, rounding, expressions over a row's fields, and totals over all the planned rows. A failing row can stop the run, be held back for review, be skipped, be clamped to the bound, or be written with a warning. See [Guards: numeric safety rules](/help/running-safely#guards).
+
+```yaml
+destinations:
+  - entity: product
+    from: new_prices
+    action: update
+    match: {primary_key: productid}
+    columns: {productid: productid, price: price}
+    guards:
+      - {field: price, min: 0.05, max_change_pct: 10, no_decrease: true, on_fail: review}
+```
+
 ### Review columns {#review-columns}
 
 A record id alone says little in a review. `review_columns` (on a Dataverse, `fo` or `bc` destination) names input columns to show for context in the change file and the [review workbook](/help/running-safely#review), right after the key and before the `(was)` / `(will be)` pairs. They are not written. The run page's workbook preview shows them too.

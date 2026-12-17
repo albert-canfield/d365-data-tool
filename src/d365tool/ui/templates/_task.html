@@ -26,6 +26,7 @@
   <p>{% if rep.dry_run %}Nothing was written.{% elif rep.local_only %}Nothing was written to {{ t.profile }}.{% endif %}
     Totals: {% for k, v in sums.totals.items() %}<strong>{{ k }} {{ v }}</strong>{{ ', ' if not loop.last }}{% else %}nothing to do{% endfor %}
     {% if sums.invalid %} &middot; <span class="badge bad">{{ sums.invalid }} invalid rows</span>{% endif %}
+    {% if rep.held_by_guard %} &middot; <span class="badge warn">held by guards: {{ rep.held_by_guard }}</span>{% endif %}
     {% if not rep.dry_run %} &middot; written {{ sums.written }}, failed {{ sums.failed }}{% if rep.applied_from %}, changed since review <span class="{{ 'err-text' if rep.changed_since_review }}">{{ rep.changed_since_review }}</span>{% endif %}{% endif %}
     &middot; <a href="/runs/{{ rep.run_id }}?profile={{ t.profile | urlencode }}">run {{ rep.run_id }} on the Runs page</a></p>
   {% if rep.applied_from %}<p class="muted">Written from the reviewed plan of dry run <a href="/runs/{{ rep.applied_from }}?profile={{ t.profile | urlencode }}">{{ rep.applied_from }}</a>{% if rep.retry_of %}: only the rows run <a href="/runs/{{ rep.retry_of }}?profile={{ t.profile | urlencode }}">{{ rep.retry_of }}</a> didn't write{% endif %}. The sources were not read again.</p>{% endif %}
@@ -60,6 +61,11 @@
     {% endfor %}
     </tbody>
   </table></div>
+  {% set gdests = rep.destinations | selectattr('guards') | list %}
+  {% if gdests %}
+  <h3>Guards <small class="muted">numeric safety rules checked before writing</small></h3>
+  {% with gdry = rep.dry_run %}{% include "_guards_result.html" %}{% endwith %}
+  {% endif %}
   {% if rep.post %}
   <h3>After the job <small class="muted">{{ 'planned, nothing moved yet' if rep.dry_run else 'done' }}</small></h3>
   <ul class="postlist">{% for line in rep.post %}<li><span class="badge {{ '' if rep.dry_run else 'ok' }}">{{ 'plan' if rep.dry_run else 'done' }}</span><code>{{ line }}</code></li>{% endfor %}</ul>

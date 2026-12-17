@@ -26,6 +26,15 @@
     </table></div>
   </details>
   {% endfor %}
+  {% if review.guards and review.guards.rows %}{% set gh = review.guards.columns %}
+  <details class="review-sheet review-guards" open>
+    <summary><strong>Guards</strong> <small class="muted">{{ review.guards.rows | length }} rule{{ '' if review.guards.rows | length == 1 else 's' }}</small></summary>
+    <div class="tablewrap"><table class="review-rows">
+      <thead><tr>{% for h in gh %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in review.guards.rows %}<tr>{% for v in row %}<td{% if gh[loop.index0] == 'Failed' and v %} class="err-text"{% endif %}>{{ '' if v is none else v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endif %}
   {% if review.more_sheets %}<p class="muted">{{ review.more_sheets }} more sheet{{ '' if review.more_sheets == 1 else 's' }} in the workbook.</p>{% endif %}
   {% if review.rejected %}<p><span class="badge bad">{{ review.rejected }} rejected</span> rows on the workbook's Rejected sheet.</p>{% endif %}
 </div>

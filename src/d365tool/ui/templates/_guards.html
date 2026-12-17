@@ -1,0 +1,41 @@
+{# Guards editor (ui/guardforms.py): one row per numeric safety rule of a destination.
+   Needs p.guards and the guard_* lists. #}
+{% from "_fieldhelp.html" import field_help %}
+<fieldset class="sub guards-ed">
+  <legend>Guards{{ field_help('destination.guards', title='Guards') }}</legend>
+  <input type="hidden" name="gd.present" value="1">
+  <small class="help">Numeric safety rules checked after planning, before anything is written: bounds on the new value, caps on its change from the current value{% if not p.guard_has_was %} (not for this destination type: it has no current values){% endif %}, rounding, row expressions and totals. What a failing row does is <em>On fail</em>; empty: review (stop for a total).</small>
+  {% if p.guard_summaries %}
+  <ul class="gd-list" aria-label="Guards">{% for s in p.guard_summaries %}<li><code>{{ s }}</code></li>{% endfor %}</ul>
+  {% endif %}
+  <div data-rows class="rows gd-rows">
+  {% for g in p.guards %}
+    <div class="rowedit gd-row">
+      <label>Kind<select name="gd.kind">{% for k in p.guard_kinds %}<option value="{{ k }}" {{ 'selected' if k == g.kind }}>{{ k }}</option>{% endfor %}</select></label>
+      <label>Name<input name="gd.name" value="{{ g.name }}" placeholder="optional label"></label>
+      <label>Field<input name="gd.field" value="{{ g.field }}" list="dl-attrs" placeholder="e.g. price"></label>
+      <label>On fail<select name="gd.on_fail">{% for a in p.guard_actions %}<option value="{{ a }}" {{ 'selected' if a == g.on_fail }}>{{ a or '(default)' }}</option>{% endfor %}</select></label>
+      <label>Min<input name="gd.min" value="{{ g.min }}" inputmode="decimal"></label>
+      <label>Max<input name="gd.max" value="{{ g.max }}" inputmode="decimal"></label>
+      <label>Max change %<input name="gd.max_change_pct" value="{{ g.max_change_pct }}" inputmode="decimal" placeholder="e.g. 10"></label>
+      <label>Min change %<input name="gd.min_change_pct" value="{{ g.min_change_pct }}" inputmode="decimal" placeholder="e.g. -5"></label>
+      <label>Max change<input name="gd.max_change_abs" value="{{ g.max_change_abs }}" inputmode="decimal"></label>
+      <label>Min change<input name="gd.min_change_abs" value="{{ g.min_change_abs }}" inputmode="decimal"></label>
+      <label>Direction<select name="gd.direction">{% for dch in p.guard_directions %}<option value="{{ dch }}" {{ 'selected' if dch == g.direction }}>{{ (dch | replace('_', ' ')) or 'any' }}</option>{% endfor %}</select></label>
+      <label>Decimals<input name="gd.decimals" value="{{ g.decimals }}" inputmode="numeric"></label>
+      <label>Multiple of<input name="gd.multiple_of" value="{{ g.multiple_of }}" inputmode="decimal" placeholder="e.g. 0.05"></label>
+      <label class="gd-wide">Expression<input name="gd.expression" value="{{ g.expression }}" placeholder="e.g. new_total &lt;= new_subtotal"></label>
+      <label class="gd-wide">When<input name="gd.when" value="{{ g.when }}" placeholder="e.g. was &lt; 0.25"></label>
+      <label class="gd-wide">Total (YAML)<textarea name="gd.total" rows="2" placeholder="sum_change: {field: price, times: quantity, max: 5000}">{{ g.total }}</textarea></label>
+      <label class="gd-wide">Description<input name="gd.description" value="{{ g.description }}"></label>
+      <button type="button" class="ghost small gd-del" data-del-row aria-label="Remove guard" title="Remove guard">&times;</button>
+    </div>
+  {% endfor %}
+  </div>
+  <button type="button" class="ghost small" data-add-row>+ Guard</button>
+  <details class="gd-help"><summary>Kinds and what On fail does</summary>
+    <dl>{% for k, h in p.guard_kind_help.items() %}<dt>{{ k }}</dt><dd>{{ h }}</dd>{% endfor %}
+    {% for a, h in p.guard_action_help.items() %}<dt>{{ a }}</dt><dd>{{ h }}</dd>{% endfor %}</dl>
+    <p class="muted">In <em>When</em> and in expressions, <code>was</code>, <code>new</code>, <code>change</code> and <code>change_pct</code> are the guard's field; <code>was_&lt;field&gt;</code>, <code>new_&lt;field&gt;</code> and input columns work too. Problems with guards show in the job's Problems.</p>
+  </details>
+</fieldset>

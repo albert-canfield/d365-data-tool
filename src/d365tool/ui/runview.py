@@ -439,11 +439,16 @@ def job_accounting(report: dict[str, Any]) -> list[dict[str, Any]]:
                 "skipped": rec.get("skipped", d.get("skipped", 0)),
                 "rejected": rec.get("rejected", d.get("failed", 0)),
                 "not_sent": rec.get("not_sent", 0),
+                "held_by_guard": rec.get("held_by_guard", d.get("held_by_guard", 0)),
                 "reconciled": d.get("reconciled"),
                 "verify": d.get("verify"),
             }
         )
     return out
+
+
+def _dests(report: dict[str, Any] | None) -> list[dict[str, Any]]:
+    return list((report or {}).get("destinations") or [])
 
 
 def row_usage(report: dict[str, Any]) -> list[dict[str, Any]]:
@@ -527,7 +532,9 @@ def detail_context(
         accounting=accounting,
         row_usage=usage,
         unused_flagged=sum(1 for e in usage if e.get("flagged")),
-        account_cols=ACCOUNT_COLS,
+        account_cols=ACCOUNT_COLS
+        + (("held_by_guard",) if any(d.get("guards") for d in _dests(report)) else ()),
+        guard_dests=[d for d in _dests(report) if d.get("guards")] if run["kind"] == "job" else [],
         reconciled=reconciled_flag(report, detail) if run["kind"] == "job" else None,
         flow_tasks=tasks,
         entries=entries,
