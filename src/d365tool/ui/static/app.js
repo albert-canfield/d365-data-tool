@@ -525,10 +525,24 @@
     list.classList.remove("floating");
     list.style.left = list.style.top = "";
   }
+  /* Content loaded after opening (htmx) can make a menu taller; place it again. */
+  var grow = window.ResizeObserver ? new ResizeObserver(function (entries) {
+    entries.forEach(function (e) {
+      var d = e.target.closest("details");
+      if (d && d.open) place(d);
+    });
+  }) : null;
   document.addEventListener("toggle", function (ev) {
     var d = ev.target;
     if (!d.matches || !d.matches("details.menu, details.pop")) return;
-    if (d.open) place(d); else reset(d);
+    var list = bodyOf(d);
+    if (d.open) {
+      place(d);
+      if (grow && list) grow.observe(list);
+    } else {
+      if (grow && list) grow.unobserve(list);
+      reset(d);
+    }
   }, true);
   function replaceAll() {
     Array.prototype.forEach.call(document.querySelectorAll("details.menu[open], details.pop[open]"), place);

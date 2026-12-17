@@ -1200,6 +1200,9 @@ details.run-raw[open] > summary svg.i { transform: rotate(90deg); }
 
 /* Open menus float above everything (tables and panes clip absolutely positioned lists). */
 .menu-list.floating { position: fixed; z-index: 900; top: 0; left: 0; right: auto; }
+/* Floating menus and popovers never leave the window; long ones scroll inside. */
+.menu-list.floating, details.pop[open] > .floating { box-sizing: border-box; max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px); overflow-y: auto; }
 
 /* field help */
 .fh-btn { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0;
