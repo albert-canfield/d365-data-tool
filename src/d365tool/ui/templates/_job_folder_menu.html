@@ -1,0 +1,73 @@
+{# The cog menu of a folder in the Jobs page's folder panel, swapped into its menu list: the
+   folder's actions, or one of its forms (panel). Needs t, why, panel, menu_url, error. #}
+{% from "_ui.html" import icon %}
+{% from "_fieldhelp.html" import field_help %}
+{% if error or not t %}
+<div class="jf-mitems"><p class="msg err jf-merr" role="alert">{{ error or 'Unknown folder' }}</p></div>
+{% else %}
+{% set q = '&' if '?' in menu_url else '?' %}
+{% set pinfo = t.project %}
+{% set back %}<button type="button" class="btn ghost small icon-only" hx-get="{{ menu_url }}" hx-target="closest .menu-list" hx-swap="innerHTML" title="Back to the menu" aria-label="Back to the menu">{{ icon('arrow-right', 'rot-back') }}</button>{% endset %}
+{% if panel == 'new' %}
+<form method="post" action="/jobs/folders/new{{ '?folder=' ~ (t.ref | urlencode) if t.ref else '' }}" class="popform jf-panel" data-jf-panel>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="jf-phead">{{ back }}<strong>New folder</strong></div>
+  <label for="jf-new-{{ t.key }}">Folder name <span class="req" aria-hidden="true">*</span>
+    <input id="jf-new-{{ t.key }}" name="name" required placeholder="Contoso nightly" pattern="[A-Za-z0-9][A-Za-z0-9 ._-]*" autocomplete="off">
+    <small class="help">Made inside <strong>{{ 'the jobs folder' if t.kind == 'root' else t.name }}</strong>; it opens so new jobs land there.</small></label>
+  <div class="row"><button type="submit" class="small">{{ icon('plus') }} Create folder</button></div>
+</form>
+{% elif panel == 'rename' %}
+<form method="post" action="/jobs/folders/rename?folder={{ t.ref | urlencode }}" class="popform jf-panel" data-jf-panel>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="jf-phead">{{ back }}<strong>Rename {{ t.name }}</strong></div>
+  <label for="jf-ren-{{ t.key }}">New name <span class="req" aria-hidden="true">*</span>
+    <input id="jf-ren-{{ t.key }}" name="name" required value="{{ t.name }}" pattern="[A-Za-z0-9][A-Za-z0-9 ._-]*" autocomplete="off">
+    <small class="help">Only the folder's name changes. Jobs that point at files in it by path keep the old path.</small></label>
+  <div class="row"><button type="submit" class="small">{{ icon('pencil') }} Rename</button></div>
+</form>
+{% elif panel == 'settings' %}
+<form method="post" action="/projects/settings?project={{ pinfo.id | urlencode }}" class="popform jf-panel" data-jf-panel>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="jf-phead">{{ back }}<strong>{{ pinfo.name }}</strong></div>
+  <small class="help"><code>{{ pinfo.path }}</code></small>
+  <label for="proj-name-{{ t.key }}">Name{{ field_help('project.name', 'proj-name-' ~ t.key) }} <input id="proj-name-{{ t.key }}" name="name" value="{{ pinfo.name }}"></label>
+  <label for="proj-files-{{ t.key }}">Files folder{{ field_help('project.files_folder', 'proj-files-' ~ t.key) }}
+    <input id="proj-files-{{ t.key }}" name="files_folder" value="{{ pinfo.files_folder or 'files' }}" autocomplete="off" spellcheck="false">
+    <small class="help">Inside the project. Imports map hard-coded package paths here; <code>.</code> keeps them next to the jobs.</small></label>
+  <label for="proj-profile-{{ t.key }}">Default environment{{ field_help('project.profile', 'proj-profile-' ~ t.key) }}
+    <select id="proj-profile-{{ t.key }}" name="profile">
+      <option value="">(none)</option>
+      {% for n in profiles %}<option {{ 'selected' if pinfo.profile == n }}>{{ n }}</option>{% endfor %}
+    </select>
+    <small class="help">Used for new jobs in this project.</small></label>
+  <small class="help">Saved in <code>d365-project.yaml</code> in the project folder.</small>
+  <div class="row"><button type="submit" class="small">Save</button></div>
+</form>
+{% else %}
+<div class="jf-mitems" role="menu" aria-label="{{ t.name }}">
+  {% if t.kind == 'project' and not t.missing %}
+  <button type="button" role="menuitem" class="menu-link" hx-get="{{ menu_url ~ q }}panel=settings" hx-target="closest .menu-list" hx-swap="innerHTML">{{ icon('sliders') }} Settings&hellip;</button>
+  {% endif %}
+  {% if not t.missing %}
+  <button type="button" role="menuitem" class="menu-link" data-reveal="{{ t.path }}" data-desktop-only data-jf-close hidden>{{ icon('external') }} Reveal in Finder or Explorer</button>
+  {% if pinfo and pinfo.source %}<button type="button" role="menuitem" class="menu-link" hx-get="/projects/confirm-reimport?project={{ pinfo.id | urlencode }}" hx-target="#project-out" hx-swap="innerHTML" data-jf-close title="Import {{ pinfo.source }} again into this folder">{{ icon('refresh') }} Re-import from SSIS&hellip;</button>{% endif %}
+  <button type="button" role="menuitem" class="menu-link" hx-get="{{ menu_url ~ q }}panel=new" hx-target="closest .menu-list" hx-swap="innerHTML">{{ icon('plus') }} New folder here&hellip;</button>
+  {% endif %}
+  {% if t.kind == 'folder' %}
+  <button type="button" role="menuitem" class="menu-link" hx-get="{{ menu_url ~ q }}panel=rename" hx-target="closest .menu-list" hx-swap="innerHTML">{{ icon('pencil') }} Rename&hellip;</button>
+  <div class="menu-sep" role="separator"></div>
+  {% if why %}
+  <button type="button" role="menuitem" class="menu-link danger" aria-disabled="true" title="{{ why }}" aria-describedby="jf-why-{{ t.key }}">{{ icon('trash') }} Delete folder</button>
+  <small class="jf-why" id="jf-why-{{ t.key }}">{{ why }}</small>
+  {% else %}
+  <button type="button" role="menuitem" class="menu-link danger" hx-get="/jobs/folders/confirm-delete?folder={{ t.ref | urlencode }}" hx-target="#project-out" hx-swap="innerHTML" data-jf-close>{{ icon('trash') }} Delete folder&hellip;</button>
+  {% endif %}
+  {% elif t.kind == 'project' %}
+  <div class="menu-sep" role="separator"></div>
+  <button type="button" role="menuitem" class="menu-link danger" hx-get="/projects/confirm-remove?project={{ pinfo.id | urlencode }}" hx-target="#project-out" hx-swap="innerHTML" data-jf-close>{{ icon('x') }} Remove from list&hellip;</button>
+  <small class="jf-why">Its folder and files are kept.</small>
+  {% endif %}
+</div>
+{% endif %}
+{% endif %}

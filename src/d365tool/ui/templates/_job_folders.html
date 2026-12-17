@@ -1,57 +1,28 @@
-{# Folder panel for the Jobs page: the jobs folder and listed projects as a tree, the selected
-   project's actions, and adding folders. Needs tree, folder, pnode, folder_url, projects. #}
+{# Folder panel for the Jobs page: the jobs folder and listed projects as a tree, a cog menu on
+   every folder (loaded when it opens) and adding existing folders. Needs tree, folder,
+   folder_url, projects. #}
 {% from "_ui.html" import icon %}
-{% from "_fieldhelp.html" import field_help %}
-{% set pinfo = project_info %}
-{% macro actions(p, depth) -%}
-<div class="jf-actions" role="group" aria-label="Project {{ pinfo.name }}" style="--d: {{ depth }}" hx-boost="false">
-  {% if pinfo.source %}<span class="badge" title="Imported from {{ pinfo.source }}">SSIS</span>{% endif %}
-  {% if pinfo.error %}<span class="badge bad" title="{{ pinfo.error }}">settings unreadable</span>{% endif %}
-  {% if not p.missing %}
-  <details class="pop pop-wide pop-float" id="project-settings-pop">
-    <summary class="btn ghost small" title="Project settings">{{ icon('sliders') }} Settings</summary>
-    <form method="post" action="/projects/settings?project={{ pinfo.id | urlencode }}" class="popform">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <strong>{{ pinfo.name }}</strong>
-      <small class="help"><code>{{ pinfo.path }}</code></small>
-      <label for="proj-name">Name{{ field_help('project.name', 'proj-name') }} <input id="proj-name" name="name" value="{{ pinfo.name }}"></label>
-      <label for="proj-files">Files folder{{ field_help('project.files_folder', 'proj-files') }}
-        <input id="proj-files" name="files_folder" value="{{ project_settings.files_folder if project_settings else 'files' }}" autocomplete="off" spellcheck="false">
-        <small class="help">Inside the project. Imports map hard-coded package paths here; <code>.</code> keeps them next to the jobs.</small></label>
-      <label for="proj-profile">Default environment{{ field_help('project.profile', 'proj-profile') }}
-        <select id="proj-profile" name="profile">
-          <option value="">(none)</option>
-          {% for n in profiles %}<option {{ 'selected' if project_settings and project_settings.profile == n }}>{{ n }}</option>{% endfor %}
-        </select>
-        <small class="help">Used for new jobs in this project.</small></label>
-      <small class="help">Saved in <code>d365-project.yaml</code> in the project folder.</small>
-      <div class="row"><button type="submit" class="small">Save</button></div>
-    </form>
-  </details>
-  <button type="button" class="btn ghost small" data-reveal="{{ pinfo.path }}" data-desktop-only hidden title="Show the folder in Finder or Explorer">{{ icon('external') }} Reveal</button>
-  {% if pinfo.source %}<button type="button" class="btn ghost small" hx-get="/projects/confirm-reimport?project={{ pinfo.id | urlencode }}" hx-target="#project-out" title="Import {{ pinfo.source }} again into this folder">{{ icon('refresh') }} Re-import</button>{% endif %}
-  {% endif %}
-  <button type="button" class="btn ghost small" hx-get="/projects/confirm-remove?project={{ pinfo.id | urlencode }}" hx-target="#project-out" title="Remove from the list (files are kept)" aria-label="Remove {{ pinfo.name }} from the list">{{ icon('x') }} Remove</button>
-</div>
-{%- endmacro %}
 {% macro node(f, depth) -%}
 {% set sel = f.ref == folder.ref %}
 {% set open = f.contains(folder) %}
 {% set kids = f.subfolders %}
+{% set label = 'All jobs' if not f.ref else f.name %}
 <li>
   <div class="jf-row{{ ' sel' if sel }}" style="--d: {{ depth }}">
-    {% if kids %}<button type="button" class="jf-tw" data-jf-twisty aria-expanded="{{ 'true' if open else 'false' }}" aria-controls="jf-c-{{ f.key }}" title="Show or hide its folders"><span class="sr-only">Folders in {{ 'all jobs' if not f.ref else f.name }}</span>{{ icon('chevron-right') }}</button>{% else %}<span class="jf-tw" aria-hidden="true"></span>{% endif %}
+    {% if kids %}<button type="button" class="jf-tw" data-jf-twisty aria-expanded="{{ 'true' if open else 'false' }}" aria-controls="jf-c-{{ f.key }}" title="Show or hide its folders"><span class="sr-only">Folders in {{ label }}</span>{{ icon('chevron-right') }}</button>{% else %}<span class="jf-tw" aria-hidden="true"></span>{% endif %}
     <a class="jf-item" href="{{ folder_url(f.ref) }}"{% if sel %} aria-current="page"{% endif %} title="{{ f.path }}">
-      {{ icon('layers' if f.project else 'folder') }}<span class="jf-name">{{ 'All jobs' if not f.ref else f.name }}</span>
-      {% if f.missing %}<span class="badge bad jf-flag" title="The folder is not there any more">missing</span>
+      {{ icon('layers' if f.project else 'folder') }}<span class="jf-name">{{ label }}</span>
+      {% if f.project and f.project.source %}<span class="badge jf-badge" title="Imported from {{ f.project.source }}">SSIS</span>{% endif %}
+      {% if f.project and f.project.error %}<span class="badge bad jf-badge" title="{{ f.project.error }}">settings unreadable</span>{% endif %}
+      {% if f.missing %}<span class="badge bad jf-badge" title="The folder is not there any more">missing</span>
       {% elif f.downloading or f.cloud %}<span class="jf-flag jf-cloud" title="{{ 'This folder is' if f.downloading else 'Some files here are' }} still downloading from the cloud">{{ icon('cloud') }}<span class="sr-only">downloading</span></span>{% endif %}
       <span class="jf-count" title="{{ counts_text(f.jobs, f.flows) }}"><span class="sr-only">, </span>{{ f.total }}</span>
     </a>
+    <details class="pop pop-float jf-menu" hx-boost="false" hx-get="/jobs/folders/menu{{ '?folder=' ~ (f.ref | urlencode) if f.ref else '' }}" hx-trigger="toggle[this.open]" hx-target="find .menu-list" hx-select="unset" hx-swap="innerHTML">
+      <summary class="btn ghost small icon-only jf-cog" title="Folder actions" aria-label="Actions for {{ label }}">{{ icon('settings') }}</summary>
+      <div class="menu-list jf-mlist"><small class="muted jf-mload">Loading&hellip;</small></div>
+    </details>
   </div>
-  {% if pnode and f.ref == pnode.ref and pinfo %}{{ actions(pnode, depth) }}{% elif not f.ref and sel %}
-  <div class="jf-actions" style="--d: {{ depth }}">
-    <button type="button" class="btn ghost small" data-reveal="{{ f.path }}" data-desktop-only hidden title="Show the folder in Finder or Explorer">{{ icon('external') }} Reveal</button>
-  </div>{% endif %}
   {% if kids %}<ul class="jf-sub" role="list" id="jf-c-{{ f.key }}"{% if not open %} hidden{% endif %}>
     {% for c in kids %}{{ node(c, depth + 1) }}{% endfor %}
   </ul>{% endif %}
@@ -74,16 +45,6 @@
           <button type="button" class="secondary small" data-folder-pick data-target="#add-project-path" data-title="Add a project folder">{{ icon('folder') }} Choose folder&hellip;</button></span>
         <small class="help">Its jobs and flows show up in this list. Removing a folder from the list never deletes its files.</small>
         <div class="row"><button type="submit" class="small">{{ icon('plus') }} Add project</button></div>
-      </form>
-    </details>
-    <details class="pop pop-wide pop-float" id="new-folder-pop">
-      <summary class="btn ghost small">{{ icon('folder') }} New folder</summary>
-      <form method="post" action="{{ '/jobs/folders/new?folder=' ~ (folder.ref | urlencode) if folder.ref else '/jobs/folders/new' }}" class="popform">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <label>Folder name <span class="req" aria-hidden="true">*</span>
-          <input name="name" required placeholder="Contoso nightly" aria-label="New folder name" pattern="[A-Za-z0-9][A-Za-z0-9 ._-]*" autocomplete="off">
-          <small class="help">Made inside <strong>{{ 'the jobs folder' if not folder.ref else folder.name }}</strong>; it opens so new jobs land there.</small></label>
-        <div class="row"><button type="submit" class="small">{{ icon('plus') }} Create folder</button></div>
       </form>
     </details>
   </div>

@@ -5,6 +5,9 @@ Folder refs follow job refs: "" is the jobs folder, `a/b` a folder inside it, `@
 a listed project outside it and `@<project>/a/b` a folder inside that. A ref is only
 accepted when it names a folder the tree shows or an existing folder inside one of those
 roots (no `..`, absolute paths, hidden folders or symbolic links).
+
+Each folder in the panel has a menu (`target` says which kind of folder a ref names). Plain
+folders can be renamed, and deleted only while they hold no files at all.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from d365tool import projects
 from d365tool.oscompat import is_dataless
 from d365tool.ui.workspace import (
     JOB_SUFFIXES,
@@ -29,6 +33,9 @@ from d365tool.ui.workspace import (
 
 ROOT_NAME = "Jobs"
 MAX_DIRS = 2000
+MAX_CHECK = 2000  # entries an empty-folder check looks at before giving up
+# Files the operating system leaves in folders; they don't stop an empty folder being deleted.
+OS_LITTER = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
 
 
 class FolderError(ValueError):
@@ -367,3 +374,155 @@ def counts_text(jobs: int, flows: int) -> str:
     if flows:
         parts.append(f"{flows} flow{'' if flows == 1 else 's'}")
     return ", ".join(parts)
+
+
+@dataclass
+class Target:
+    """The folder a panel menu is for."""
+
+    ref: str
+    name: str
+    path: Path
+    kind: str  # "root" (the jobs folder), "project" (a listed project) or "folder"
+    project: dict[str, Any] | None = None
+    missing: bool = False
+
+    @property
+    def key(self) -> str:
+        return Folder(self.ref, self.name, self.path, "", "").key
+
+
+def target(ws: Workspace, raw: str | None) -> Target:
+    """What a folder ref names, for its menu: the jobs folder, a listed project's folder
+    (possibly gone) or a plain folder inside one of those."""
+    ref = norm_ref(raw)
+    group, rel = split_ref(ref)
+    if group and not rel:
+        e = ws.registry.get(group[1:])
+        if e is None:
+            raise FolderError("unknown project")
+        info = projects.describe(e)
+        return Target(ref, e.name, Path(e.path), "project", info, missing=not e.exists)
+    path = locate(ws, ref)
+    if not ref:
+        return Target(ref, "All jobs", path, "root")
+    e = ws.registry.by_path(path)
+    if e is not None:
+        return Target(ref, e.name, path, "project", projects.describe(e))
+    return Target(ref, path.name, path, "folder")
+
+
+def check_name(name: str) -> str:
+    """A folder name: letters, digits, spaces, '.', '_' and '-', not ending in a dot or a
+    space (Windows drops those)."""
+    name = (name or "").strip()
+    if not projects.FOLDER_NAME_RE.match(name) or name.rstrip(". ") != name:
+        raise FolderError("Folder names use letters, digits, spaces, '.', '_' and '-'.")
+    return name
+
+
+def _plain(ws: Workspace, ref: str) -> tuple[Folder, Path]:
+    """A plain folder (not a top folder, a listed project or a folder holding one) and
+    where it is."""
+    ref = norm_ref(ref)
+    group, rel = split_ref(ref)
+    if not rel:
+        raise FolderError("a top folder can't be renamed or deleted here")
+    path = locate(ws, ref)
+    real = path.resolve()
+    for e in ws.projects():
+        if projects.norm(e.path).is_relative_to(real):
+            raise FolderError(f"{path.name} is or holds the listed project {e.name}")
+    return Folder(ref, path.name, path, group, rel), path
+
+
+def rename(ws: Workspace, ref: str, name: str) -> str:
+    """Rename a plain folder where it is; the new folder ref. Nothing inside it changes."""
+    f, path = _plain(ws, ref)
+    name = check_name(name)
+    up = f.parent_ref() or ""
+    new_ref = f"{up}/{name}" if up else name
+    if name == path.name:
+        return new_ref
+    dest = path.with_name(name)
+    if dest.exists() or dest.is_symlink():
+        try:
+            same = dest.samefile(path)  # only the letter case changes
+        except OSError:
+            same = False
+        if not same:
+            raise FolderError(f"{name} already exists")
+    path.rename(dest)
+    return new_ref
+
+
+def removable(path: Path) -> tuple[str | None, list[Path], list[Path]]:
+    """Whether a folder tree can be deleted: (why not, or None; its folders, deepest first;
+    the operating-system litter in them). A job, flow, any other file, a link or a
+    cloud-only item keeps it."""
+    dirs: list[Path] = []
+    litter: list[Path] = []
+    why: str | None = None
+    seen = 0
+
+    def walk(d: Path) -> None:
+        nonlocal why, seen
+        try:
+            entries = list(os.scandir(d))
+        except OSError as e:
+            why = f"Can't read {d.name}: {e.strerror or e}"
+            return
+        for x in entries:
+            seen += 1
+            if seen > MAX_CHECK:
+                why = "It holds too many folders to check"
+                return
+            try:
+                if x.is_symlink():
+                    why = "It holds a link; move or delete it first"
+                elif x.is_dir():
+                    if is_dataless(x.path):
+                        why = "Part of it is still downloading from the cloud"
+                    else:
+                        walk(Path(x.path))
+                elif x.name in OS_LITTER:
+                    litter.append(Path(x.path))
+                elif x.name.lower().endswith(JOB_SUFFIXES):
+                    why = "Move or delete its jobs first"
+                else:
+                    why = "Move or delete the files in it first"
+            except OSError as e:
+                why = f"Can't read {x.name}: {e.strerror or e}"
+            if why:
+                return
+        dirs.append(d)
+
+    if is_dataless(path):
+        why = "It is still downloading from the cloud"
+    else:
+        walk(path)
+    return why, dirs, litter
+
+
+def kept_because(ws: Workspace, ref: str) -> str | None:
+    """Why a folder can't be deleted (None when it can)."""
+    try:
+        _, path = _plain(ws, ref)
+    except FolderError as e:
+        msg = str(e)
+        return msg[:1].upper() + msg[1:]
+    return removable(path)[0]
+
+
+def delete_empty(ws: Workspace, ref: str) -> str:
+    """Delete a plain folder that holds no files (only empty folders and operating-system
+    litter); the ref of the folder above it."""
+    f, path = _plain(ws, ref)
+    why, dirs, litter = removable(path)
+    if why:
+        raise FolderError(f"{path.name} is not empty. {why}.")
+    for p in litter:
+        p.unlink()
+    for d in dirs:
+        d.rmdir()  # refuses a folder that is no longer empty
+    return f.parent_ref() or ""

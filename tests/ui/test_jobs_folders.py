@@ -151,27 +151,194 @@ def test_project_inside_the_jobs_folder_is_a_folder_with_actions(client, tree):
     page = client.get(f"/jobs?project={e.id}").text
     assert current(page) == ["/jobs?folder=TSG"]
     assert client.get(f"/jobs?folder=@{e.id}").status_code == 200
-    actions = page.split('class="jf-actions"', 1)[1].split('<ul class="jf-sub"', 1)[0]
-    assert f"/projects/settings?project={e.id}" in actions
-    assert f"/projects/confirm-remove?project={e.id}" in actions
-    assert f"/projects/confirm-reimport?project={e.id}" in actions
-    assert f'data-reveal="{tree / "TSG"}"' in actions
-    # The actions follow into sub-folders of the project.
-    sub = client.get("/jobs?folder=TSG/Price%20Increase").text
-    assert f"/projects/confirm-remove?project={e.id}" in sub
+    row = nav_row(page, "/jobs?folder=TSG")
+    assert ">SSIS</span>" in row and 'hx-get="/jobs/folders/menu?folder=TSG"' in row
+    menu = items(client, "TSG")
+    assert menu == ["Settings", "Reveal", "Re-import", "New folder here", "Remove from list"]
+    text = client.get("/jobs/folders/menu?folder=TSG").text
+    assert f"/projects/confirm-remove?project={e.id}" in text
+    assert f"/projects/confirm-reimport?project={e.id}" in text
+    assert f'data-reveal="{tree / "TSG"}"' in text and "files are kept" in text
+    form = client.get("/jobs/folders/menu?folder=TSG&panel=settings").text
+    assert f'action="/projects/settings?project={e.id}"' in form
+    assert f'name="csrf" value="{TOKEN}"' in form
+    # The same menu through the project ref.
+    assert items(client, f"@{e.id}")[0] == "Settings"
+    # Its sub-folders are plain folders.
+    assert items(client, "TSG/Price%20Increase")[:3] == ["Reveal", "New folder here", "Rename"]
     assert client.get(f"/projects/confirm-remove?project={e.id}").status_code == 200
     assert client.get(f"/projects/confirm-reimport?project={e.id}").status_code == 200
+
+
+def nav_row(page: str, href: str) -> str:
+    nav = page.split('id="jf-nav"', 1)[1].split("</nav>", 1)[0]
+    m = re.search(
+        r'<div class="jf-row[^"]*"[^>]*>(?:(?!<div class="jf-row).)*?href="'
+        + re.escape(href)
+        + r'".*?</details>',
+        nav,
+        re.S,
+    )
+    assert m, href
+    return m.group(0)
+
+
+def items(client, ref: str) -> list[str]:
+    """The menu items a folder's cog opens, by their first word or two."""
+    text = client.get(f"/jobs/folders/menu?folder={ref}").text
+    out = []
+    for label in re.findall(r'role="menuitem"[^>]*>\s*<svg.*?</svg>\s*([^<&]+)', text, re.S):
+        label = label.strip()
+        for short in ("Reveal", "Re-import"):
+            if label.startswith(short):
+                label = short
+        out.append(label)
+    return out
+
+
+def test_every_folder_has_a_cog_menu(client, tree, outside):
+    page = client.get("/jobs?folder=TSG").text
+    nav = page.split('id="jf-nav"', 1)[1].split("</nav>", 1)[0]
+    rows = nav.count('class="jf-row')
+    assert rows >= 7 and nav.count('class="pop pop-float jf-menu"') == rows
+    assert nav.count("#settings") == rows and 'aria-label="Actions for All jobs"' in nav
+    assert "jf-actions" not in page
+    root = nav_row(page, "/jobs")
+    assert 'hx-get="/jobs/folders/menu"' in root and 'hx-trigger="toggle[this.open]"' in root
+    assert 'hx-select="unset"' in root and 'hx-boost="false"' in root
+    assert items(client, "") == ["Reveal", "New folder here"]
+    assert items(client, "TSG") == ["Reveal", "New folder here", "Rename", "Delete folder"]
+    assert items(client, f"@{outside.id}") == [
+        "Settings",
+        "Reveal",
+        "New folder here",
+        "Remove from list",
+    ]
+    assert items(client, f"@{outside.id}/Monthly")[2] == "Rename"
+    # A listed project whose folder is gone can only be removed from the list.
+    gone = Path(outside.path)
+    for p in sorted(gone.rglob("*"), reverse=True):
+        p.unlink() if p.is_file() else p.rmdir()
+    gone.rmdir()
+    assert items(client, f"@{outside.id}") == ["Remove from list"]
+    bad = client.get("/jobs/folders/menu?folder=../x")
+    assert "msg err" in bad.text and "menuitem" not in bad.text
+    # Panels only for the folders they suit.
+    assert "Create folder" in client.get("/jobs/folders/menu?panel=new").text
+    assert (
+        "/projects/settings" not in client.get("/jobs/folders/menu?folder=TSG&panel=settings").text
+    )
+    assert "Rename" not in client.get("/jobs/folders/menu?panel=rename").text
+
+
+def test_rename_a_folder(client, tree, outside):
+    form = client.get("/jobs/folders/menu?folder=TSG/Price%20Increase&panel=rename").text
+    assert 'action="/jobs/folders/rename?folder=TSG/Price%20Increase"' in form
+    assert 'value="Price Increase"' in form and f'name="csrf" value="{TOKEN}"' in form
+    r = client.post(
+        "/jobs/folders/rename?folder=TSG/Price%20Increase", data={"name": "Prices"}, headers=HX
+    )
+    assert r.status_code == 204 and r.headers["hx-redirect"] == "/jobs?folder=TSG/Prices"
+    assert (tree / "TSG" / "Prices" / "Wave 2" / "late.yaml").exists()
+    assert not (tree / "TSG" / "Price Increase").exists()
+    r = client.post(
+        f"/jobs/folders/rename?folder=@{outside.id}/Monthly",
+        data={"name": "Monthly runs"},
+        headers=HX,
+    )
+    assert r.status_code == 204
+    assert r.headers["hx-redirect"] == f"/jobs?folder=@{outside.id}/Monthly%20runs"
+    assert (Path(outside.path) / "Monthly runs" / "orders.yaml").exists()
+
+
+def test_rename_refuses_clashes_bad_names_and_escapes(client, tree, outside):
+    for name in ("Archive", "../up", ".hidden", "a/b", "trailing.", ""):
+        r = client.post("/jobs/folders/rename?folder=TSG", data={"name": name}, headers=HX)
+        assert r.status_code == 400, name
+        assert 'class="msg err"' in r.text, name
+    assert (tree / "TSG").is_dir() and (tree / "Archive" / "old.yaml").exists()
+    for ref in ("", "../x", "TSG/../..", "/etc", "@nope/x", f"@{outside.id}", ".git"):
+        r = client.post(
+            "/jobs/folders/rename", params={"folder": ref}, data={"name": "Moved"}, headers=HX
+        )
+        assert r.status_code == 400, ref
+    assert not (tree / "Moved").exists() and not (tree.parent / "Moved").exists()
+    # A listed project inside the jobs folder, or a folder holding one, keeps its name.
+    projects.Registry().add(tree / "TSG" / "Price Increase")
+    for ref in ("TSG", "TSG/Price Increase"):
+        r = client.post(
+            "/jobs/folders/rename", params={"folder": ref}, data={"name": "Moved"}, headers=HX
+        )
+        assert r.status_code == 400 and "listed project" in r.text, ref
+    assert client.post("/jobs/folders/rename?folder=Archive", data={"name": "x"}).status_code == 403
+
+
+def test_delete_only_empty_folders(client, tree, outside):
+    (tree / "Archive" / "Empty" / "Deeper").mkdir(parents=True)
+    (tree / "Archive" / "Empty" / ".DS_Store").write_text("", encoding="utf-8")
+    text = client.get("/jobs/folders/menu?folder=Archive/Empty").text
+    assert 'hx-get="/jobs/folders/confirm-delete?folder=Archive/Empty"' in text
+    assert 'aria-disabled="true"' not in text
+    confirm = client.get("/jobs/folders/confirm-delete?folder=Archive/Empty", headers=HX).text
+    assert (
+        'role="alertdialog"' in confirm and "/jobs/folders/delete?folder=Archive%2FEmpty" in confirm
+    )
+    r = client.post("/jobs/folders/delete?folder=Archive/Empty", headers=HX)
+    assert r.status_code == 204 and r.headers["hx-redirect"] == "/jobs?folder=Archive"
+    assert not (tree / "Archive" / "Empty").exists() and (tree / "Archive" / "old.yaml").exists()
+    # A folder with jobs, or with any other file, is kept: the item is disabled and the
+    # server refuses too.
+    text = client.get("/jobs/folders/menu?folder=Archive").text
+    assert 'aria-disabled="true"' in text and "Move or delete its jobs first" in text
+    assert "confirm-delete" not in text
+    write(tree, "Archive/Notes/readme.txt", "keep me\n")
+    text = client.get("/jobs/folders/menu?folder=Archive/Notes").text
+    assert 'aria-disabled="true"' in text and "files in it" in text
+    write(tree, "Archive/Versions/.history/v1.yaml", "job: v1\n")
+    for ref in ("Archive", "Archive/Notes", "Archive/Versions", "TSG"):
+        assert "msg err" in client.get("/jobs/folders/confirm-delete", params={"folder": ref}).text
+        r = client.post("/jobs/folders/delete", params={"folder": ref}, headers=HX)
+        assert r.status_code == 204 and "error=" in r.headers["hx-redirect"], ref
+    assert (tree / "Archive" / "Notes" / "readme.txt").exists()
+    assert (tree / "Archive" / "Versions" / ".history" / "v1.yaml").exists()
+    assert (tree / "TSG" / "tsg-load.yaml").exists()
+    # Tops, projects and escaping refs are never deleted.
+    (tree.parent / "victim").mkdir()
+    for ref in ("", f"@{outside.id}", "../victim", "/tmp", "@nope/x"):
+        r = client.post("/jobs/folders/delete", params={"folder": ref}, headers=HX)
+        assert "error=" in r.headers["hx-redirect"], ref
+    assert (tree.parent / "victim").is_dir() and Path(outside.path).is_dir()
+    empty = Path(outside.path) / "Later"
+    empty.mkdir()
+    projects.Registry().add(empty)
+    r = client.post(f"/jobs/folders/delete?folder=@{outside.id}/Later", headers=HX)
+    assert "error=" in r.headers["hx-redirect"] and empty.is_dir()
+    assert client.post("/jobs/folders/delete?folder=Archive/Notes").status_code == 403
+
+
+def test_new_folder_inside_a_project(client, tree, outside):
+    form = client.get(f"/jobs/folders/menu?folder=@{outside.id}/Monthly&panel=new").text
+    assert f'action="/jobs/folders/new?folder=%40{outside.id}/Monthly"' in form
+    assert f'name="csrf" value="{TOKEN}"' in form
+    r = client.post(
+        f"/jobs/folders/new?folder=@{outside.id}/Monthly", data={"name": "2027"}, headers=HX
+    )
+    assert r.status_code == 204
+    assert r.headers["hx-redirect"] == f"/jobs?folder=@{outside.id}/Monthly/2027"
+    assert (Path(outside.path) / "Monthly" / "2027").is_dir()
+    r = client.post(f"/jobs/folders/new?folder=@{outside.id}", data={"name": "Weekly"}, headers=HX)
+    assert r.status_code == 204 and (Path(outside.path) / "Weekly").is_dir()
+    r = client.post(f"/jobs/folders/new?folder=@{outside.id}/../x", data={"name": "y"}, headers=HX)
+    assert r.status_code == 400
 
 
 def test_popovers_are_wide(client, tree, outside):
     page = client.get(f"/jobs?folder=@{outside.id}").text
     for pid in (
-        "project-settings-pop",
         "bundle-pop",
         "new-job-pop",
         "new-flow-pop",
         "add-folder-pop",
-        "new-folder-pop",
     ):
         m = re.search(r'<details class="([^"]+)" id="' + pid + '"', page)
         assert m and "pop-wide" in m.group(1) and "pop-float" in m.group(1), pid

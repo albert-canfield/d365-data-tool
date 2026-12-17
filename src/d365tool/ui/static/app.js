@@ -575,19 +575,45 @@
   });
 })();
 
-/* Jobs page folders: expand and collapse groups, the narrow-screen folder button, focus
-   kept where it was after a folder opens, and floating pops that close on Escape or a click
-   elsewhere. */
+/* Jobs page folders: expand and collapse folders (remembered for the tab while folders
+   open), the narrow-screen folder button, focus kept where it was after a folder opens,
+   the folders' cog menus, and floating pops that close on Escape or a click elsewhere. */
 (function () {
   var refocus = null;
+  var KEY = "jf-expanded";
+  function expanded() {
+    try { return JSON.parse(sessionStorage.getItem(KEY) || "{}") || {}; } catch (e) { return {}; }
+  }
+  function remember(id, open) {
+    var all = expanded();
+    if (open) all[id] = 1; else delete all[id];
+    try { sessionStorage.setItem(KEY, JSON.stringify(all)); } catch (e) { /* private window */ }
+  }
+  function setOpen(t, open) {
+    var list = document.getElementById(t.getAttribute("aria-controls"));
+    t.setAttribute("aria-expanded", open ? "true" : "false");
+    if (list) list.hidden = !open;
+  }
+  function restore() {
+    var all = expanded();
+    Array.prototype.forEach.call(document.querySelectorAll("#jf-nav [data-jf-twisty]"), function (t) {
+      if (all[t.getAttribute("aria-controls")]) setOpen(t, true);
+    });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", restore);
+  else restore();
   document.addEventListener("click", function (ev) {
     var t = ev.target.closest && ev.target.closest("[data-jf-twisty]");
     if (t) {
-      var list = document.getElementById(t.getAttribute("aria-controls"));
       var open = t.getAttribute("aria-expanded") !== "true";
-      t.setAttribute("aria-expanded", open ? "true" : "false");
-      if (list) list.hidden = !open;
+      setOpen(t, open);
+      remember(t.getAttribute("aria-controls"), open);
       return;
+    }
+    var c = ev.target.closest && ev.target.closest("details.jf-menu [data-jf-close]");
+    if (c) {
+      var m = c.closest("details.jf-menu");
+      setTimeout(function () { m.open = false; }, 0);
     }
     var nb = ev.target.closest && ev.target.closest("[data-jf-nav-toggle]");
     if (nb) {
@@ -615,7 +641,17 @@
     var a = document.activeElement;
     refocus = a && a.closest && a.closest("#jf-nav") ? "nav" : a && a.id ? a.id : "here";
   });
+  /* a cog menu's items or form arrived: place it again (its size changed) and focus it */
+  document.addEventListener("htmx:afterSwap", function (ev) {
+    var box = ev.detail && ev.detail.target;
+    var m = box && box.closest && box.closest("details.jf-menu[open]");
+    if (!m || !box.classList.contains("menu-list")) return;
+    window.dispatchEvent(new Event("resize"));
+    var el = box.querySelector("[data-jf-panel] input:not([type=hidden]), [data-jf-panel] select, .menu-link:not([hidden]):not([aria-disabled=true])");
+    if (el) el.focus({ preventScroll: true });
+  });
   document.addEventListener("htmx:afterSettle", function (ev) {
+    if (document.getElementById("jf-nav")) restore();
     if (!refocus || !document.getElementById("jobs-page")) return;
     var el = refocus === "nav" ? document.querySelector("#jf-nav [aria-current]")
       : document.getElementById(refocus) || document.getElementById("jf-here");
