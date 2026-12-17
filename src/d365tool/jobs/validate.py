@@ -61,6 +61,7 @@ from d365tool.jobs.runner import (
     job_identifiers,
     q,
 )
+from d365tool.jobs.sqlcheck import star_set_mismatches
 from d365tool.jobs.sqlfuncs import connect
 from d365tool.jobs.steps import StepError, compile_step, execute_step, row_count_vars
 from d365tool.jobs.transforms import transform_inputs
@@ -471,6 +472,8 @@ def check_structure(
                     extra = [c for c in src.columns if c.lower() not in low]
                     if extra:
                         warn(f"source {name}", f"declared columns not fetched: {', '.join(extra)}")
+                    # The run stages them in the declared order.
+                    cols = dvsource.declared_order(cols, src.columns)
                 if src.key_filter:
                     kf = src.key_filter
                     up = known.get(kf.from_.lower())
@@ -497,6 +500,9 @@ def check_structure(
                 if s.sql is not None:
                     con.execute(f"DROP TABLE IF EXISTS {q(s.name)}")
                     con.execute(f"CREATE TABLE {q(s.name)} AS {s.sql}", params)
+                    unknown = {t for t, c in known.items() if c is None}
+                    for m in star_set_mismatches(s.sql, con, params, unknown):
+                        warn(where, m.message())
                 else:
                     execute_step(con, s, params, base_dir=base, columns=columns, run_scripts=False)
                 for o in s.outputs():
@@ -569,6 +575,12 @@ def check_structure(
                 )
             if isinstance(d, EmailDestination) and d.enabled:
                 _check_connection(d.connection, "smtp", lambda m, w=where: err(w, m))
+            review = getattr(d, "review_columns", None)
+            if review and cols is not None:
+                have = {c.lower() for c in cols}
+                gone = [c for c in review if c.lower() not in have]
+                if gone:
+                    warn(where, f"review_columns not in '{d.from_}': {', '.join(gone)}")
             if isinstance(d, ODataDestination) and d.etag_column and cols is not None:
                 if d.etag_column.lower() not in {c.lower() for c in cols}:
                     err(where, f"etag_column '{d.etag_column}' not in '{d.from_}'")

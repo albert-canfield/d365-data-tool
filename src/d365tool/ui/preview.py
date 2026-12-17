@@ -380,4 +380,5 @@ async def fetch_dataverse_rows(
         columns += [
             c for c in dvsource.all_attribute_columns(records) if c.name.lower() not in known
         ]
+    columns = dvsource.order_columns(columns, src.columns)
     return [c.name for c in columns], [dvsource.record_row(r, columns) for r in records[:limit]]

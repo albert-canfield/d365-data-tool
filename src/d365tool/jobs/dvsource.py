@@ -113,6 +113,22 @@ def prepare_fetch(
     return root, FetchShape(entity.get("name", "").lower(), unique, all_attrs)
 
 
+def declared_order(names: list[str], declared: Iterable[str]) -> list[str]:
+    """`names` in the order of the job's `columns:` (matched ignoring case); names it
+    doesn't list follow, in their own order. Set operations and `*` take a staged table's
+    columns by position, so the order the job states is the one the table gets."""
+    by_low = {n.lower(): n for n in names}
+    first = [by_low[d.lower()] for d in dict.fromkeys(declared) if d.lower() in by_low]
+    taken = {n.lower() for n in first}
+    return first + [n for n in names if n.lower() not in taken]
+
+
+def order_columns(columns: list[FetchColumn], declared: Iterable[str]) -> list[FetchColumn]:
+    """`declared_order` for fetch columns."""
+    by_name = {c.name: c for c in columns}
+    return [by_name[n] for n in declared_order([c.name for c in columns], declared)]
+
+
 def add_in_filter(root: ET.Element, attribute: str, values: list[str]) -> str:
     """FetchXML text with `attribute in (values)` ANDed onto the root entity's filter."""
     tree = ET.fromstring(ET.tostring(root, encoding="unicode"))

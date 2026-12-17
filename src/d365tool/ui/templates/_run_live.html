@@ -57,6 +57,24 @@
 </div>
 {% endif %}
 
+{% if row_usage %}
+<div class="card">
+  <h2 class="flush">Rows not used <small class="muted">{% if unused_flagged %}{{ unused_flagged }} source{{ '' if unused_flagged == 1 else 's' }} flagged{% else %}rows of each source that reached a destination's input{% endif %}</small></h2>
+  {% if unused_flagged %}<p class="warn-text">{{ icon('alert') }} Rows were read but did not reach any output. Check the steps that read these sources; a lookup or reference source can say <code>expect_unused: true</code>.</p>{% endif %}
+  <div class="tablewrap"><table data-sortable>
+    <thead><tr><th>Source</th><th class="num">Rows read</th><th class="num">Reached an output</th><th class="num">Not used</th><th>Traced by</th><th>Note</th></tr></thead>
+    <tbody>{% for e in row_usage %}<tr>
+      <td>{{ e.source }}{% if e.flagged %} <span class="badge warn">flagged</span>{% endif %}</td>
+      <td class="num">{{ e.read }}</td>
+      <td class="num">{{ '' if e.reached is none else e.reached }}</td>
+      <td class="num{{ ' warn-text' if e.flagged }}">{{ '' if e.unused is none else e.unused }}</td>
+      <td>{% if e.key %}<code>{{ e.key }}</code>{% endif %}</td>
+      <td class="muted">{% if e.expect_unused %}expected (expect_unused){% else %}{{ e.note }}{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endif %}
+
 {% if report and report.dry_reason == 'read_only' %}
 <div class="msg warn ro-notice">{{ icon('lock') }} {{ (report.read_only or [profile]) | join(', ') }} {{ 'is' if (report.read_only or [1]) | length == 1 else 'are' }} read-only, so this ran as a dry run. Nothing was written.</div>
 {% endif %}

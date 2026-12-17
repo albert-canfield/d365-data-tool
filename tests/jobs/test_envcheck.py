@@ -186,7 +186,8 @@ def test_compare_reports_drift_beyond_the_profile_line(pair):
         "differs from UAT/accounts.yaml beyond the job's profile line"
     )
     assert (
-        "PROD: - {name: load, entity: account, from: clean, action: upsert" in drift["accounts.yaml"]
+        "PROD: - {name: load, entity: account, from: clean, action: upsert"
+        in drift["accounts.yaml"]
     )
     assert (
         "UAT: - {name: load, entity: account, from: clean, action: create" in drift["accounts.yaml"]

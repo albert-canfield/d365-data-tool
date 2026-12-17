@@ -7,6 +7,7 @@ Each destination's rows go to `<folder>/<job> - <destination>.csv` (a dry run's 
 - `table`: the target table (entity);
 - the match key column(s): the primary key (for creates a placeholder id, so chained
   destinations can refer to it) and alternate-key / match-field values;
+- context columns (`review_columns`): input values shown for the reviewer, not written;
 - every mapped column with the value that would be sent, after coercion: lookups as
   `entityset(id)`, choices as their value plus `<column>_label` when the input held a label;
 - with the before values (`compare`, dry runs): a `<column> (was)` column before each mapped
@@ -43,6 +44,8 @@ CHANGED = "changed"
 WAS = " (was)"
 NAME_SUFFIX = "_name"
 LABEL_SUFFIX = "_label"
+# A context column (`review_columns`) whose name a written column already has.
+INPUT = " (input)"
 RESULT = "result"
 ERROR = "error"
 # Outcomes of a sent row that are not a success; anything else written is `ok`.
@@ -145,13 +148,24 @@ class ChangeFile:
         input_columns: list[str],
         sent: bool = False,
         compared: bool = False,
+        context: list[str] | None = None,
     ) -> None:
         self.table = table
         self.sent = sent
         self.keys = list(dict.fromkeys(keys))
+        # Input columns shown for context after the key (`review_columns`), not written:
+        # (header, input column); a name the change file already uses gets " (input)".
+        low_in = {c.lower(): c for c in input_columns}
+        taken = {c.lower() for c in ["action", "table", *self.keys, *columns]}
+        self.context: list[tuple[str, str]] = []
+        for c in dict.fromkeys(context or []):
+            head = c if c.lower() not in taken else f"{c}{INPUT}"
+            taken.add(head.lower())
+            self.context.append((head, low_in.get(c.lower(), c)))
         tail = [CHANGED] if compared else []
         tail += [NOTE, RESULT, ERROR] if sent else [NOTE]
-        self.changes = _Sheet(path, ["action", "table", *self.keys], tail)
+        head = ["action", "table", *self.keys, *(h for h, _ in self.context)]
+        self.changes = _Sheet(path, head, tail)
         self.changes.expect([c for c in columns if c not in self.keys])
         self.rejected = _Sheet(rejected, ["action", "table", "row"], ["code", "reason"])
         self.rejected.expect([c for c in input_columns if c not in ("code", "reason")])
@@ -163,11 +177,16 @@ class ChangeFile:
         notes: list[str],
         result: str | None = None,
         error: Any = None,
+        source: dict[str, Any] | None = None,
     ) -> None:
+        """`source`: the input row, for the context columns."""
         notes = list(notes)
         if "placeholder id" not in notes and any(is_placeholder(v) for v in values.values()):
             notes.append("uses placeholder id")
         row = {"action": action, "table": self.table, **values}
+        if source is not None:
+            for head, col in self.context:
+                row[head] = source.get(col)
         row[NOTE] = "; ".join(dict.fromkeys(n for n in notes if n))
         if self.sent:
             row[RESULT] = result
@@ -264,6 +283,7 @@ class DataverseChanges(ChangeFile):
         compare: dict[str, Any] | None = None,
         sets: dict[str, str] | None = None,
         primary_name: str | None = None,
+        context: list[str] | None = None,
     ) -> None:
         self.primary_id = primary_id.lower()
         # Choice (option set, two-option) attributes: their input may be a label.
@@ -292,6 +312,7 @@ class DataverseChanges(ChangeFile):
             input_columns=input_columns,
             sent=sent,
             compared=compare is not None,
+            context=context,
         )
 
     def _source(self, row: dict[str, Any], attr: str) -> Any:
@@ -327,7 +348,7 @@ class DataverseChanges(ChangeFile):
             if res == "unchanged":
                 if self.compare is not None:
                     self.unchanged_rows += 1
-                self.change("none", {self.primary_id: rid}, ["unchanged"], "unchanged")
+                self.change("none", {self.primary_id: rid}, ["unchanged"], "unchanged", source=row)
                 continue
             if res in ("invalid", "skipped", "error", "failed") and not (self.sent and rec):
                 self.reject(res, k + 1, row, code, msg)
@@ -369,10 +390,10 @@ class DataverseChanges(ChangeFile):
             if rec.get("also_ids"):
                 notes.append("also " + ", ".join(rec["also_ids"]))
             if not self.sent:
-                self.change(action, out, notes)
+                self.change(action, out, notes, source=row)
                 continue
             error = f"{code}: {msg}" if code and msg else msg or code
-            self.change(action, out, notes, sent_result(res), error)
+            self.change(action, out, notes, sent_result(res), error, source=row)
 
     def _compare(
         self,
@@ -425,13 +446,13 @@ class ODataChanges(ChangeFile):
             values = dict(getattr(res, "values", None) or {})
             values.pop("__create__", None)
             if res.result.startswith("would_") and not self.sent:
-                self.change(res.result.removeprefix("would_"), values, [])
+                self.change(res.result.removeprefix("would_"), values, [], source=row)
             elif res.result == "invalid" or (res.result == "failed" and not values):
                 self.reject(res.result, k + 1, row, None, res.error)
             elif self.sent and values:
                 notes = [f"key {res.key}"] if res.result == "created" and res.key else []
                 result = "not_sent" if res.result.startswith("would_") else res.result
-                self.change(self.action, values, notes, sent_result(result), res.error)
+                self.change(self.action, values, notes, sent_result(result), res.error, source=row)
 
 
 def _is_number(s: str) -> bool:

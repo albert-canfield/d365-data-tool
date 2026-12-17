@@ -5,10 +5,12 @@ mode), so it costs little memory however many rows there are:
 
 - **Summary**: the run, job (or flow), environment and profile, dry or real, when it
   started, then one line per destination (job and destination, table, sheet, planned
-  counts by action, changed / unchanged / rejected rows, change files);
-- **one sheet per destination**, named after its table: `action`, the key column(s), then
-  for every column `<column> (was)` and `<column> (will be)` side by side, then `changed`
-  and `note` (a real run's also `result` and `error`). A value that changes is shaded.
+  counts by action, changed / unchanged / rejected rows, change files), then "Rows not
+  used": per source, the rows read and how many reached an output (`jobs.rowusage`);
+- **one sheet per destination**, named after its table: `action`, the key column(s), its
+  context columns (`review_columns`), then for every column `<column> (was)` and
+  `<column> (will be)` side by side, then `changed` and `note` (a real run's also
+  `result` and `error`). A value that changes is shaded.
   Past `MAX_SHEET_ROWS` rows a destination continues on `<table> (2)` and so on;
 - **Rejected**: the rows that would not be sent, with the reason, when there are any.
 
@@ -65,6 +67,8 @@ class Part:
     change_file: Path | None = None
     rejected_file: Path | None = None
     keys: list[str] = field(default_factory=list)
+    # Context columns (`review_columns`): input values shown after the key.
+    context: list[str] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)
     rows: int = 0
     rejected: int = 0
@@ -90,6 +94,9 @@ class Run:
     started_at: float | None = None
     # Why a real run would be refused (`envguard`): shown first on the Summary sheet.
     environment_errors: list[str] = field(default_factory=list)
+    # Per source, the rows that reached no output (`JobReport.row_usage`); a flow's source
+    # names start with their task.
+    row_usage: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def mode(self) -> str:
@@ -131,6 +138,7 @@ def parts_of(report: dict[str, Any], task: str = "") -> list[Part]:
                 change_file=_kept(log_dir, d.get("change_file")),
                 rejected_file=_kept(log_dir, d.get("rejected_file")),
                 keys=list(d.get("change_keys") or []),
+                context=list(d.get("change_context") or []),
                 counts={k: int(v) for k, v in (d.get("counts") or {}).items() if v},
                 rows=int(d.get("change_rows") or 0),
                 rejected=int(d.get("rejected_rows") or 0),
@@ -154,7 +162,29 @@ def run_of(report: dict[str, Any]) -> Run:
         local_only=bool(report.get("local_only")),
         started_at=report.get("started_at"),
         environment_errors=[str(x) for x in report.get("environment_errors") or []],
+        row_usage=dict(report.get("row_usage") or {}),
     )
+
+
+USAGE_HEAD = ["Source", "Rows read", "Reached an output", "Not used", "Note"]
+
+
+def usage_rows(usage: dict[str, dict[str, Any]]) -> list[list[Any]]:
+    """The "Rows not used" lines: one per source that reached a destination's input or
+    was measured, flagged ones first."""
+    out = []
+    for name, e in usage.items():
+        if e.get("note") == "no destination reads it":
+            continue
+        if e.get("flagged"):
+            note = "Warning: check the steps that read it"
+        elif e.get("expect_unused"):
+            note = "expected (expect_unused)"
+        else:
+            note = e.get("note") or ""
+        row = [name, e.get("read"), e.get("reached"), e.get("unused"), note]
+        out.append((not e.get("flagged"), row))
+    return [row for _, row in sorted(out, key=lambda x: x[0])]
 
 
 class _Names:
@@ -183,10 +213,12 @@ def _when(ts: float | None) -> str:
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else ""
 
 
-def _layout(header: list[str], keys: list[str]) -> tuple[list[str], list[str], list[str]]:
-    """(key columns, value columns, tail columns) of a change file."""
+def _layout(
+    header: list[str], keys: list[str], context: list[str] | None = None
+) -> tuple[list[str], list[str], list[str]]:
+    """(key and context columns, value columns, tail columns) of a change file."""
     cols = set(header)
-    keys = [k for k in keys if k in cols]
+    keys = [k for k in [*keys, *(context or [])] if k in cols]
     skip = {"action", "table", *keys, *_TAIL}
     extras = {
         c
@@ -349,7 +381,38 @@ class Review:
         ws.append(cells)
         for row in rows:
             ws.append(row)
-        return {"facts": [[k, v] for k, v in facts], "columns": head, "rows": rows}
+        usage = usage_rows(r.row_usage)
+        if usage:
+            ws.append([])
+            title = WriteOnlyCell(ws, value="Rows not used")
+            title.font = Font(bold=True)
+            ws.append([title])
+            cells = []
+            for h in USAGE_HEAD:
+                c = WriteOnlyCell(ws, value=h)
+                c.font = Font(bold=True)
+                cells.append(c)
+            ws.append(cells)
+            for row in usage:
+                if r.row_usage.get(row[0], {}).get("flagged"):
+                    marked = []
+                    for v in row:
+                        c = WriteOnlyCell(ws, value=v)
+                        c.font = Font(bold=True, color="C00000")
+                        marked.append(c)
+                    ws.append(marked)
+                else:
+                    ws.append(row)
+        return {
+            "facts": [[k, v] for k, v in facts],
+            "columns": head,
+            "rows": rows,
+            "unused": {
+                "columns": USAGE_HEAD,
+                "rows": usage,
+                "flagged": [n for n, e in r.row_usage.items() if e.get("flagged")],
+            },
+        }
 
     def _part(self, book: _Book, p: Part) -> dict[str, Any]:
         from openpyxl.cell import WriteOnlyCell
@@ -374,7 +437,7 @@ class Review:
         with p.change_file.open(encoding="utf-8", newline="") as fh:
             reader = csv.reader(fh)
             header = next(reader, [])
-            keys, fields, tail = _layout(header, p.keys)
+            keys, fields, tail = _layout(header, p.keys, p.context)
             idx = {c: i for i, c in enumerate(header)}
             columns = ["action", *keys]
             for f in fields:
@@ -502,8 +565,10 @@ def write_flow_review(
     env = ""
     profiles: list[str] = []
     mismatch: list[str] = []
+    usage: dict[str, dict[str, Any]] = {}
     for task, rep in jobs:
         parts += parts_of(rep, task)
+        usage.update({f"{task}: {k}": v for k, v in (rep.get("row_usage") or {}).items()})
         mismatch += [f"task {task}: {m}" for m in rep.get("environment_errors") or []]
         env = env or str(rep.get("environment_url") or "")
         if rep.get("profile") and rep["profile"] not in profiles:
@@ -520,6 +585,7 @@ def write_flow_review(
         local_only=bool(flow.get("local_only")),
         started_at=flow.get("started_at"),
         environment_errors=mismatch,
+        row_usage=usage,
     )
     return Review(run, parts, **kw).write(path)
 

@@ -239,6 +239,15 @@ def _checks_field() -> Any:
     )
 
 
+def _expect_unused_field() -> Any:
+    return Field(
+        False,
+        description="Not every row is meant to reach a destination (a lookup or reference "
+        "table, e.g. a full product list or a rules file): the run doesn't flag its rows "
+        "that reach no output (see the job's `unused_rows`).",
+    )
+
+
 class CsvSource(_Model):
     type: Literal["csv"]
     path: str | None = Field(None, description="The file to read.")
@@ -275,6 +284,7 @@ class CsvSource(_Model):
     compression: Compression | None = _compression_field()
     member: str | None = _member_field()
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @model_validator(mode="after")
     def _where(self) -> CsvSource:
@@ -311,6 +321,7 @@ class XlsxSource(_Model):
     compression: Compression | None = _compression_field()
     member: str | None = _member_field()
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @model_validator(mode="after")
     def _where(self) -> XlsxSource:
@@ -335,6 +346,7 @@ class ParquetSource(_Model):
     compression: Compression | None = _compression_field()
     member: str | None = _member_field()
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @model_validator(mode="after")
     def _where(self) -> ParquetSource:
@@ -373,6 +385,7 @@ class JsonSource(_Model):
     compression: Compression | None = _compression_field()
     member: str | None = _member_field()
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @model_validator(mode="after")
     def _where(self) -> JsonSource:
@@ -409,6 +422,7 @@ class XmlSource(_Model):
     compression: Compression | None = _compression_field()
     member: str | None = _member_field()
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @model_validator(mode="after")
     def _where(self) -> XmlSource:
@@ -528,6 +542,7 @@ class HttpSource(_Model):
         default_factory=list, description="Columns to keep; empty: every key seen."
     )
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
 
 class DataverseChangesSource(_Model):
@@ -551,6 +566,7 @@ class DataverseChangesSource(_Model):
         description="The stored token has expired: read everything again (full) or fail.",
     )
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @field_validator("entity")
     @classmethod
@@ -586,6 +602,7 @@ class DataverseAuditSource(_Model):
     concurrency: int = Field(4, ge=1, le=16, description="Parallel detail requests.")
     columns: list[str] = Field(default_factory=list)
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @field_validator("entity")
     @classmethod
@@ -611,6 +628,7 @@ class DataverseMetadataSource(_Model):
     )
     columns: list[str] = Field(default_factory=list)
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @model_validator(mode="after")
     def _needs_entities(self) -> DataverseMetadataSource:
@@ -648,6 +666,7 @@ class DataverseFilesSource(_Model):
     overwrite: bool = Field(True, description="Replace files that already exist at the target.")
     concurrency: int = Field(4, ge=1, le=16, description="Files downloaded in parallel.")
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @field_validator("entity")
     @classmethod
@@ -699,6 +718,7 @@ class SqlServerSource(SqlConnection):
     )
     columns: list[str] = Field(default_factory=list)
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
 
 DB_TYPES = ("postgres", "mysql", "oracle")
@@ -748,6 +768,7 @@ class DbSource(DbConnection):
     )
     columns: list[str] = Field(default_factory=list)
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
 
 class KeyFilter(_Model):
@@ -773,6 +794,7 @@ class DataverseSource(_Model):
     key_filter: KeyFilter | None = None
     columns: list[str] = Field(default_factory=list)
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @model_validator(mode="after")
     def _one_query(self) -> DataverseSource:
@@ -810,6 +832,7 @@ class ODataSource(_Model):
     )
     columns: list[str] = Field(default_factory=list)
     checks: list[Check] = _checks_field()
+    expect_unused: bool = _expect_unused_field()
 
     @model_validator(mode="after")
     def _one_query(self) -> ODataSource:
@@ -1146,6 +1169,15 @@ class Verify(_Model):
     severity: Literal["error", "warn"] = "error"
 
 
+def _review_columns_field() -> Any:
+    return Field(
+        default_factory=list,
+        description="Input columns shown for context in the change file and the review "
+        "workbook, next to the key and before the was / will-be values (e.g. a product "
+        "code or a customer number); they are not written.",
+    )
+
+
 class DataverseDestination(_Model):
     type: Literal["dataverse"] = "dataverse"
     name: Name | None = None
@@ -1191,6 +1223,7 @@ class DataverseDestination(_Model):
     verify: Verify | None = Field(
         None, description="After writing, read back and compare (see Verify)."
     )
+    review_columns: list[str] = _review_columns_field()
     notes: list[str] = Field(default_factory=list)
     todo: list[str] = Field(default_factory=list)
 
@@ -1537,6 +1570,7 @@ class ODataDestination(_Model):
         "(default: the etag read just before the write, or *).",
     )
     errors: Errors = Field(default_factory=Errors)
+    review_columns: list[str] = _review_columns_field()
     notes: list[str] = Field(default_factory=list)
     todo: list[str] = Field(default_factory=list)
 
@@ -1729,6 +1763,21 @@ class Job(_Model):
     resilience: Resilience = Field(
         default_factory=Resilience,
         description="Retries, outage waits and the stall warning of a run; see Resilience.",
+    )
+    unused_rows: Literal["warn", "error", "ignore"] = Field(
+        "warn",
+        description="After every run (dry or real), each source's rows are traced to the "
+        "destinations' input tables by their id: a source whose rows were read but reached "
+        "no output is a warning (`error`: the run fails, so a dry run doesn't go on to a "
+        "real one; `ignore`: not checked). Sources with `expect_unused: true` are not "
+        "flagged.",
+    )
+    unused_rows_share: float = Field(
+        1.0,
+        gt=0,
+        le=1,
+        description="Flag a source when at least this share of the rows it read reached "
+        "no output (1: only when none did; 0.5: when half or more didn't).",
     )
 
     @model_validator(mode="before")

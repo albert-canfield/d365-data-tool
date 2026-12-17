@@ -50,6 +50,47 @@ sources:
 
 A `dataverse_changes` source stores a delta token after each successful run, so the next run reads only what changed. `d365 run --full` ignores the token for one run, and `d365 job reset-tracking` forgets it.
 
+### Column order {#column-order}
+
+A `dataverse` source's table has its columns in the order its `columns:` list gives them. Columns the query returns that the list leaves out (a FetchXML attribute not listed, or every column of `<all-attributes/>`) keep their place after the listed ones. Without `columns:` the order is the query's: for FetchXML, document order, so a `<link-entity>` attribute written before the root's own attributes comes before them.
+
+```yaml
+sources:
+  frozen_lines:
+    type: dataverse
+    fetchxml: |
+      <fetch>
+        <entity name="x_orderline">
+          <attribute name="x_orderlineid" />
+          <link-entity name="x_freeze" from="x_freezeid" to="x_freezeid" alias="freeze">
+            <attribute name="x_reason" />
+          </link-entity>
+          <attribute name="x_product" />
+        </entity>
+      </fetch>
+    columns: [x_orderlineid, x_product, freeze.x_reason]   # the table's column order
+```
+
+The order matters wherever SQL takes columns by position: `SELECT *` into a `UNION`, `INSERT ... SELECT *`, and the like.
+
+### Lookup sources and rows not used {#expect-unused}
+
+After every run the tool counts, per source, how many of the rows it read reached a destination (see [Rows not used](/help/running-safely#rows-not-used)). A source that is only looked up, such as a full product list or a rules file, rarely has all its rows used. Mark it so it isn't flagged:
+
+```yaml
+sources:
+  products:
+    type: dataverse
+    sql: SELECT productid, productnumber FROM product
+    expect_unused: true   # a lookup: most products aren't in this load
+  rules:
+    type: csv
+    path: ./rules.csv
+    expect_unused: true   # rule tables are lookups
+```
+
+As a rule, give `expect_unused: true` to every source a step only joins to for a value (CSV rule tables, code lists, reference data), and leave it off the sources whose rows the job is meant to load.
+
 ## Steps {#steps}
 
 A step makes one table from others. Exactly one of three forms:
@@ -63,6 +104,24 @@ A step makes one table from others. Exactly one of three forms:
 Steps can also carry `checks:` (see [Running safely](/help/running-safely#checks)), a `description` and `todo` notes. `d365 run --explain-steps` prints the SQL every step runs, with transforms compiled.
 
 Expressions in transforms use the job expression language: `[column]` for a column value, `@name` for a variable.
+
+### UNION and `*` {#union-columns}
+
+`UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT` combine the `SELECT`s on each side **by position**, not by name. With `*`, each side takes its table's columns in the table's own order, so two tables whose columns differ (one has a column more, or the same columns in another order) shift every value after the difference into the wrong column, with no error. A later join on a shifted column then silently drops those rows.
+
+```sql
+-- Risky: frozen_lines has a column active_lines doesn't, in the middle
+SELECT 'active' AS kind, *, NULL AS reason FROM active_lines
+UNION ALL
+SELECT 'frozen' AS kind, * FROM frozen_lines
+
+-- Safe: the same columns, named, in the same order on each side
+SELECT 'active' AS kind, x_orderlineid, x_product, x_quantity, NULL AS reason FROM active_lines
+UNION ALL
+SELECT 'frozen' AS kind, x_orderlineid, x_product, x_quantity, "freeze.x_reason" FROM frozen_lines
+```
+
+`d365 validate`, the editor's Problems and every run check this. A set operation with a `*` (or `t.*`) branch is a warning when the branches' columns don't line up by name, position by position, or when a table's columns aren't known: "UNION combines columns by position: list the columns in each SELECT (tables active_lines and frozen_lines have different columns)". A run checks again against the tables it actually staged, before the step runs, and the warning in `run.log` and the report lists both sides' columns. Plain `SELECT *` without a set operation is never flagged. The `union_all` transform matches columns by name and isn't affected.
 
 ### Transforms {#transforms}
 
@@ -685,6 +744,24 @@ Under `options:` for a Dataverse destination:
 | `deterministic_ids` | On by default: new records get ids derived from the run and row, so a retried create cannot duplicate. |
 | `strip_invalid_chars` | Remove characters Dataverse can't store from text values: control characters other than tab, CR and LF, and unpaired surrogates. Off by default; the run reports how many values were cleaned. |
 | `truncate_text` | Cut text longer than the column's maximum length (from metadata) instead of failing the row. Off by default; the run reports how many values were cut. Match columns are never cut. |
+
+### Review columns {#review-columns}
+
+A record id alone says little in a review. `review_columns` (on a Dataverse, `fo` or `bc` destination) names input columns to show for context in the change file and the [review workbook](/help/running-safely#review), right after the key and before the `(was)` / `(will be)` pairs. They are not written. The run page's workbook preview shows them too.
+
+```yaml
+destinations:
+  - entity: x_orderline
+    from: to_write
+    action: update
+    match: {primary_key: x_orderlineid}
+    review_columns: [product, customer_id, cohort]
+    columns:
+      x_orderlineid: x_orderlineid
+      x_quantity: quantity
+```
+
+A review column with the same name as a written column is headed `<name> (input)`. One the input doesn't have is a warning (`d365 validate` and the run). Default: none.
 
 ### Bypass options {#bypass}
 
