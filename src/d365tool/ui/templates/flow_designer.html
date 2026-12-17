@@ -3,7 +3,7 @@
 {% block title %}{{ op.data.flow or ref }} - Flows - D365 Data Tools{% endblock %}
 {% block bodyclass %}fill designer-page flow-page{% endblock %}
 {% set fq = 'flow=' ~ (ref | urlencode) ~ ('&profile=' ~ (profile | urlencode) if profile else '') %}
-{% set crumbs = [('Jobs', '/jobs' ~ ('?profile=' ~ (profile | urlencode) if profile else '')), (op.data.flow or ref, '/flows/edit?flow=' ~ (ref | urlencode), 'crumb-job'), (panel.title if panel and panel.kind != 'flow' else 'Flow settings', None, 'crumb-node')] %}
+{% set crumbs = folder_crumbs(ref, profile) + [(op.data.flow or ref, '/flows/edit?flow=' ~ (ref | urlencode), 'crumb-job'), (panel.title if panel and panel.kind != 'flow' else 'Flow settings', None, 'crumb-node')] %}
 {% set nproblems = (problems | length) + (todos | length) %}
 {% block body %}
 <script>document.documentElement.classList.add("nav-collapsed");</script>

@@ -355,6 +355,23 @@ def ref_for(ws: Workspace, project: str | None) -> str:
     return f"{PROJECT_PREFIX}{e.id}"
 
 
+def crumbs(ws: Workspace, job_ref: str, profile: str | None = None) -> list[tuple[str, str]]:
+    """Breadcrumb links from the Jobs page down to the folder holding a job or flow."""
+    out = [("Jobs", href("", profile=profile))]
+    if ws.is_draft(job_ref):
+        return out
+    group, rel = split_ref(job_ref.rpartition("/")[0])
+    if group:
+        e = ws.registry.get(group[1:])
+        out.append((e.name if e else group[1:], href(group, profile=profile)))
+    parts: list[str] = []
+    for part in [p for p in rel.split("/") if p]:
+        parts.append(part)
+        ref = "/".join(parts)
+        out.append((part, href(f"{group}/{ref}" if group else ref, profile=profile)))
+    return out
+
+
 def href(ref: str, **params: str | None) -> str:
     """The Jobs page URL for a folder; slashes and `@` stay readable."""
     q = {"folder": ref or None, **params}

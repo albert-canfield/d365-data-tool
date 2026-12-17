@@ -245,6 +245,15 @@ class Designer:
         self.flows: Any = None  # the FlowDesigner, set by create_app
         self._structures: dict[tuple[str, str], Structure] = {}
         self._preview_cols: dict[tuple[str, str, str], list[str]] = {}
+        ui.templates.env.globals["folder_crumbs"] = self.folder_crumbs
+
+    def folder_crumbs(self, ref: str, profile: str | None = None) -> list[tuple[str, str]]:
+        from d365tool.ui import jobfolders as jf
+
+        try:
+            return jf.crumbs(self.ws, ref, profile)
+        except (PathError, ValueError):
+            return [("Jobs", jf.href("", profile=profile))]
 
     # plumbing
 

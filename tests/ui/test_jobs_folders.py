@@ -459,3 +459,27 @@ def test_rename_is_greyed_out_on_folders_holding_a_project(client, tree, home):
         "Rename Fabrikam" not in client.get("/jobs/folders/menu?folder=Fabrikam&panel=rename").text
     )
     assert "panel=rename" in client.get("/jobs/folders/menu?folder=Archive").text
+
+
+def test_open_job_and_flow_show_their_folders_in_the_breadcrumb(client, tree, outside):
+    def crumbs(url: str) -> list[str]:
+        page = client.get(url).text
+        nav = page.split('class="crumbs"', 1)[1].split("</ol>", 1)[0]
+        links = re.findall(r'<a href="(/jobs\?[^"]*|/jobs)"', nav)
+        return [re.sub(r"[?&](amp;)?profile=[^&]*$", "", u) for u in links]
+
+    job = crumbs("/jobs/edit?job=Fabrikam/Spring%20prices/Wave%202/late.yaml")
+    assert job == [
+        "/jobs",
+        "/jobs?folder=Fabrikam",
+        "/jobs?folder=Fabrikam/Spring%20prices",
+        "/jobs?folder=Fabrikam/Spring%20prices/Wave%202",
+    ]
+    flow = crumbs("/flows/edit?flow=Fabrikam/Spring%20prices/run-all.flow.yaml")
+    assert flow[-1] == "/jobs?folder=Fabrikam/Spring%20prices"
+    assert crumbs(f"/jobs/edit?job=@{outside.id}/Monthly/orders.yaml") == [
+        "/jobs",
+        f"/jobs?folder=@{outside.id}",
+        f"/jobs?folder=@{outside.id}/Monthly",
+    ]
+    assert crumbs("/jobs/edit?job=contacts.yaml") == ["/jobs"]
