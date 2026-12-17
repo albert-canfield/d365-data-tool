@@ -32,6 +32,7 @@
         {% if n == default %}<span class="badge ok">default</span>{% endif %}
         {% if n == current_profile %}<span class="badge">current</span>{% endif %}
         {% if p.from_env %}<span class="badge" title="Defined by D365TOOL_PROFILE_ environment variables">from environment</span>{% endif %}
+        {% if p.impersonate %}<span class="badge runas" title="Requests act on behalf of {{ p.impersonate.label }} ({{ p.impersonate.id }})">{{ icon('user') }}<span>Runs as {{ p.impersonate.label }}</span></span>{% endif %}
         {% if p.multiplex %}<span class="badge" title="Shares traffic with {{ p.multiplex | join(', ') }}">+{{ p.multiplex | length }} identities</span>{% endif %}</span></div></td>
       <td data-label="Address"><code>{% if p.kind.value == 'bc' %}{{ p.environment }}{% if p.company %} &middot; {{ p.company }}{% endif %}{% else %}{{ p.url }}{% endif %}</code></td>
       <td data-label="Sign-in">{{ auth_labels.get(p.auth, p.auth.value) }}{% if p.account %}<br><small class="muted">{{ p.account }}</small>{% endif %}</td>

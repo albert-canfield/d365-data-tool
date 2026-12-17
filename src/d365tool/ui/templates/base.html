@@ -73,7 +73,7 @@
         <a role="menuitemradio" aria-checked="{{ 'true' if n == current_profile else 'false' }}" href="{{ switch_urls[n] }}" class="envitem{{ ' current' if n == current_profile }}">
           <span class="envitem-check">{% if n == current_profile %}{{ icon('check') }}{% endif %}</span>
           <span class="envitem-text"><strong>{{ n }}</strong><small>{{ e.kind_label }} &middot; {{ e.where }}</small></span>
-          <span class="envitem-badges">{{ env_type_badge(e.type, e.guessed) }}{% if e.writes %}<span class="badge writes" title="Writes are on">{{ icon('unlock') }}</span>{% endif %}</span>
+          <span class="envitem-badges">{{ env_type_badge(e.type, e.guessed) }}{% if e.run_as %}<span class="badge runas" title="Requests act on behalf of {{ e.run_as }}">{{ icon('user') }}<span>Runs as {{ e.run_as }}</span></span>{% endif %}{% if e.writes %}<span class="badge writes" title="Writes are on">{{ icon('unlock') }}</span>{% endif %}</span>
         </a>
         {% endfor %}
         <div class="menu-sep" role="separator"></div>

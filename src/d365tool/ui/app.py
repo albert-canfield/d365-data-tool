@@ -573,7 +573,7 @@ async def whoami_info(factory: ClientFactory, prof: Profile) -> dict[str, str | 
 
 async def _whoami_info(factory: ClientFactory, prof: Profile) -> dict[str, str | None]:
     async with factory(prof) as client:
-        who = await client.whoami()
+        who = await client.whoami(act_as=False)
         info: dict[str, str | None] = {
             "user_id": who.get("UserId"),
             "business_unit_id": who.get("BusinessUnitId"),
@@ -591,6 +591,11 @@ async def _whoami_info(factory: ClientFactory, prof: Profile) -> dict[str, str |
             info["organization"] = org.get("name")
         except DataverseError:
             pass
+        if prof.impersonate is not None:
+            # A request as the Run as user shows the signed-in user may act for it.
+            acting = await client.whoami()
+            info["acting_as"] = prof.impersonate.label
+            info["acting_as_id"] = acting.get("UserId")
         return info
 
 

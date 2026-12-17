@@ -120,5 +120,6 @@
     <button type="submit">{{ icon('check') }} {{ 'Save changes' if editing else 'Add environment' }}</button>
   </div>
 </form>
+{% if editing and p and p.kind.value == 'dataverse' %}{% with n = editing %}{% include "_runas.html" %}{% endwith %}{% endif %}
 </div>
 {% endblock %}

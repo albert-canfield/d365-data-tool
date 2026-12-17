@@ -911,6 +911,19 @@ table.conns td.actions .confirm, table.conns td .confirm { white-space: normal; 
 .conn-name strong { font-size: 13.5px; }
 .conn-name .badges { display: flex; flex-wrap: wrap; gap: 4px; }
 .writes-cell small { display: block; margin-top: 2px; font-size: 11.5px; }
+.badge.runas { max-width: 100%; }
+.badge.runas svg.i { width: 11px; height: 11px; }
+.badge.runas > span { overflow: hidden; text-overflow: ellipsis; max-width: 24ch; }
+#runas { margin-top: var(--s4); }
+.runas-now { clear: both; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-bottom: var(--s3); }
+#runas .msg, #runas-controls { clear: both; }
+.runas-now p { margin: 0; }
+.runas-lock { display: flex; gap: 6px; align-items: flex-start; margin: var(--s2) 0; }
+.runas-pick { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; }
+.runas-pick label { flex: 1 1 18rem; }
+.runas-pick input { width: 100%; }
+.runas-users td.actions { text-align: right; }
+.runas-line { margin: var(--s2) 0 0; }
 .connform textarea { width: 100%; display: block; margin-top: 5px; }
 details.help { margin: var(--s2) 0; }
 details.help ol { padding-left: 20px; font-size: 13px; }

@@ -77,7 +77,7 @@ from xml.etree import ElementTree as ET
 
 from pydantic import BaseModel, Field
 
-from d365tool import fetchpaging
+from d365tool import fetchpaging, runas
 from d365tool.asyncutil import finish
 from d365tool.client import (
     MORE_RECORDS_KEY,
@@ -367,6 +367,8 @@ class JobReport(BaseModel):
     # Nothing was written to Dataverse / F&O / Business Central; see `change_files`.
     local_only: bool = False
     change_files: list[str] = Field(default_factory=list)
+    # The profile's Run as user (`{"id", "name"}`), when set.
+    acting_as: dict[str, str] | None = None
 
     @property
     def ok(self) -> bool:
@@ -992,6 +994,8 @@ class JobRunner:
         }
         if self.local_only:
             detail["local_only"] = True
+        if self.profile.impersonate is not None:
+            detail["acting_as"] = runas.acting_as(self.profile)
         if self.resume_from is not None:
             peek: RunControl | None = self.control
             if self._own_control:
@@ -1031,6 +1035,7 @@ class JobRunner:
             warnings=warnings,
             resumed=self.resume_from is not None,
             local_only=self.local_only,
+            acting_as=runas.acting_as(self.profile),
         )
         self._pending_checks = list(job.checks)
         kind = "run_resumed" if self.resume_from is not None else "run_started"
@@ -1049,6 +1054,8 @@ class JobRunner:
             + (" (local only)" if self.local_only else "")
             + (" (resumed)" if self._resuming else "")
         )
+        if self.profile.impersonate is not None:
+            self.log(runas.identity_line(self.profile) or "")
         if self.writes_changes:
             self.log(
                 "local only: nothing is written to Dataverse, Finance & Operations or "
@@ -1201,6 +1208,7 @@ class JobRunner:
                     "profile": rep.profile,
                     "totals": rep.totals(),
                     **({"local_only": True} if rep.local_only else {}),
+                    **({"acting_as": rep.acting_as} if rep.acting_as else {}),
                     "errors": rep.errors[:5],
                     "reconciled": rep.reconciled,
                 }

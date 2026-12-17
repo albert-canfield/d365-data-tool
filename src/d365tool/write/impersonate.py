@@ -16,9 +16,8 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from pydantic import BaseModel
+from d365tool.runas import NOT_ALLOWED, PRIVILEGE, Caller
 
-PRIVILEGE = "prvActOnBehalfOfAnotherUser"
 _BY = {
     "id": "systemuserid",
     "systemuserid": "systemuserid",
@@ -34,26 +33,6 @@ _SELECT = (
 
 class ImpersonationError(ValueError):
     pass
-
-
-class Caller(BaseModel):
-    """The resolved user writes are sent on behalf of."""
-
-    systemuserid: str
-    fullname: str | None = None
-    domainname: str | None = None
-    object_id: str | None = None
-
-    def headers(self) -> dict[str, str]:
-        if self.object_id:
-            return {"CallerObjectId": self.object_id}
-        return {"MSCRMCallerID": self.systemuserid}
-
-    @property
-    def label(self) -> str:
-        who = self.fullname or self.domainname or self.systemuserid
-        via = "CallerObjectId" if self.object_id else "MSCRMCallerID"
-        return f"{who} ({self.systemuserid}, {via})"
 
 
 def parse_caller(text: str) -> tuple[str, str]:
@@ -119,8 +98,5 @@ def explain_403(message: str, caller: Caller | None) -> str:
     if caller is None:
         return message
     if PRIVILEGE.lower() in message.lower():
-        return (
-            f"the signed-in user lacks {PRIVILEGE} (the Delegate role) needed to write as "
-            f"{caller.label}: {message}"
-        )
+        return f"{NOT_ALLOWED} (it lacks {PRIVILEGE}) to write as {caller.label}: {message}"
     return f"while writing as {caller.label}: {message}"

@@ -2,7 +2,7 @@
 # `special` is rendered by its own template instead.
 pages:
   - {slug: overview, title: Overview, icon: info, summary: What the app does and where to find things.}
-  - {slug: getting-started, title: Getting started, icon: play, summary: Install, sign in, add an environment, and read-only versus writes allowed.}
+  - {slug: getting-started, title: Getting started, icon: play, summary: Install, sign in, add an environment, read-only versus writes allowed, and running as another user.}
   - {slug: queries, title: Queries, icon: terminal, summary: SQL for Dataverse, the FetchXML builder, converting between them, large aggregates and exports.}
   - {slug: jobs, title: Jobs, icon: workflow, summary: Sources, mapping, every transform, destinations, actions, alternate keys and bypass options.}
   - {slug: flows, title: Flows, icon: workflow, summary: Containers, task types, precedence constraints, event handlers and parameters per environment.}

@@ -69,6 +69,45 @@ Read-only is enforced where requests leave the app, not only in each screen: for
 
 > Allowing writes is not the same as writing. Even with writes allowed, a job writes only when you run it for real; a dry run never writes. See [Running safely](/help/running-safely).
 
+## Run as another user {#run-as}
+
+Normally every request to a Dataverse environment is made as you, the signed-in user. A System Administrator can instead set the environment to **run as** another system user, typically an application user kept for integrations (for example one named *Integration - Data Tools*). Every request made through that environment, reads and writes, then acts on behalf of that user: records are created and modified by them, and what a request may do is limited to what both of you may do. You stay signed in as yourself.
+
+To set it, open **Environments**, choose **Edit** on the environment and go to the **Run as** section:
+
+- Everyone sees what is set. On the Environments page, in the environment switcher and on each run's page, a **Runs as** badge names the user.
+- Only a user who holds the **System Administrator** role on that environment, directly or through a team, can change it. The app checks your roles when the section opens and again when you save, so for anyone else the controls stay locked with the reason shown.
+- Search for a user by name, domain name or email. Only enabled users are listed (50 at a time), and application users carry an **application user** badge. **Run as** on a row saves it at once; **Run as myself** clears it.
+- **Test connection** shows who you are signed in as and checks that requests on the other user's behalf work.
+
+Requests carry the `CallerObjectId` header with the user's Microsoft Entra object id, or the older `MSCRMCallerID` header with the `systemuserid` when the user has no object id. Changing the environment's URL clears Run as, since a user belongs to one environment. A job destination's own `impersonate` option (see [Jobs](/help/jobs)) still wins for that destination.
+
+Each run records who it acted as: the run log starts with "signed in as ...; acting as ...", and the job report and run history keep the user's name and id, so an incident can be traced to both identities.
+
+From a terminal (the same System Administrator check applies):
+
+```sh
+d365 profile users dev --search integration
+d365 profile set dev --impersonate email:integration@contoso.example.com
+d365 profile set dev --impersonate 3f2c8a10-0000-0000-0000-000000000001
+d365 profile set dev --no-impersonate
+```
+
+In `profiles.yaml` it looks like this (the name and object id are saved when it is set):
+
+```yaml
+profiles:
+  dev:
+    url: https://contoso-dev.crm.dynamics.com
+    impersonate:
+      id: 3f2c8a10-0000-0000-0000-000000000001
+      name: Integration - Data Tools
+      object_id: 9b1d4e20-0000-0000-0000-000000000002
+      application_user: true
+```
+
+Editing the file by hand skips the app's check, but Dataverse still refuses: when the signed-in user lacks the Act on Behalf of Another User privilege, requests fail with "your user can't act on behalf of others: needs the System Administrator or Delegate role". A Run as user that has since been disabled or deleted fails with a message saying so; change or clear Run as to continue.
+
 ## Your first steps {#first-steps}
 
 1. Open **SQL Query** and run `SELECT TOP 10 fullname, emailaddress1 FROM contact`. See [Queries](/help/queries).

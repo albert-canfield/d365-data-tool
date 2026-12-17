@@ -1,0 +1,18 @@
+{# Enabled system users matching `q` for the Run as picker of `n`; `current` is the profile's Run as. #}
+{% if not users %}
+<p class="muted">No enabled user{{ ' matches “' ~ q ~ '”' if q }}.</p>
+{% else %}
+<div class="tablewrap"><table class="responsive runas-users">
+  <thead><tr><th>Name</th><th>Sign-in name</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {% for u in users %}
+  <tr>
+    <td><strong>{{ u.name or u.id }}</strong>{% if u.app %} <span class="badge" title="A non-interactive user for an app registration">application user</span>{% endif %}</td>
+    <td data-label="Sign-in name"><code>{{ u.login }}</code></td>
+    <td class="actions">{% if current and current.id == u.id %}<span class="badge ok">current</span>{% else %}<button type="button" class="small" hx-post="/connections/{{ n | urlencode }}/runas" hx-vals='{{ {"user": u.id} | tojson }}' hx-target="#runas" hx-swap="outerHTML" aria-label="Run as {{ u.name or u.id }}">Run as</button>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% if users | length >= top %}<small class="muted">The first {{ top }} by name; type more to narrow the list.</small>{% endif %}
+{% endif %}

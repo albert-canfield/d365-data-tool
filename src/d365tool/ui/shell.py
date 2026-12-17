@@ -214,6 +214,7 @@ def env_view(name: str, prof: Profile) -> dict[str, Any]:
         "guessed": bool(guessed),
         "writes": prof.allow_writes,
         "from_env": prof.from_env,
+        "run_as": prof.impersonate.label if prof.impersonate else None,
     }
 
 
