@@ -209,6 +209,7 @@ class Api:
         on_restart_engine: Callable[[], Any] | None = None,
         on_install_update: Callable[[], Any] | None = None,
         on_update_later: Callable[[], Any] | None = None,
+        logs_dir: Path | None = None,
     ) -> None:
         self._on_restart_engine = on_restart_engine
         self._on_install_update = on_install_update
@@ -219,6 +220,7 @@ class Api:
         self._open_url = open_url
         self._ask_open_path = ask_open_path
         self._jobs_dir = jobs_dir
+        self._logs_dir = logs_dir
         self._open_folder = open_folder or reveal_folder
         self._picked: set[str] = set()
 
@@ -296,8 +298,9 @@ class Api:
         return path
 
     def reveal(self, path: str) -> bool:
-        """Show a folder or file inside the jobs folder or a listed project in Finder /
-        Explorer / the file manager (a file: selected in its folder); others are refused."""
+        """Show a folder or file inside the jobs folder, a listed project or the run logs in
+        Finder / Explorer / the file manager (a file: selected in its folder); others are
+        refused."""
         from d365tool import projects
 
         try:
@@ -305,8 +308,7 @@ class Api:
         except (OSError, ValueError):
             return False
         roots = [Path(e.path).resolve() for e in projects.Registry().list()]
-        if self._jobs_dir is not None:
-            roots.append(Path(self._jobs_dir).resolve())
+        roots += [Path(d).resolve() for d in (self._jobs_dir, self._logs_dir) if d is not None]
         known = any(p == r or p.is_relative_to(r) for r in roots)
         if not known or not (p.is_dir() or p.is_file()):
             return False

@@ -177,6 +177,7 @@ class DesktopApp:
             on_error=lambda m: native.show_message(APP_NAME, m, self.window, warning=True),
             ask_open_path=self.ask_open_path,
             jobs_dir=Path(self.jobs_dir),
+            logs_dir=logs_dir(),
             on_restart_engine=self.restart_engine,
             on_install_update=self.install_update,
             on_update_later=self.update_later,

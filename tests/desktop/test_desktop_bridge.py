@@ -128,7 +128,13 @@ def test_reveal_files_and_folders_inside_jobs_or_a_project(tmp_path):
     projects.Registry().add(listed)
     outside = tmp_path / "secret.csv"
     outside.write_text("x")
-    api = Api(ask_save_path=lambda n: None, jobs_dir=jobs, open_folder=opened.append)
+    logs = tmp_path / "logs"
+    (logs / "load" / "7" / "files").mkdir(parents=True)
+    preview = logs / "load" / "7" / "files" / "out.csv"
+    preview.write_text("a\n")
+    api = Api(ask_save_path=lambda n: None, jobs_dir=jobs, logs_dir=logs, open_folder=opened.append)
+    assert api.reveal(str(preview)) is True
+    opened.clear()
     assert api.reveal(str(review)) is True
     assert api.reveal(str(jobs / "Contoso" / "output")) is True
     assert api.reveal(str(listed / "out" / "a.csv")) is True
