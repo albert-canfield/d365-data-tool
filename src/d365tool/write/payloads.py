@@ -69,6 +69,18 @@ class Record(BaseModel):
     partition_id: str | None = None
     # Party lists written: participation type mask -> replace / append (update merges).
     party_modes: dict[str, str] = Field(default_factory=dict)
+    # Change check: the record's version (`@odata.etag`) when it was read. The write is sent
+    # with `If-Match` and refused (412) when the record changed since.
+    etag: str | None = None
+    # Change check of an upsert whose record didn't exist when it was read:
+    # `If-None-Match: *`, refused when the record was made since.
+    if_none_match: bool = False
+
+    @property
+    def checked(self) -> bool:
+        """The write carries a change check (it goes through `$batch`, whose requests take
+        `If-Match` one by one)."""
+        return bool(self.etag or self.if_none_match)
 
     @property
     def has_followups(self) -> bool:
@@ -129,10 +141,19 @@ def batch_request(t: Target, rec: Record) -> tuple[str, str, dict[str, str], dic
     if rec.partition_id is not None and rec.record_id and not rec.key_path:
         body.pop("partitionid", None)  # part of the address; it can't be changed
     if rec.op == Action.UPDATE:
-        return "PATCH", path, {"If-Match": "*"}, body
+        return "PATCH", path, {"If-Match": rec.etag or "*"}, body
     if rec.op == Action.UPSERT:
-        return "PATCH", path, {}, body
-    return "DELETE", path, {}, None
+        return "PATCH", path, _version_headers(rec), body
+    return "DELETE", path, _version_headers(rec), None
+
+
+def _version_headers(rec: Record) -> dict[str, str]:
+    """The change check of an upsert or delete (see `Record.etag`)."""
+    if rec.etag:
+        return {"If-Match": rec.etag}
+    if rec.if_none_match and rec.op == Action.UPSERT:
+        return {"If-None-Match": "*"}
+    return {}
 
 
 def delete_multiple_body(t: Target, recs: list[Record]) -> dict[str, Any]:

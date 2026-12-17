@@ -14,8 +14,8 @@ Each destination's rows go to `<folder>/<job> - <destination>.csv` (a dry run's 
   column with the record's current value (`write.compare`), and `changed`, the columns
   whose value differs (rows where none does are noted `unchanged`);
 - `note`: placeholder id, unchanged, ...;
-- a real run's file (`sent`) also has `result` (ok, failed, not_sent, skipped, unchanged)
-  and `error` for every row.
+- a real run's file (`sent`) also has `result` (ok, failed, not_sent, skipped, unchanged,
+  changed_since_review) and `error` for every row.
 
 Rows that would not be sent (invalid, skipped) go to `<job> - <destination> - rejected.csv`
 with the reason. Files are written whole (atomically); the change file has a header even
@@ -49,7 +49,9 @@ INPUT = " (input)"
 RESULT = "result"
 ERROR = "error"
 # Outcomes of a sent row that are not a success; anything else written is `ok`.
-NOT_OK = frozenset({"failed", "not_sent", "skipped", "unchanged", "invalid", "error"})
+NOT_OK = frozenset(
+    {"failed", "not_sent", "skipped", "unchanged", "invalid", "error", "changed_since_review"}
+)
 _GUID = re.compile(r"\{?[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?")
 _KEY_PART = re.compile(r"([A-Za-z_][\w.]*)=('(?:[^']|'')*'|[^,)]+)")
 

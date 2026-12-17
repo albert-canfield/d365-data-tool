@@ -1086,6 +1086,12 @@ class FlowDesigner:
         dry = str(form.get("dry") or "") in ("1", "true", "on")
         env = str(form.get("env") or "").strip() or None
         confirmed = str(form.get("confirm") or "") == "1"
+        # "Run this reviewed plan for real": the flow dry run each job task applies its job's
+        # dry run from.
+        apply = str(form.get("apply") or "").strip()
+        apply_id = int(apply) if apply.isdigit() else None
+        if apply_id is not None:
+            dry = False
         bps = [b for b in re.split(r"[\n,]", str(form.get("breakpoints") or "")) if b.strip()]
         errors = [f for f in await off_loop(self.findings, op, True) if f.level == "error"]
         if errors:
@@ -1113,12 +1119,31 @@ class FlowDesigner:
 
             shown = op.flow
             writes = await off_loop(lambda: flow_summary(shown, base, prof or shown.profile))
-            if writes.nothing_to_confirm and writes.read_only:
+            refused = None
+            if apply_id is not None:
+                refused = await off_loop(self._apply_refusal, op, prof, apply_id, env)
+                if refused is None and writes.read_only:
+                    refused = (
+                        f"{', '.join(writes.read_only)} doesn't allow writes; a reviewed plan "
+                        "is applied only where writes are allowed"
+                    )
+            if apply_id is None and writes.nothing_to_confirm and writes.read_only:
                 reason = "read_only"
-            elif writes.read_only and not writes.blocking and not writes.writable:
+            elif (
+                apply_id is None
+                and writes.read_only
+                and not writes.blocking
+                and not writes.writable
+            ):
                 dry, reason = True, "read_only"
-            elif not confirmed or writes.problems:
+            elif not confirmed or writes.problems or refused:
                 last = self.tasks.latest_review(ref, prof)
+                if apply_id is not None:
+                    last_url = f"/runs/{apply_id}/review?profile={quote(str(prof))}"
+                elif last is not None and prof:
+                    last_url = f"/runs/{last.run_id}/review?profile={quote(str(prof))}"
+                else:
+                    last_url = None
                 return self.ui.render(
                     request,
                     "_flow_confirm.html",
@@ -1129,10 +1154,10 @@ class FlowDesigner:
                     breakpoints=",".join(bps),
                     jobs=sum(1 for _ in _job_tasks(op.flow)),
                     writes=writes,
-                    review_url=f"/runs/{last.run_id}/review?profile={quote(str(prof))}"
-                    if last is not None and prof
-                    else None,
-                    review_run=last.run_id if last is not None else None,
+                    review_url=last_url,
+                    review_run=apply_id if apply_id is not None else last.run_id if last else None,
+                    apply=apply_id,
+                    refused=refused,
                 )
         flow = op.flow
         opts = FlowOptions(
@@ -1143,6 +1168,7 @@ class FlowDesigner:
             log_root=self.designer.logs,
             profile=prof,
             environment=environment,
+            apply_dry_run=apply_id,
         )
         factory = self.ui.client_factory
 
@@ -1170,6 +1196,28 @@ class FlowDesigner:
                 break
             await asyncio.sleep(0.05)
         return self.task_view(request, t)
+
+    @staticmethod
+    def _apply_refusal(op: Any, prof: str | None, run_id: int, env: str | None) -> str | None:
+        """Why a flow dry run can't be applied (None: it can)."""
+        from d365tool.jobs import reviewed
+        from d365tool.store import open_store
+
+        if not prof:
+            return "applying a flow dry run needs a profile (its store keeps the runs)"
+        try:
+            with open_store(prof) as store:
+                reviewed.flow_tasks(
+                    store,
+                    run_id,
+                    op.flow.flow,
+                    op.path,
+                    env=env,
+                    max_age_hours=reviewed.DEFAULT_MAX_AGE_HOURS,
+                )
+        except reviewed.ApplyRefused as e:
+            return str(e)
+        return None
 
     def task_view(self, request: Request, t: FlowTask) -> Response:
         rep = t.report

@@ -200,6 +200,33 @@ def run(
             "write change files (CSV) instead, nothing is sent to the environment",
         ),
     ] = False,
+    apply_dry_run: Annotated[
+        int | None,
+        typer.Option(
+            "--apply-dry-run",
+            metavar="RUN_ID",
+            help="Write exactly what dry run RUN_ID reviewed: the sources aren't read again, "
+            "and each record is written only if unchanged since the review",
+        ),
+    ] = None,
+    retry_failed: Annotated[
+        int | None,
+        typer.Option(
+            "--retry-failed",
+            metavar="RUN_ID",
+            help="Write again the rows that run RUN_ID (a run that applied a dry run) failed "
+            "or didn't send, with the versions reviewed; rows it wrote aren't redone",
+        ),
+    ] = None,
+    max_age: Annotated[
+        float | None,
+        typer.Option(
+            "--max-age",
+            metavar="HOURS",
+            help="With --apply-dry-run: the oldest dry run to apply (default: the job's "
+            "apply_max_age, 24 hours)",
+        ),
+    ] = None,
 ) -> None:
     """Run a YAML job. A real run first does a dry run and asks before writing. On a
     read-only environment it only does the dry run, and says so.
@@ -212,7 +239,12 @@ def run(
 
     A run can be paused, resumed or stopped from another terminal (d365 runs pause|resume|
     stop ID). A stopped, failed or interrupted run continues with --resume ID: work already
-    done is skipped and rows already written are not written again."""
+    done is skipped and rows already written are not written again.
+
+    --apply-dry-run ID writes exactly what that dry run planned (same job, profile, at most
+    --max-age hours old, applied once): each record only if unchanged since the review.
+    Rows refused because their record changed are listed in a "changed since review" file;
+    --retry-failed RUN writes again only the rows that run failed or didn't send."""
     job = _load(job_file)
     if explain_steps:
         _explain(job, job_file.resolve().parent, parse_vars(var))
@@ -236,6 +268,22 @@ def run(
         if chunk_rows < 1:
             raise fail("--chunk-rows must be at least 1")
         opts.chunk_rows = chunk_rows
+    if apply_dry_run is not None or retry_failed is not None:
+        if dry_run or resume is not None or local:
+            raise fail(
+                "--apply-dry-run and --retry-failed write for real; they can't be combined "
+                "with --dry-run, --resume or a local-only run"
+            )
+        opts.dry_run = False
+        opts.apply_dry_run, opts.retry_failed, opts.apply_max_age = (
+            apply_dry_run,
+            retry_failed,
+            max_age,
+        )
+        _apply(job, name, prof, opts, yes)
+        return
+    if max_age is not None:
+        raise fail("--max-age goes with --apply-dry-run")
     if resume is not None:
         if dry_run:
             raise fail("--resume continues a real run; it can't be a --dry-run")
@@ -283,6 +331,13 @@ def run(
             f"Dry run: nothing written. Report: {Path(rep.log_dir) / 'dryrun.md'}", soft_wrap=True
         )
         _print_review(rep)
+        if rep.ok and any(rep.totals().values()):
+            console.print(
+                "Write exactly this reviewed plan: d365 run "
+                f"{job_file} --apply-dry-run {rep.run_id}",
+                soft_wrap=True,
+                markup=False,
+            )
         raise typer.Exit(_exit(rep))
     if not rep.ok:
         raise fail("the dry run found errors; nothing was written")
@@ -308,6 +363,66 @@ def run(
         console.print(f"[bold yellow]{escape(read_only_notice(rep))}[/bold yellow]", soft_wrap=True)
     else:
         _print_review(rep)
+    raise typer.Exit(_exit(rep))
+
+
+def _apply(job: Job, name: str, prof: Profile, opts: RunOptions, yes: bool) -> None:
+    """Apply a reviewed dry run (or retry a run that did): check it, show what it writes
+    and where, ask, run."""
+    from d365tool.jobs import reviewed
+
+    with open_store(name) as store:
+        try:
+            chk = reviewed.precheck(
+                store,
+                job,
+                name,
+                prof,
+                dry_run_id=opts.apply_dry_run,
+                retry_of=opts.retry_failed,
+                max_age_hours=opts.apply_max_age,
+                vars=opts.vars,
+            )
+        except reviewed.ApplyRefused as e:
+            raise fail(f"Refused: {e}") from None
+    rv = chk.reviewed
+    if not yes:
+        dry = reviewed.dry_report(rv)
+        if dry is not None:
+            _print_writes(plan_summary(job, JobReport.model_validate(dry), name, prof))
+        review = rv.folder / "review.xlsx"
+        if review.is_file():
+            console.print(f"Reviewed: {review}", soft_wrap=True, markup=False)
+        if chk.retry_of is not None:
+            what = f"the rows run {chk.retry_of} failed or didn't send, of dry run {rv.run_id}"
+        else:
+            what = f"the reviewed plan of dry run {rv.run_id}"
+        typer.confirm(
+            f"Write {what} for real on profile '{name}' (each record only if unchanged since "
+            "the review)?",
+            abort=True,
+        )
+    try:
+        preflight(job, name, prof, opts)
+        rep = arun(_run(job, name, prof, opts))
+    except JobRefused as e:
+        raise fail(f"Refused: {e}") from None
+    print_report(rep, console)
+    for d in rep.destinations:
+        if d.changed_since_review:
+            console.print(
+                f"{d.label}: {d.changed_since_review} row(s) not written, changed since the "
+                f"review: {d.changed_file or ''}",
+                soft_wrap=True,
+                markup=False,
+                style="yellow",
+            )
+    if rep.status in ("completed_with_errors", "failed"):
+        console.print(
+            f"Write the rows that failed or weren't sent again: --retry-failed {rep.run_id}",
+            soft_wrap=True,
+            markup=False,
+        )
     raise typer.Exit(_exit(rep))
 
 

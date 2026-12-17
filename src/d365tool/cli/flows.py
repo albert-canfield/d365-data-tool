@@ -146,10 +146,36 @@ def run(
             "Central destinations write change files instead",
         ),
     ] = False,
+    apply_dry_run: Annotated[
+        int | None,
+        typer.Option(
+            "--apply-dry-run",
+            metavar="FLOW_RUN_ID",
+            help="Write what flow dry run FLOW_RUN_ID reviewed: each job task applies its "
+            "job's dry run in it (sources not read again; each record written only if "
+            "unchanged since the review)",
+        ),
+    ] = None,
+    max_age: Annotated[
+        float | None,
+        typer.Option(
+            "--max-age",
+            metavar="HOURS",
+            help="With --apply-dry-run: the oldest flow dry run to apply (default 24 hours)",
+        ),
+    ] = None,
 ) -> None:
     """Run a flow. Exit 0 succeeded, 1 failed or stopped (resume with --resume). When a job
-    task writes to a read-only environment the flow runs as a dry run, and says so."""
+    task writes to a read-only environment the flow runs as a dry run, and says so.
+
+    --apply-dry-run ID writes what that flow dry run reviewed: every job task writes its
+    job's reviewed plan (refused when the flow file changed, in another environment, older
+    than --max-age hours or applied before); the flow's other tasks run as in a real run."""
     flow = _load(flow_file)
+    if apply_dry_run is not None and (dry_run or local_only or resume is not None):
+        raise fail("--apply-dry-run writes for real: not with --dry-run, --local-only or --resume")
+    if max_age is not None and apply_dry_run is None:
+        raise fail("--max-age goes with --apply-dry-run")
     base = flow_file.resolve().parent
     try:
         environment = load_environment(base, env) if env else None
@@ -173,19 +199,34 @@ def run(
             override=profile,
         )
         if writes.read_only and not writes.blocking:
+            if apply_dry_run is not None:
+                raise fail(
+                    "an environment this flow writes to is read-only; a reviewed plan is "
+                    "applied only where writes are allowed"
+                )
             # A real run asked for on a read-only environment runs as a dry run.
             dry_run, reason = True, "read_only"
         elif not yes:
             console.print(writes.text(), soft_wrap=True, markup=False, highlight=False)
             if writes.problems:
                 raise fail("nothing was run")
+    if apply_dry_run is not None:
+        _precheck_apply(flow, flow_file, pname, apply_dry_run, env, max_age)
     if not dry_run and not local_only and not yes:
-        typer.confirm(
-            f"Run flow '{flow.flow}' for real"
-            + (f" in environment '{env}'" if env else "")
-            + "? Its jobs write data (use --dry-run to plan first).",
-            abort=True,
-        )
+        if apply_dry_run is not None:
+            question = (
+                f"Write what flow dry run {apply_dry_run} reviewed, for real"
+                + (f" in environment '{env}'" if env else "")
+                + "? Each job task writes its reviewed plan; records changed since the "
+                "review are not written."
+            )
+        else:
+            question = (
+                f"Run flow '{flow.flow}' for real"
+                + (f" in environment '{env}'" if env else "")
+                + "? Its jobs write data (use --dry-run to plan first)."
+            )
+        typer.confirm(question, abort=True)
     opts = FlowOptions(
         dry_run=dry_run,
         dry_reason=reason,
@@ -196,6 +237,8 @@ def run(
         log_root=logs,
         profile=profile or (environment.profile if environment else None),
         environment=environment,
+        apply_dry_run=apply_dry_run,
+        apply_max_age=max_age,
     )
     holder: dict[str, Any] = {}
 
@@ -255,6 +298,13 @@ def run(
         console.print(f"Review: {rep.review_file}", soft_wrap=True, markup=False)
     if rep.status == "succeeded":
         console.print(f"[green]Flow {escape(flow.flow)} {rep.status}.[/green] Log: {rep.log_dir}")
+        if rep.dry_run and not rep.local_only and isinstance(rep.run_id, int):
+            console.print(
+                f"Write exactly what it reviewed: d365 flow run {flow_file} --apply-dry-run "
+                f"{rep.run_id}" + (f" --env {env}" if env else ""),
+                soft_wrap=True,
+                markup=False,
+            )
         raise typer.Exit(0)
     if isinstance(rep.run_id, int):
         console.print(
@@ -264,6 +314,34 @@ def run(
             soft_wrap=True,
         )
     raise typer.Exit(1)
+
+
+def _precheck_apply(
+    flow: Flow,
+    flow_file: Path,
+    pname: str | None,
+    run_id: int,
+    env: str | None,
+    max_age: float | None,
+) -> None:
+    """Refuse at once a flow dry run that can't be applied (the run checks again)."""
+    from d365tool.jobs import reviewed
+    from d365tool.store import open_store
+
+    if pname is None:
+        raise fail("applying a flow dry run needs a profile (its store keeps the runs)")
+    with open_store(pname) as store:
+        try:
+            reviewed.flow_tasks(
+                store,
+                run_id,
+                flow.flow,
+                flow_file.resolve(),
+                env=env,
+                max_age_hours=reviewed.DEFAULT_MAX_AGE_HOURS if max_age is None else max_age,
+            )
+        except reviewed.ApplyRefused as e:
+            raise fail(f"Refused: {e}") from None
 
 
 @app.command("validate")

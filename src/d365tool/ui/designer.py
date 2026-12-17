@@ -1705,6 +1705,8 @@ class Designer:
         dry: bool,
         form: Any = None,
         reason: str | None = None,
+        apply: int | None = None,
+        retry: int | None = None,
     ) -> Task | str:
         if op.job is None:
             return "Fix the job first: " + "; ".join(op.errors)
@@ -1716,6 +1718,8 @@ class Designer:
             base_dir=self.ws.base_dir(op.ref),
             log_root=self.logs,
             dry_reason=reason if dry else None,
+            apply_dry_run=apply,
+            retry_failed=retry,
         )
         try:
             preflight(op.job, pname, prof, opts)
@@ -1808,11 +1812,106 @@ class Designer:
         await started(t)
         return self.task_view(request, t)
 
+    def _apply_ctx(self, request: Request) -> dict[str, Any]:
+        """What "Run this reviewed plan for real" (or a retry of a run that did) would write:
+        the dry run's write summary and review workbook, or why it can't."""
+        from d365tool.jobs import reviewed
+        from d365tool.jobs.runner import JobReport
+
+        q = request.query_params
+        run_id = _int_or_none(q.get("run"))
+        retry = _int_or_none(q.get("retry"))
+        target = q.get("target") if q.get("target") in ("#out", "#apply-out") else "#out"
+        ctx: dict[str, Any] = {"run": run_id, "retry": retry, "target": target, "why": None}
+        ref = q.get("job") or ""
+        pname_q = q.get("profile")
+        if not ref:
+            # From the run page: the job is found by its name, as a resume does.
+            if not pname_q or (run_id or retry) is None:
+                return {**ctx, "why": "Open the job to run its reviewed plan."}
+            with open_store(pname_q) as store:
+                run = store.get_run(int(run_id or retry or 0))
+            name = run["target"] if run else None
+            ref = next((j.ref for j in self.ws.all_jobs() if j.name == name), "")
+            if not ref:
+                return {**ctx, "why": f"No job named '{name}' in the jobs folder."}
+        ctx["ref"] = ref
+        op = self.open(ref)
+        if op.job is None:
+            return {**ctx, "why": "Fix the job first: " + "; ".join(op.errors)}
+        ctx["job_name"] = op.job.job
+        pname, prof, perr = self.profile_for(request, op.data)
+        if prof is None or pname is None:
+            return {**ctx, "why": perr or "No profile"}
+        ctx["profile"] = pname
+        try:
+            with open_store(pname) as store:
+                chk = reviewed.precheck(
+                    store, op.job, pname, prof, dry_run_id=run_id, retry_of=retry
+                )
+        except reviewed.ApplyRefused as e:
+            return {**ctx, "why": str(e)}
+        rv = chk.reviewed
+        ctx["run"] = rv.run_id
+        ctx["finished"] = rv.info.get("finished_at")
+        dry = reviewed.dry_report(rv)
+        if dry is not None:
+            ctx["writes"] = plan_summary(op.job, JobReport.model_validate(dry), pname, prof)
+        if (rv.folder / "review.xlsx").is_file():
+            ctx["review_url"] = f"/runs/{rv.run_id}/review?profile={quote(pname)}"
+        return ctx
+
+    async def apply_confirm(self, request: Request) -> Response:
+        """The confirmation of "Run this reviewed plan for real": what it writes and where,
+        the review workbook, and Yes / Cancel (or why it isn't available)."""
+        await self.form(request)
+        ctx = await off_loop(self._apply_ctx, request)
+        return self.render(request, "_apply_confirm.html", **ctx)
+
+    async def apply(self, request: Request) -> Response:
+        """Start the run the confirmation asked for (`confirmed=1`)."""
+        form = await self.form(request)
+        if str(form.get("confirmed") or "") != "1":
+            return self.render(
+                request,
+                "_error.html",
+                message="Confirm first: Run this reviewed plan for real asks before writing.",
+            )
+        ctx = await off_loop(self._apply_ctx, request)
+        if ctx.get("why"):
+            return self.render(request, "_error.html", message=f"Refused: {ctx['why']}")
+        op = self.open(ctx["ref"])
+        t = self._start(request, op, "apply", False, form, apply=ctx["run"], retry=ctx.get("retry"))
+        if isinstance(t, str):
+            return self.render(request, "_error.html", message=t)
+        await started(t)
+        return self.task_view(request, t)
+
+    @staticmethod
+    def _apply_offer(t: Task, rep: Any, writes: Any) -> dict[str, Any] | None:
+        """ "Run this reviewed plan for real" under a finished dry run: offered when it planned
+        writes and the environments allow them (else why not)."""
+        if not rep.dry_run or rep.local_only or t.kind not in ("dryrun", "plan"):
+            return None
+        if not rep.ok:
+            return None
+        if not any(rep.totals().values()):
+            return {"why": "the dry run planned no writes"}
+        if rep.dry_reason == "read_only" or (writes is not None and writes.read_only):
+            names = ", ".join(rep.read_only or (writes.read_only if writes else []) or [t.profile])
+            return {"why": f"{names} doesn't allow writes (read-only)"}
+        if writes is not None and writes.problems:
+            return {"why": writes.problems[0]}
+        return {"run": rep.run_id}
+
     def task_view(self, request: Request, t: Task) -> Response:
         rep = t.report
         writes = None
-        if t.kind == "plan" and t.status == "done" and rep is not None and t.job is not None:
+        done_dry = t.kind in ("plan", "dryrun") and t.status == "done"
+        if done_dry and rep is not None and t.job is not None:
             writes = plan_summary(t.job, rep, t.profile, t.profile_config)
+        offer = self._apply_offer(t, rep, writes) if done_dry and rep is not None else None
+        writes_shown = writes if t.kind == "plan" else None
         review = review_context(rep.log_dir) if rep is not None and rep.review_file else None
         return self.render(
             request,
@@ -1825,7 +1924,8 @@ class Designer:
             stats=stats_view(t.stats, None, t.done),
             profile=t.profile,
             ref=t.ref,
-            writes=writes,
+            writes=writes_shown,
+            offer=offer,
             review=review,
             review_url=f"/runs/{rep.run_id}/review?profile={quote(t.profile)}" if review else None,
             ro_notice=read_only_notice(rep, review=False)
@@ -2350,6 +2450,8 @@ class Designer:
             Route("/jobs/dryrun", self.dryrun, methods=["POST"]),
             Route("/jobs/run", self.run, methods=["POST"]),
             Route("/jobs/run/confirm", self.run_confirm, methods=["POST"]),
+            Route("/jobs/apply/confirm", self.apply_confirm, methods=["POST"]),
+            Route("/jobs/apply", self.apply, methods=["POST"]),
             Route("/jobs/task/{task_id}", self.task),
             Route("/jobs/task/{task_id}/stats", self.task_stats),
             Route("/jobs/task/{task_id}/log", self.task_log),
@@ -2368,3 +2470,10 @@ class Designer:
             Route("/wizard/dryrun", self.wizard_dryrun),
             Route("/wizard/save", self.wizard_save, methods=["POST"]),
         ]
+
+
+def _int_or_none(v: str | None) -> int | None:
+    try:
+        return int(v) if v not in (None, "") else None
+    except ValueError:
+        return None

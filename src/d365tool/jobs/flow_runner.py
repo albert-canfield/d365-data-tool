@@ -141,6 +141,8 @@ class JobRequest:
     on_event: Callable[[str], None] | None = None
     # Write only local files (`d365 flow run --local-only`); see `RunOptions.local_only`.
     local_only: bool = False
+    # Write exactly what this job dry run reviewed (`RunOptions.apply_dry_run`).
+    apply_dry_run: int | None = None
 
 
 @dataclass
@@ -272,6 +274,8 @@ def default_launcher(
         )
         if req.local_only:
             opts.local_only = True
+        if req.apply_dry_run is not None:
+            opts.apply_dry_run = req.apply_dry_run
         try:
             jr.preflight(job, pname, prof, opts)
         except jr.JobRefused as e:
@@ -279,6 +283,11 @@ def default_launcher(
         factory = client_factory or make_client
         kw: dict[str, Any] = {}
         with open_store(pname) as store:
+            if req.apply_dry_run is not None:
+                from d365tool.jobs.reviewed import nothing_reviewed
+
+                if nothing_reviewed(store, req.apply_dry_run):
+                    return JobResult(status="ok")
             async with factory(prof) as client:
                 args: dict[str, Any] = dict(
                     profile_name=pname,
@@ -493,6 +502,8 @@ class FlowReport(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     # The review workbook of the job tasks' change files (`jobs.review`).
     review_file: str | None = None
+    # The flow dry run whose job tasks' reviewed plans this run wrote.
+    applied_from: int | None = None
 
     @property
     def ok(self) -> bool:
@@ -514,6 +525,12 @@ class FlowOptions:
     # Profile for job tasks that don't name one (overrides the flow's `profile:`).
     profile: str | None = None
     environment: Environment | None = None
+    # Apply this flow dry run: each job task writes what its job's dry run in it reviewed
+    # (`apply_runs`: task path -> that job dry run; filled by `execute_flow`).
+    apply_dry_run: int | None = None
+    apply_runs: dict[str, int] = field(default_factory=dict)
+    # Hours the flow dry run can be applied after it finished.
+    apply_max_age: float | None = None
 
 
 def load_environment(base_dir: Path, env: str) -> Environment:
@@ -593,6 +610,7 @@ class FlowRunner:
             local_only=self.opts.local_only,
             env=self.opts.env,
             dry_reason=self.opts.dry_reason if self.opts.dry_run else None,
+            applied_from=self.opts.apply_dry_run,
         )
         # (task path, job run folder) of every job task run, for the review workbook.
         self._job_runs: list[tuple[str, str]] = []
@@ -1222,6 +1240,14 @@ class FlowRunner:
         resume = None
         if prev and not dry and not prev.get("dry_run") and prev.get("run_id"):
             resume = int(prev["run_id"])
+        apply = None
+        if self.opts.apply_dry_run is not None and not dry and resume is None:
+            apply = self.opts.apply_runs.get(path)
+            if apply is None:
+                raise TaskFailed(
+                    f"flow dry run {self.opts.apply_dry_run} has no reviewed dry run of this "
+                    "task's job"
+                )
         child = PrefixedControl(
             self.control, node + "/", on_job_run=lambda rid: self._job_run(path, node, rid, dry)
         )
@@ -1236,6 +1262,7 @@ class FlowRunner:
             resume_from=resume,
             on_event=lambda m: self.log(f"  {path}: {m}"),
             local_only=self.opts.local_only,
+            apply_dry_run=apply,
         )
         try:
             res = await self.launcher(req)
@@ -1276,6 +1303,12 @@ class FlowRunner:
         for var, metric in t.set.items():
             self.set_var(var, metrics[metric])
         rec.message = f"job run {res.run_id}: {res.status}"
+        if apply is not None:
+            rec.message = (
+                f"job run {res.run_id} applied dry run {apply}: {res.status}"
+                if res.run_id is not None
+                else f"dry run {apply} planned no writes; nothing to apply"
+            )
         if not res.ok:
             detail = "; ".join(res.errors[:2])
             raise TaskFailed(f"job {t.job}: {res.status}" + (f": {detail}" if detail else ""))
@@ -1885,10 +1918,15 @@ async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> Flow
             detail["dry_reason"] = run.options.dry_reason
         if run.options.local_only:
             detail["local_only"] = True
+        from d365tool.jobs import reviewed
+
+        # A flow dry run is applied only to the same flow file (`reviewed.flow_tasks`).
+        detail["file_hash"] = reviewed.file_hash(run.path)
         if store is not None and cls is not None:
             from d365tool.jobs.control import mark_interrupted
 
             mark_interrupted(store)
+            _prepare_apply(flow, run, store, detail)
             if run.resume is not None:
                 prev = store.get_run(run.resume)
                 if prev is None or prev["kind"] != "flow":
@@ -1906,6 +1944,12 @@ async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> Flow
                 control = cls.start(
                     store, "flow", flow.flow, detail=detail, breakpoints=run.breakpoints
                 )
+                if run.options.apply_dry_run is not None:
+                    reviewed.add_run(
+                        store, run.options.apply_dry_run, int(control.run_id), "apply", None
+                    )
+        elif run.options.apply_dry_run is not None:
+            raise FlowError("applying a flow dry run needs a profile (its store keeps the runs)")
         elif store is not None:
             if run.resume is not None:
                 raise FlowError("this store can't resume runs")
@@ -1959,6 +2003,12 @@ async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> Flow
                         **({"dry_reason": rep.dry_reason} if rep.dry_reason else {}),
                         **({"review": rep.review_file} if rep.review_file else {}),
                         "errors": rep.errors[:5],
+                        "file_hash": detail["file_hash"],
+                        **(
+                            {"applied_from": detail["applied_from"]}
+                            if "applied_from" in detail
+                            else {}
+                        ),
                     }
                 ),
             )
@@ -1968,3 +2018,37 @@ async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> Flow
     finally:
         if store is not None:
             store.close()
+
+
+def _prepare_apply(flow: Flow, run: FlowRun, store: Any, detail: dict[str, Any]) -> None:
+    """A flow run applying a flow dry run (or resuming one that did): check it and map
+    each job task to the job dry run it applies."""
+    from d365tool.jobs import reviewed
+
+    o = run.options
+    resuming = None
+    if run.resume is not None:
+        was, _ = reviewed.applied_from(store, run.resume)
+        if was is None:
+            if o.apply_dry_run is not None:
+                raise FlowError(f"run {run.resume} didn't apply a flow dry run")
+            return
+        o.apply_dry_run, resuming = was, run.resume
+    elif o.apply_dry_run is None:
+        return
+    if o.dry_run or o.local_only:
+        raise FlowError("applying a dry run writes for real; it can't be a dry or local-only run")
+    max_age = o.apply_max_age if o.apply_max_age is not None else reviewed.DEFAULT_MAX_AGE_HOURS
+    try:
+        o.apply_runs = reviewed.flow_tasks(
+            store,
+            o.apply_dry_run,
+            flow.flow,
+            run.path,
+            env=o.env,
+            max_age_hours=max_age,
+            resuming=resuming,
+        )
+    except reviewed.ApplyRefused as e:
+        raise FlowError(f"refused: {e}") from None
+    detail["applied_from"] = o.apply_dry_run

@@ -579,10 +579,12 @@ class UI:
         )
 
     async def run_change_file(self, request: Request) -> Response:
-        """A local-only run's change file (`?kind=rejected`: its rejected rows)."""
+        """A run's change file (`?kind=rejected`: its rejected rows; `?kind=changed`: the rows
+        not written because their record changed since the review)."""
         run_id = int(request.path_params["run_id"])
         index = int(request.path_params["index"])
         rejected = request.query_params.get("kind") == "rejected"
+        changed = request.query_params.get("kind") == "changed"
         try:
             name, _ = self._runs_profile(request)
         except ConfigError as e:
@@ -590,7 +592,7 @@ class UI:
 
         def find() -> Path | None:
             with open_store(name) as store:
-                return change_file(store, run_id, index, rejected)
+                return change_file(store, run_id, index, rejected, changed)
 
         path = await cloud.off_loop(find)
         if path is None:

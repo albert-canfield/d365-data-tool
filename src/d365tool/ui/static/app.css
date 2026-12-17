@@ -541,6 +541,9 @@ dl.keys dd { margin: 0; color: var(--fg); text-align: right; }
 .confirm .writesum p { margin: 0 0 var(--s2); }
 .confirm ul.writes { margin: 0 0 var(--s3); padding-left: 1.2em; }
 .confirm ul.writes li { margin: 2px 0; }
+/* "Run this reviewed plan for real" and "Write the failed rows again" under a run. */
+.applyoffer { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin: var(--s3) 0 0; }
+.applyoffer p { margin: 0; flex-basis: 100%; }
 
 /* loading */
 .spinner { display: inline-block; width: .9em; height: .9em; border: 2px solid var(--line-strong); border-top-color: var(--accent);

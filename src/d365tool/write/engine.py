@@ -54,10 +54,12 @@ from d365tool.write.coerce import converts_local, is_empty, parse_datetime
 from d365tool.write.diff import drop_unchanged
 from d365tool.write.duprules import DuplicateRule, check_rule, load_rule, resolve_rule_matches
 from d365tool.write.executor import (
+    CHANGED,
     RESULT,
     WRITTEN_RESULTS,
     Executor,
     Outcome,
+    Recheck,
     make_batches,
     outcome_row,
 )
@@ -201,6 +203,11 @@ class RunResult(BaseModel):
     @property
     def failed(self) -> int:
         return self.counts.get("failed", 0)
+
+    @property
+    def changed_since_review(self) -> int:
+        """Change-checked writes refused because the record changed since it was read."""
+        return self.counts.get(CHANGED, 0)
 
 
 ID_NAMESPACE = uuid.UUID("6f1c2b0e-3d5a-5e8f-9b47-d365d365d365")
@@ -582,6 +589,73 @@ def load_plan_data(store: Store, plan_id: str) -> dict[str, Any]:
     return _unpack(row["records"])
 
 
+def pack_plan_data(data: dict[str, Any]) -> bytes:
+    """A plan's records in the stored form (`load_plan_data` reads it back)."""
+    return _pack(data)
+
+
+def unpack_plan_data(blob: bytes) -> dict[str, Any]:
+    return _unpack(blob)
+
+
+def save_plan_data(store: Store, plan_id: str, data: dict[str, Any]) -> None:
+    """Replace the records of an unexecuted plan (e.g. with the versions read for the
+    change check); its summary stays."""
+    row = store.get_plan(plan_id)
+    if row is None:
+        raise WriteGuardError(f"No plan '{plan_id}'.")
+    if row["executed_run_id"] is not None:
+        raise WriteGuardError(f"Plan {plan_id} already ran as run {row['executed_run_id']}")
+    store.update_plan(plan_id, row["plan_json"], _pack(data))
+
+
+def import_plan(
+    store: Store,
+    plan: WritePlan,
+    data: dict[str, Any],
+    *,
+    ttl_seconds: float,
+    now: Callable[[], float] = time.time,
+) -> WritePlan:
+    """Store a copy of a plan made elsewhere (a reviewed dry run's) as a new, unexecuted
+    plan with its own id, and return it. Counts follow `data`'s records and rows."""
+    records = [Record.model_validate(r) for r in data["records"]]
+    counts = {a.value: 0 for a in CRUD_ACTIONS}
+    if not plan.action.is_crud:
+        counts[plan.action.value] = 0
+    for r in records:
+        counts[r.op.value] = counts.get(r.op.value, 0) + 1
+    invalid = [RowIssue.model_validate(i) for i in data["invalid"]]
+    skipped = [RowIssue.model_validate(i) for i in data["skipped"]]
+    created = now()
+    copy = plan.model_copy(
+        update={
+            "id": uuid.uuid4().hex,
+            "created_at": created,
+            "expires_at": created + ttl_seconds,
+            "rows_read": len(data["rows"]),
+            "counts": counts,
+            "batches": len(make_batches(records, plan.spec.options.batch_size)),
+            "invalid_count": len(invalid),
+            "skipped_count": len(skipped),
+            "invalid": invalid[:PLAN_ISSUES_KEPT],
+            "skipped": skipped[:PLAN_ISSUES_KEPT],
+            "unchanged_count": sum(1 for i in skipped if i.code == "UNCHANGED"),
+        }
+    )
+    store.put_plan(
+        copy.id,
+        copy.profile,
+        copy.entity,
+        copy.action.value,
+        copy.created_at,
+        copy.expires_at,
+        copy.model_dump_json(),
+        _pack(data),
+    )
+    return copy
+
+
 def retract_rows(store: Store, plan_id: str, issues: list[RowIssue]) -> dict[str, int]:
     """Drop the records of rows (1-based in the plan's input) from an unexecuted plan,
     recording them as skipped with the given issues; returns the records dropped by
@@ -645,8 +719,14 @@ async def execute_plan(
     gate: Gate | None = None,
     log_dir: Path | None = None,
     failed_before: int = 0,
+    recheck: Recheck | None = None,
 ) -> RunResult:
     """Run a plan made by `plan_write`. Refuses read-only profiles and expired or used plans.
+
+    Records carrying a version (`Record.etag`, `if_none_match`) are written only when their
+    record is unchanged; a refused one ends `changed_since_review` and is not sent again.
+    `recheck` (see `executor.Recheck`) tells which of those already hold the planned values
+    (an earlier attempt of the same batch wrote them): they count as written.
 
     `gate(batch_index)` is awaited before each batch is sent; when it raises, batches in
     flight finish and are checkpointed, nothing more is sent, the run is recorded as
@@ -703,6 +783,7 @@ async def execute_plan(
         sleep=sleep,
         gate=gate,
         failed_before=failed_before,
+        recheck=recheck,
     )
 
 
@@ -717,6 +798,7 @@ async def resume_run(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     gate: Gate | None = None,
     failed_before: int = 0,
+    recheck: Recheck | None = None,
 ) -> RunResult:
     """Continue a run, skipping batches whose checkpoint was committed; a batch that was
     in flight when the run stopped is sent again (see the module docstring)."""
@@ -744,6 +826,7 @@ async def resume_run(
         sleep=sleep,
         gate=gate,
         failed_before=failed_before,
+        recheck=recheck,
     )
 
 
@@ -760,6 +843,7 @@ async def _run(
     sleep: Callable[[float], Awaitable[None]],
     gate: Gate | None = None,
     failed_before: int = 0,
+    recheck: Recheck | None = None,
 ) -> RunResult:
     spec = plan.spec
     target = Target.model_validate(data["target"])
@@ -783,6 +867,7 @@ async def _run(
         log=logs.log,
         caller=caller,
         elastic=plan.elastic,
+        recheck=recheck,
     )
     prev_hook = client.on_retry
     client.on_retry = ex.on_retry
@@ -995,7 +1080,7 @@ async def _run(
             logs.log(f"stopped before sending more batches: {halted[0]}")
         elif stop.is_set():
             status = "failed"
-        elif counts.get("failed"):
+        elif counts.get("failed") or counts.get(CHANGED):
             status = "completed_with_errors"
         else:
             status = "ok"
@@ -1035,6 +1120,7 @@ async def _run(
             "end": iso(finished),
             "rows_read": plan.rows_read,
             **{k: counts.get(k, 0) for k in (*WRITTEN, "skipped", "failed", "unchanged")},
+            **({CHANGED: counts[CHANGED]} if counts.get(CHANGED) else {}),
             "executed": sum(counts.get(RESULT[a], 0) for a in Action if not a.is_crud),
             "throttling_waits_s": result.throttle_wait_s,
             "throttled_requests": ex.throttled,

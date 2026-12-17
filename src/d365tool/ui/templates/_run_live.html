@@ -23,6 +23,26 @@
     {% if rv.live %}<span class="muted run-live-note">{{ icon('refresh') }} Updating every 2 s</span>{% endif %}
     <span class="run-state-actions">{{ run_controls(rv, profile, 'detail') }}</span>
   </div>
+  {% set changed_dests = (report.destinations if report and run.kind == 'job' else []) | selectattr('changed_file') | list %}
+  {% if offer or changed_dests %}
+  <div class="applyoffer">
+    {% if offer and offer.applied_from %}<p class="muted">{{ icon('check-circle') }} Applied from dry run <a href="/runs/{{ offer.applied_from }}?{{ pq }}">{{ offer.applied_from }}</a>{% if offer.retry_of %}: only the rows run <a href="/runs/{{ offer.retry_of }}?{{ pq }}">{{ offer.retry_of }}</a> didn't write{% endif %}. The sources were not read again.</p>{% endif %}
+    {% for d in changed_dests %}
+    <p><span class="badge bad">{{ d.changed_since_review }} changed since review</span>
+      <a href="/runs/{{ run.id }}/changes/{{ d.index }}?kind=changed&amp;{{ pq }}" download title="Download">{{ icon('download') }} {{ d.label }}</a>
+      <small class="muted">not written: the record changed after it was read; reviewed, current and new values</small></p>
+    {% endfor %}
+    {% if offer %}
+    {% if offer.applied_in %}<p class="muted">{{ icon('check-circle') }} Applied in run{{ 's' if offer.applied_in | length > 1 }} {% for r in offer.applied_in %}<a href="/runs/{{ r }}?{{ pq }}">{{ r }}</a>{{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+    {% if offer.dry and not offer.applied_in %}
+      {% if offer.why %}<p class="muted">{{ icon('lock') }} Run this reviewed plan for real isn't available: {{ offer.why }}.</p>
+      {% else %}<button class="danger" hx-post="/jobs/apply/confirm?run={{ run.id }}&{{ pq }}&target=%23apply-out" hx-target="#apply-out">{{ icon('play') }} Run this reviewed plan for real</button>
+      <small class="muted">Writes exactly what this dry run planned, each record only if unchanged since; asks first.</small>{% endif %}
+    {% endif %}
+    {% if offer.can_retry %}<button class="secondary" hx-post="/jobs/apply/confirm?retry={{ run.id }}&{{ pq }}&target=%23apply-out" hx-target="#apply-out">{{ icon('refresh') }} Write the failed rows again</button>{% endif %}
+    {% endif %}
+  </div>
+  {% endif %}
   {% if rv.resumable %}<p class="muted run-state-help">This run did not finish ({{ rv.state | replace('_', ' ') }}). Resuming continues from its last checkpoint: finished parts are skipped and committed write batches aren't sent again.</p>{% endif %}
   {% if rdetail.errors %}<ul class="run-errors">{% for e in rdetail.errors %}<li class="err-text">{{ e }}</li>{% endfor %}</ul>{% endif %}
 </div>

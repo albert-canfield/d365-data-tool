@@ -1,5 +1,6 @@
 {% from "_ui.html" import icon %}
-{% set label = {'dryrun': 'Dry run', 'plan': 'Dry run before writing', 'run': 'Run'}[t.kind] %}
+{% set label = {'dryrun': 'Dry run', 'plan': 'Dry run before writing', 'run': 'Run', 'apply': 'Reviewed plan, written for real'}[t.kind] %}
+{% if rep and rep.retry_of %}{% set label = 'Failed rows written again' %}{% endif %}
 {% if rep and rep.local_only and t.kind == 'run' %}{% set label = 'Run (local files only)' %}{% endif %}
 {% if t.reason == 'read_only' or (rep and rep.dry_reason == 'read_only') %}{% set label = 'Dry run (environment is read-only)' %}{% endif %}
 <div class="card task" id="task-{{ t.id }}">
@@ -25,18 +26,29 @@
   <p>{% if rep.dry_run %}Nothing was written.{% elif rep.local_only %}Nothing was written to {{ t.profile }}.{% endif %}
     Totals: {% for k, v in sums.totals.items() %}<strong>{{ k }} {{ v }}</strong>{{ ', ' if not loop.last }}{% else %}nothing to do{% endfor %}
     {% if sums.invalid %} &middot; <span class="badge bad">{{ sums.invalid }} invalid rows</span>{% endif %}
-    {% if not rep.dry_run %} &middot; written {{ sums.written }}, failed {{ sums.failed }}{% endif %}
+    {% if not rep.dry_run %} &middot; written {{ sums.written }}, failed {{ sums.failed }}{% if rep.applied_from %}, changed since review <span class="{{ 'err-text' if rep.changed_since_review }}">{{ rep.changed_since_review }}</span>{% endif %}{% endif %}
     &middot; <a href="/runs/{{ rep.run_id }}?profile={{ t.profile | urlencode }}">run {{ rep.run_id }} on the Runs page</a></p>
+  {% if rep.applied_from %}<p class="muted">Written from the reviewed plan of dry run <a href="/runs/{{ rep.applied_from }}?profile={{ t.profile | urlencode }}">{{ rep.applied_from }}</a>{% if rep.retry_of %}: only the rows run <a href="/runs/{{ rep.retry_of }}?profile={{ t.profile | urlencode }}">{{ rep.retry_of }}</a> didn't write{% endif %}. The sources were not read again.</p>{% endif %}
+  {% set changed_dests = rep.destinations | selectattr('changed_file') | list %}
+  {% if changed_dests %}
+  <h3>Changed since review <small class="muted">not written: the record changed after it was read</small></h3>
+  <ul class="postlist">{% for d in changed_dests %}
+    <li><span class="badge bad">{{ d.changed_since_review }} row{{ '' if d.changed_since_review == 1 else 's' }}</span>
+      <a href="/runs/{{ rep.run_id }}/changes/{{ d.index }}?kind=changed&amp;profile={{ t.profile | urlencode }}" download title="Download">{{ icon('download') }} {{ d.label }}</a>
+      <small class="muted">reviewed, current and new values</small> <code>{{ d.changed_file }}</code></li>
+  {% endfor %}</ul>
+  {% endif %}
+  {% set show_changed = rep.destinations | selectattr('changed_since_review') | list %}
   <div class="tablewrap"><table>
-    <thead><tr><th>Destination</th><th>Target</th><th>Action</th><th>Status</th><th>Rows</th><th>Planned</th><th>Invalid</th><th>Skipped</th>{% if not rep.dry_run %}<th>Written</th><th>Failed</th>{% endif %}</tr></thead>
+    <thead><tr><th>Destination</th><th>Target</th><th>Action</th><th>Status</th><th>Rows</th><th>Planned</th><th>Invalid</th><th>Skipped</th>{% if not rep.dry_run %}<th>Written</th><th>Failed</th>{% if show_changed %}<th>Changed since review</th>{% endif %}{% endif %}</tr></thead>
     <tbody>
     {% for d in rep.destinations %}
     <tr><td>{{ d.label }}</td><td><code>{{ d.target }}</code></td><td>{{ d.action or '' }}</td>
       <td><span class="badge {{ 'ok' if d.status in ('ok', 'planned') else 'bad' if d.status in ('error', 'failed', 'completed_with_errors') else '' }}">{{ d.status }}</span></td>
       <td>{{ d.rows_selected }}</td><td>{% for k, v in d.counts.items() %}{{ k }} {{ v }}{{ ', ' if not loop.last }}{% endfor %}</td>
-      <td>{{ d.invalid }}</td><td>{{ d.skipped }}</td>{% if not rep.dry_run %}<td>{{ d.written }}</td><td>{{ d.failed }}</td>{% endif %}</tr>
+      <td>{{ d.invalid }}</td><td>{{ d.skipped }}</td>{% if not rep.dry_run %}<td>{{ d.written }}</td><td>{{ d.failed }}</td>{% if show_changed %}<td class="{{ 'err-text' if d.changed_since_review }}">{{ d.changed_since_review }}</td>{% endif %}{% endif %}</tr>
     {% if d.errors or d.warnings or d.first_invalid or d.samples %}
-    <tr class="detail"><td colspan="{{ 10 if not rep.dry_run else 8 }}">
+    <tr class="detail"><td colspan="{{ (11 if show_changed else 10) if not rep.dry_run else 8 }}">
       {% for e in d.errors %}<div class="msg err">{{ e }}</div>{% endfor %}
       {% for w in d.warnings %}<div class="msg warn">{{ w }}</div>{% endfor %}
       {% if d.first_invalid %}<details open><summary>Invalid rows ({{ d.invalid }})</summary>
@@ -53,6 +65,22 @@
   <ul class="postlist">{% for line in rep.post %}<li><span class="badge {{ '' if rep.dry_run else 'ok' }}">{{ 'plan' if rep.dry_run else 'done' }}</span><code>{{ line }}</code></li>{% endfor %}</ul>
   {% endif %}
   {% if md %}<details><summary>Full dry-run report</summary><pre class="report">{{ md }}</pre></details>{% endif %}
+  {% if offer and t.kind == 'dryrun' %}
+  <div class="applyoffer">
+    {% if offer.run %}
+    <button class="danger" hx-post="/jobs/apply/confirm?job={{ ref | urlencode }}&profile={{ t.profile | urlencode }}&run={{ offer.run }}" hx-target="#out" hx-swap="beforeend">{{ icon('play') }} Run this reviewed plan for real</button>
+    <small class="muted">Writes exactly what this dry run planned, each record only if unchanged since; asks first.</small>
+    {% else %}
+    <p class="muted">{{ icon('lock') }} Run this reviewed plan for real isn't available: {{ offer.why }}.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if t.kind == 'apply' and rep.applied_from and rep.status in ('completed_with_errors', 'failed') and sums.failed %}
+  <div class="applyoffer">
+    <button class="secondary" hx-post="/jobs/apply/confirm?job={{ ref | urlencode }}&profile={{ t.profile | urlencode }}&retry={{ rep.run_id }}" hx-target="#out" hx-swap="beforeend">{{ icon('refresh') }} Write the failed rows again</button>
+    <small class="muted">Only the rows that failed or weren't sent, with the versions reviewed. Rows changed since the review aren't retried.</small>
+  </div>
+  {% endif %}
   {% if t.kind == 'plan' and t.status == 'done' %}
     {% if rep.ok and sums.totals %}
     <div class="msg warn confirm" role="alertdialog">
@@ -66,7 +94,9 @@
       </div>
       {% else %}
       <p>Run job <strong>{{ t.job_name }}</strong> for real on profile <strong>{{ t.profile }}</strong>?</p>
+      {% if offer and offer.run %}<p class="muted"><strong>Run this reviewed plan for real</strong> writes exactly the rows above, each record only if unchanged since this dry run read it; <strong>Yes, run it</strong> reads the sources again.</p>{% endif %}
       <div class="row">
+        {% if offer and offer.run %}<button class="danger" hx-post="/jobs/apply?job={{ ref | urlencode }}&profile={{ t.profile | urlencode }}&run={{ offer.run }}" hx-vals='{"confirmed": "1"}' hx-target="#out">{{ icon('play') }} Run this reviewed plan for real</button>{% endif %}
         <button class="danger" hx-post="/jobs/run/confirm?job={{ ref | urlencode }}&profile={{ t.profile | urlencode }}&task={{ t.id }}" hx-target="#out">Yes, run it</button>
         <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
       </div>

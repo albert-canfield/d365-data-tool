@@ -1,0 +1,27 @@
+{% from "_ui.html" import icon %}
+{# Confirmation of "Run this reviewed plan for real" (or of writing a run's failed rows
+   again): what the dry run planned and where, its review workbook, and Yes / Cancel; or why
+   it isn't available. #}
+{% set pq = 'profile=' ~ (profile | urlencode) if profile else '' %}
+<div class="confirm applybox" role="alertdialog" aria-labelledby="apply-title">
+  <p id="apply-title"><strong>{{ 'Write the failed rows again' if retry else 'Run this reviewed plan for real' }}</strong>{% if job_name %} <small class="muted">{{ job_name }}{% if profile %} on {{ profile }}{% endif %}</small>{% endif %}</p>
+  {% if why %}
+  <p><span class="badge bad">{{ icon('alert') }} not available</span> {{ why }}</p>
+  <div class="row"><button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Close</button></div>
+  {% else %}
+  {% include "_write_summary.html" %}
+  <p>From dry run <a href="/runs/{{ run }}?{{ pq }}">{{ run }}</a>{% if finished %}, finished {{ finished | ts }}{% endif %}{% if review_url %}: <a href="{{ review_url }}" download>{{ icon('download') }} Download review workbook</a> (each record's current and new values){% endif %}.</p>
+  {% if retry %}<p>Only the rows run <a href="/runs/{{ retry }}?{{ pq }}">{{ retry }}</a> failed or didn't send are written; rows it wrote aren't written again.</p>{% endif %}
+  <p class="muted">The sources are not read again: exactly the reviewed rows are written. A record that changed since the review is not written; it is listed in a "changed since review" file instead.</p>
+  {% if writes and writes.problems %}
+  <p>Nothing can be written until then.</p>
+  <div class="row"><button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Close</button></div>
+  {% else %}
+  <form class="row" hx-post="/jobs/apply?job={{ ref | urlencode }}&{{ pq }}&run={{ run }}{{ '&retry=' ~ retry if retry }}" hx-target="{{ target }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="confirmed" value="1">
+    <button type="submit" class="danger">{{ icon('play') }} Yes, write the reviewed plan</button>
+    <button class="secondary" type="button" onclick="this.closest('.confirm').remove()">Cancel</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</div>
