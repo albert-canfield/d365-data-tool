@@ -496,15 +496,17 @@ class Designer:
         except jf.FolderError as e:
             return self.render(request, "_job_folder_menu.html", t=None, error=str(e))
         why = await off_loop(jf.kept_because, self.ws, t.ref) if t.kind == "folder" else None
+        fixed = await off_loop(jf.fixed_because, self.ws, t.ref) if t.kind == "folder" else None
         panels = {"root": ("new",), "project": ("new", "settings"), "folder": ("new", "rename")}
         panel = q.get("panel")
-        if t.missing or panel not in panels[t.kind]:
+        if t.missing or panel not in panels[t.kind] or (panel == "rename" and fixed):
             panel = None
         return self.render(
             request,
             "_job_folder_menu.html",
             t=t,
             why=why,
+            fixed=fixed,
             panel=panel,
             error=None,
             menu_url=self.url("/jobs/folders/menu", folder=t.ref),

@@ -1,5 +1,5 @@
 sql: |
-  SELECT fullname FROM contact WHERE lastname IN ('Smith', 'Jones', 'McQueen')
+  SELECT fullname FROM contact WHERE lastname IN ('Smith', 'Jones', 'Murphy')
 fetchxml: |
   <fetch>
     <entity name='contact'>
@@ -8,9 +8,9 @@ fetchxml: |
         <condition attribute='lastname' operator='in'>
           <value>Smith</value>
           <value>Jones</value>
-          <value>McQueen</value>
+          <value>Murphy</value>
         </condition>
       </filter>
     </entity>
   </fetch>
-odata: contacts?$select=fullname&$filter=(lastname eq 'Smith' or lastname eq 'Jones' or lastname eq 'McQueen')
+odata: contacts?$select=fullname&$filter=(lastname eq 'Smith' or lastname eq 'Jones' or lastname eq 'Murphy')

@@ -436,6 +436,17 @@ def _plain(ws: Workspace, ref: str) -> tuple[Folder, Path]:
     return Folder(ref, path.name, path, group, rel), path
 
 
+def fixed_because(ws: Workspace, ref: str) -> str | None:
+    """Why a folder can't be renamed or deleted (a top folder or one holding a listed
+    project), or None."""
+    try:
+        _plain(ws, ref)
+    except FolderError as e:
+        msg = str(e)
+        return msg[:1].upper() + msg[1:]
+    return None
+
+
 def rename(ws: Workspace, ref: str, name: str) -> str:
     """Rename a plain folder where it is; the new folder ref. Nothing inside it changes."""
     f, path = _plain(ws, ref)

@@ -1,5 +1,5 @@
 {# The cog menu of a folder in the Jobs page's folder panel, swapped into its menu list: the
-   folder's actions, or one of its forms (panel). Needs t, why, panel, menu_url, error. #}
+   folder's actions, or one of its forms (panel). Needs t, why, fixed, panel, menu_url, error. #}
 {% from "_ui.html" import icon %}
 {% from "_fieldhelp.html" import field_help %}
 {% if error or not t %}
@@ -55,7 +55,11 @@
   <button type="button" role="menuitem" class="menu-link" hx-get="{{ menu_url ~ q }}panel=new" hx-target="closest .menu-list" hx-swap="innerHTML">{{ icon('plus') }} New folder here&hellip;</button>
   {% endif %}
   {% if t.kind == 'folder' %}
+  {% if fixed %}
+  <button type="button" role="menuitem" class="menu-link" aria-disabled="true" title="{{ fixed }}">{{ icon('pencil') }} Rename</button>
+  {% else %}
   <button type="button" role="menuitem" class="menu-link" hx-get="{{ menu_url ~ q }}panel=rename" hx-target="closest .menu-list" hx-swap="innerHTML">{{ icon('pencil') }} Rename&hellip;</button>
+  {% endif %}
   <div class="menu-sep" role="separator"></div>
   {% if why %}
   <button type="button" role="menuitem" class="menu-link danger" aria-disabled="true" title="{{ why }}" aria-describedby="jf-why-{{ t.key }}">{{ icon('trash') }} Delete folder</button>
