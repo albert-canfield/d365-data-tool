@@ -533,7 +533,7 @@ wheels = [
 
 [[package]]
 name = "d365-data-tool"
-version = "0.5.7"
+version = "0.5.8"
 source = { editable = "." }
 dependencies = [
     { name = "azure-identity" },
