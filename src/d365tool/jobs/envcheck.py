@@ -35,6 +35,7 @@ Level = Literal["error", "warning", "info"]
 SKIP_DIRS = {"output", "logs", "out", "environments", "__pycache__", "node_modules"}
 MAX_FILES = 2000
 _PROFILE_LINE = re.compile(r"^profile\s*:.*$", re.M)
+_FLOW_NAME_LINE = re.compile(r"^flow\s*:.*$", re.M)
 _TEMPLATED = re.compile(r"[{}$@]|%\w+%")
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]|^\\\\")
 
@@ -389,6 +390,13 @@ def strip_profile(text: str) -> str:
     return _PROFILE_LINE.sub("", text.replace("\r\n", "\n"))
 
 
+def strip_env_lines(text: str, kind: str) -> str:
+    """What two copies of a file must share: without the top-level `profile:` line and, for a
+    flow, its `flow:` name (a copy may name its flow after its environment)."""
+    text = strip_profile(text)
+    return _FLOW_NAME_LINE.sub("", text) if kind == "flow" else text
+
+
 def _produced(jobs: list[tuple[str, Path, Any]]) -> dict[Path, str]:
     """Local files the folder's jobs write (file destinations), by resolved path."""
     from d365tool.connectors.storage import is_remote
@@ -439,7 +447,8 @@ def compare_folders(folder: Path, other: Path) -> list[EnvFinding]:
         if rel not in mine:
             out.append(EnvFinding("warning", rel, "compare", f"only in {name}", None, kind))
             continue
-        a, b = strip_profile(mine[rel]).splitlines(), strip_profile(theirs[rel]).splitlines()
+        a = strip_env_lines(mine[rel], kind).splitlines()
+        b = strip_env_lines(theirs[rel], kind).splitlines()
         if a == b:
             continue
         diff = [

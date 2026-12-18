@@ -268,7 +268,7 @@ Sources and destinations read and write the job's environment unless they name t
 - the job profiles used: one environment per folder (the project's expected environment, else its default environment, else the one most jobs use). A job on another one is an error;
 - sources, destinations and flow tasks that name another environment (redundant ones as hints), flow tasks whose job file or `after:` names are missing;
 - local paths that leave the folder (`..` or absolute paths, a warning: both copies would share them) and inputs or script files that don't exist (an error). Outputs a run creates are fine;
-- with **Compare with** another folder, the job and flow files that differ beyond the job's `profile:` line, and those only one side has, so drift between UAT and PROD is visible.
+- with **Compare with** another folder, the job and flow files that differ beyond the job's `profile:` line (and a flow's `flow:` name, which each copy may set for its environment), and those only one side has, so drift between UAT and PROD is visible.
 
 After a check the folder's header shows a small status badge; click it to check again. The same check on the command line exits 1 on errors, so it can gate a release:
 

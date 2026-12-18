@@ -230,3 +230,13 @@ def test_an_input_another_job_makes_is_a_hint_until_it_runs(pair):
     assert [f.level for f in found] == ["info"]
     assert "accounts.yaml makes it, so run that first" in found[0].message
     assert not rep.errors
+
+
+def test_compare_lets_each_copy_name_its_flow(pair):
+    uat, prod = pair
+    write(prod, "nightly.flow.yaml", FLOW.replace("flow: nightly", "flow: nightly-prod"))
+    rep = check_folder(prod, compare=uat)
+    assert not [f for f in rep.findings if f.where == "compare"]
+    write(prod, "nightly.flow.yaml", FLOW.replace("after: [accounts]", "after: []"))
+    rep = check_folder(prod, compare=uat)
+    assert [f.file for f in rep.findings if f.where == "compare"] == ["nightly.flow.yaml"]
