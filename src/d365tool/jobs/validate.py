@@ -214,6 +214,13 @@ def _file_source_columns(
             cols = _csv_header(src, first)
         elif isinstance(src, ParquetSource):
             cols = parquet.parquet_columns(first)
+        elif isinstance(src, XlsxSource):
+            from d365tool.jobs.files import FileError, iter_xlsx_source
+
+            try:
+                cols = next(iter(iter_xlsx_source(src, first)), (None, []))[0]
+            except FileError as e:
+                err(str(e))
         elif isinstance(src, XmlSource):
             from d365tool.connectors.xmlfile import XmlFileError, read_xml
 
