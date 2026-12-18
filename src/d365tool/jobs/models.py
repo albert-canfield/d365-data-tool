@@ -1310,7 +1310,8 @@ class FileDestination(_Model):
         False,
         description="A dry run also writes its preview next to the real file, named "
         "'<name> (dry run)<extension>', so the proposed file can be reviewed where the real one "
-        "goes; only a real run writes the real file. Local, uncompressed files only.",
+        "goes; only a real run writes the real file. In a flow dry run, later job tasks that "
+        "read the file read the copy. Local, uncompressed files only.",
     )
     # Output column (header) -> source column. Empty: every column of `from`.
     columns: dict[str, str] = Field(default_factory=dict)

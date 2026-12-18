@@ -134,6 +134,7 @@ from d365tool.jobs.execution import LocalRunControl, RunControl, RunEvent, RunSt
 from d365tool.jobs.files import (
     FILE_COLUMN,
     FILE_SOURCES,
+    DryRunInput,
     FileError,
     file_target,
     infer_kind,
@@ -141,6 +142,7 @@ from d365tool.jobs.files import (
     member_name,
     missing_types,
     needs_staging,
+    path_key,
     target_label,
     write_csv,
     write_csv_batches,
@@ -354,6 +356,10 @@ class RunOptions:
     retry_failed: int | None = None
     # Hours a dry run can be applied after it finished (None: the job's `apply_max_age`).
     apply_max_age: float | None = None
+    # A dry run inside a flow dry run: the dry-run copies (`dry_run_copy`) earlier tasks of
+    # that flow run made, by the real file's `path_key`. A file source of one of those files
+    # reads the copy. None: not in a flow dry run.
+    dry_run_inputs: dict[str, DryRunInput] | None = None
 
 
 class DestinationReport(BaseModel):
@@ -415,6 +421,9 @@ class DestinationReport(BaseModel):
     # run folder (`output_preview`).
     output_file: str | None = None
     output_preview: bool = False
+    # `dry_run_copy`: the copy a dry run wrote next to the real file, and the real file.
+    dry_run_copy: str | None = None
+    real_path: str | None = None
     # Change check (`write_if_unchanged`, applied dry runs): rows not written because their
     # record changed since it was read, and the file listing them.
     changed_since_review: int = 0
@@ -474,6 +483,9 @@ class JobReport(BaseModel):
     # failed rows it wrote again (--retry-failed).
     applied_from: int | None = None
     retry_of: int | None = None
+    # Sources that read a dry-run copy an earlier task of the flow dry run made instead of
+    # the real file: {"source", "path", "copy", "task", "note"}.
+    dry_run_inputs: list[dict[str, str]] = Field(default_factory=list)
 
     @property
     def changed_since_review(self) -> int:
@@ -1717,6 +1729,8 @@ class JobRunner(ReviewedRun, GuardRun):
         done = self._done(low)
         if done is not None and self._has_table(name):
             rep.sources[name] = done.get("info") or {}
+            if rep.sources[name].get("dry_run_input"):
+                rep.dry_run_inputs.append(rep.sources[name]["dry_run_input"])
             if done.get("token"):
                 self._tokens[name] = tuple(done["token"])  # type: ignore[assignment]
             self._skipped(low, done)
@@ -1926,6 +1940,7 @@ class JobRunner(ReviewedRun, GuardRun):
         ones from a local temporary copy. A resumed run continues with the file and row
         where the earlier attempt stopped, when the source lists the same files."""
         node = f"source:{name}"
+        src = self._dry_run_input(name, src, info)
         cp = self._partial(name, node)
         start, resume, expect = (0, 0), 0, None
         if cp and cp.get("item") is not None:
@@ -1996,6 +2011,42 @@ class JobRunner(ReviewedRun, GuardRun):
             got = self.db.execute(f"SELECT count(DISTINCT {q(FILE_COLUMN)}) FROM {q(name)}")
             info["files"] = int(got.fetchone()[0])
         return staged
+
+    def _dry_run_input(self, name: str, src: Any, info: dict[str, Any]) -> Any:
+        """In a flow dry run, a source of a file an earlier task of that run wrote a dry-run
+        copy of reads the copy (what a real run of that task would have written)."""
+        inputs = self.opts.dry_run_inputs
+        if not inputs or not self.opts.dry_run or not src.path or needs_staging(src):
+            return src
+        real = self.path(src.path)
+        got = inputs.get(path_key(real))
+        if got is None:
+            return src
+        copy = Path(got.copy)
+        shown = self._shown(copy)
+        if not copy.is_file():
+            raise FileError(
+                f"the dry-run copy '{shown}' made by task {got.task} earlier in this flow dry "
+                "run is gone; run the flow dry run again"
+            )
+        note = (
+            f"source {name}: read the dry-run copy '{shown}' made by task {got.task} earlier "
+            "in this flow dry run"
+        )
+        entry = {"source": name, "path": str(real), "copy": str(copy), "task": got.task}
+        entry["note"] = note
+        info["dry_run_input"] = entry
+        assert self.report is not None
+        self.report.dry_run_inputs.append(entry)
+        self.log(note)
+        return src.model_copy(update={"path": str(copy)})
+
+    def _shown(self, p: Path) -> str:
+        """A path relative to the job's folder (as a job file would name it)."""
+        try:
+            return Path(os.path.relpath(p.resolve(), Path(self.base_dir).resolve())).as_posix()
+        except (ValueError, OSError):
+            return str(p)
 
     def _source_warning(self, name: str, message: str) -> None:
         assert self.report is not None
@@ -4202,11 +4253,21 @@ class JobRunner(ReviewedRun, GuardRun):
         if self.plan_only(d):
             dr.status = "planned"
             preview = self.run_dir / "files" / member_name(d)
-            if total - held:
+            # In a flow dry run a later task may read the copy: with no rows it is the empty
+            # file a real run would leave.
+            empty = (
+                not total - held
+                and self.opts.dry_run_inputs is not None
+                and d.dry_run_copy
+                and d.mode != "append"
+                and not d.skip_if_empty
+            )
+            if total - held or empty:
                 self._write_file(d, preview, header, batches, mode="overwrite")
+            if total - held:
                 dr.warnings.append(f"preview of the rows: {preview}")
                 dr.output_file, dr.output_preview = str(preview), True
-            self._dry_run_copy(d, dr, preview if total - held else None)
+            self._dry_run_copy(d, dr, preview if total - held or empty else None)
             self.log(f"{dr.label}: would {verb} {total - held} rows to {target}")
         elif not total - held and (d.skip_if_empty or d.mode == "append"):
             dr.status = "ok"
@@ -4246,7 +4307,13 @@ class JobRunner(ReviewedRun, GuardRun):
             return
         copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(preview, copy)
+        dr.dry_run_copy, dr.real_path = str(copy), str(real)
         dr.warnings.append(f"dry-run copy: {copy}")
+        if d.mode == "append" and self.opts.dry_run_inputs is not None:
+            dr.warnings.append(
+                "dry-run copy: holds only the rows this dry run would append, so later tasks "
+                "of the flow dry run read the real file"
+            )
         self.log(f"{dr.label}: dry-run copy written to {copy}")
 
     def _write_file(

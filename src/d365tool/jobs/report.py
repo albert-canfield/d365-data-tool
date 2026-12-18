@@ -152,6 +152,9 @@ def render_markdown(rep: JobReport) -> str:
             "ran for real. Records a create would make carry placeholder ids starting "
             f"`{PLACEHOLDER_PREFIX}`.",
         ]
+    if rep.dry_run_inputs:
+        out += ["", "## Dry-run inputs", ""]
+        out += [f"- {_cell(e.get('note', ''))}." for e in rep.dry_run_inputs]
     lines = change_file_lines(rep)
     if lines:
         out += ["", "## Change files", "", f"{change_files_note(rep).capitalize()}.", ""]
@@ -407,6 +410,8 @@ def print_report(rep: JobReport, console: Console) -> None:
     for name, n in rep.steps.items():
         src.add_row(name, "step", str(n), "", "")
     console.print(src)
+    for e in rep.dry_run_inputs:
+        console.print(f"[cyan]Dry-run input:[/cyan] {escape(e.get('note', ''))}", soft_wrap=True)
     if rep.acting_as:
         console.print(f"Acting as {escape(acting_label(rep))} (Run as on the profile)")
     t = Table(title=f"Destinations: [{colour}]{rep.status}[/{colour}]")

@@ -105,6 +105,10 @@
 {% if report and report.dry_reason == 'read_only' %}
 <div class="msg warn ro-notice">{{ icon('lock') }} {{ (report.read_only or [profile]) | join(', ') }} {{ 'is' if (report.read_only or [1]) | length == 1 else 'are' }} read-only, so this ran as a dry run. Nothing was written.</div>
 {% endif %}
+{% if report and report.dry_run_inputs %}
+<div class="msg info dry-inputs">{{ icon('file') }} Read dry-run files made earlier in this flow dry run, not the real files:
+{% for e in report.dry_run_inputs %}- {{ e.note if e is mapping else e }}{{ '\n' if not loop.last }}{% endfor %}</div>
+{% endif %}
 {% if review %}
 <div class="card">{% with review_url = '/runs/' ~ run.id ~ '/review?profile=' ~ (profile | urlencode) %}{% include "_review.html" %}{% endwith %}</div>
 {% endif %}
