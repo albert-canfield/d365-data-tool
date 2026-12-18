@@ -285,7 +285,13 @@ def make_flow_runner(
                 profile or (environment.profile if environment else None) or flow.profile,
                 override=profile,
             )
-            if writes.read_only and not writes.blocking:
+            if writes.read_only and writes.nothing_to_confirm:
+                emit(
+                    f"  [bold yellow]{entry.name}: {', '.join(writes.read_only)} is read-only: "
+                    "tasks that write to it run as dry runs; tasks that only write local files "
+                    "run for real[/bold yellow]"
+                )
+            elif writes.read_only and not writes.blocking:
                 # A real run on a read-only environment runs as a dry run (also scheduled).
                 dry, reason = True, "read_only"
                 emit(

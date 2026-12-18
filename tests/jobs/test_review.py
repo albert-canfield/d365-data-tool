@@ -643,14 +643,33 @@ def test_cli_dry_run_prints_the_review(cli_env, fake, tmp_path):
     assert "Review: " in r.output and "review.xlsx" in " ".join(r.output.split())
 
 
-def test_cli_flow_run_on_a_read_only_profile_runs_dry(cli_env, fake, tmp_path):
+LIST_JOB = """\
+job: contoso-list
+profile: dev
+sources:
+  input:
+    type: csv
+    path: ./accounts.csv
+destinations:
+- type: csv
+  from: input
+  path: ./out/accounts-list.csv
+"""
+
+
+def test_cli_flow_run_on_a_read_only_profile_runs_dry(cli_env, fake, work, tmp_path):
     cli, app = cli_env
+    (work / "list.yaml").write_text(LIST_JOB, encoding="utf-8")
+    flow = FLOW + "  - {name: listing, type: job, job: list.yaml}\n"
+    (work / "nightly.flow.yaml").write_text(flow, encoding="utf-8")
     r = cli.invoke(app, ["flow", "run", "nightly.flow.yaml", "--logs", str(tmp_path / "logs")])
     assert r.exit_code == 0, r.output
     out = " ".join(r.output.split())
-    assert "read-only, so this ran as a dry run. Nothing was written." in out
+    # Tasks writing to the read-only environment run dry; the file-only task writes its file.
+    assert "tasks that only write local files run for real" in out
+    assert "its job writes to a read-only environment, so it ran as a dry run" in out
     assert "Run flow" not in out and fake.writes == []
-    assert "review.xlsx" in out
+    assert (work / "out" / "accounts-list.csv").exists()
 
 
 def test_run_all_on_a_read_only_profile_runs_dry_and_says_so(cli_env, fake, tmp_path):

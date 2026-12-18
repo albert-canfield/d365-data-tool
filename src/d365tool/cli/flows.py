@@ -198,7 +198,17 @@ def run(
             profile or (environment.profile if environment else None) or flow.profile,
             override=profile,
         )
-        if writes.read_only and not writes.blocking:
+        if writes.read_only and writes.nothing_to_confirm and apply_dry_run is None:
+            # Nothing can reach a writable environment or leave the machine: tasks writing to
+            # read-only environments run dry by themselves, the others write their local files.
+            console.print(
+                f"[bold yellow]{escape(', '.join(writes.read_only))} is read-only: tasks that "
+                "write to it run as dry runs; tasks that only write local files run for "
+                "real.[/bold yellow]",
+                soft_wrap=True,
+            )
+            yes = True
+        elif writes.read_only and not writes.blocking:
             if apply_dry_run is not None:
                 raise fail(
                     "an environment this flow writes to is read-only; a reviewed plan is "
