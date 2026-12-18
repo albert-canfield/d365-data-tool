@@ -14,6 +14,8 @@ d365 load contacts.csv --entity contact --action upsert --match-fields emailaddr
 
 In the app, the job designer's **Dry run** does the same, and the result is saved as a run you can open. **Run...** does a dry run first and then asks before writing; on a read-only environment it does the dry run only (see [Read-only environments run dry](#read-only-dry)). The run folder holds `dryrun.md`, a readable report, and `review.xlsx`, the review workbook (see [Dry run and review](#review)). A dry run works on a read-only environment, and quality checks run in it (they report and carry on, rather than stopping).
 
+A file destination's rows are only previewed in a dry run, in the run folder's `files/`. With `dry_run_copy: true` the dry run also writes that preview next to the real file, named `<name> (dry run)<extension>` (for example `out/Import (dry run).csv`), so the proposed file is where people look for it. Only a real run writes the real file, so a dry-run file can't be mistaken for one to import. A dry run with no rows removes a stale copy. This works for local, uncompressed files only.
+
 A dry run can't write, whatever the environment allows: for as long as it runs, every connection it uses (the job's own, any destination's `profile:`, Finance & Operations and Business Central) refuses anything that changes data, and plug-in steps, workflows and auditing are never switched off. Reads still work, including `$batch` requests made only of reads.
 
 Other guards on a real run:

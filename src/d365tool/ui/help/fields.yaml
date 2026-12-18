@@ -501,6 +501,7 @@ destination.encoding:
   format: An encoding name.
   examples: [utf-8, utf-8-sig, cp1252]
 destination.file.skip_if_empty: Write no file when there are no rows.
+destination.file.dry_run_copy: A dry run also writes its preview next to the real file as '<name> (dry run)'. Only a real run writes the real file.
 destination.xml.skip_if_empty: Write no file when there are no rows.
 destination.email.skip_if_empty: Send nothing when there are no rows (summary).
 destination.compression: zip or gzip archive; empty decides by the path's extension.

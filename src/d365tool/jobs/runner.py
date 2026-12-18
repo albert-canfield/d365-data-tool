@@ -4206,6 +4206,7 @@ class JobRunner(ReviewedRun, GuardRun):
                 self._write_file(d, preview, header, batches, mode="overwrite")
                 dr.warnings.append(f"preview of the rows: {preview}")
                 dr.output_file, dr.output_preview = str(preview), True
+            self._dry_run_copy(d, dr, preview if total - held else None)
             self.log(f"{dr.label}: would {verb} {total - held} rows to {target}")
         elif not total - held and (d.skip_if_empty or d.mode == "append"):
             dr.status = "ok"
@@ -4224,6 +4225,29 @@ class JobRunner(ReviewedRun, GuardRun):
                 dr.output_file = str(target)
             self.log(f"{dr.label}: {verb} {total - held} rows to {target}")
         self._copy_output(d, table)
+
+    def _dry_run_copy(
+        self, d: FileDestination, dr: DestinationReport, preview: Path | None
+    ) -> None:
+        """`dry_run_copy`: the preview also goes next to the real file as '<name> (dry run)'; with
+        no rows a stale copy from an earlier dry run is removed."""
+        from d365tool.connectors.storage import is_remote
+
+        if not d.dry_run_copy or self.local_only:
+            return
+        if d.connection or is_remote(d.path) or d.compression or d.path.endswith((".zip", ".gz")):
+            dr.warnings.append("dry_run_copy: only for local, uncompressed files; no copy made")
+            return
+        real = self.path(d.path)
+        copy = real.with_name(f"{real.stem} (dry run){real.suffix}")
+        if preview is None:
+            if copy.exists():
+                copy.unlink()
+            return
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(preview, copy)
+        dr.warnings.append(f"dry-run copy: {copy}")
+        self.log(f"{dr.label}: dry-run copy written to {copy}")
 
     def _write_file(
         self,
