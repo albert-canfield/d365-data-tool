@@ -123,6 +123,9 @@ class Run:
     # Per source, the rows that reached no output (`JobReport.row_usage`); a flow's source
     # names start with their task.
     row_usage: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Sources that read a dry-run copy an earlier task of the flow dry run made
+    # (`JobReport.dry_run_inputs` notes; a flow's start with their task).
+    dry_run_inputs: list[str] = field(default_factory=list)
 
     @property
     def mode(self) -> str:
@@ -193,7 +196,13 @@ def run_of(report: dict[str, Any]) -> Run:
         started_at=report.get("started_at"),
         environment_errors=[str(x) for x in report.get("environment_errors") or []],
         row_usage=dict(report.get("row_usage") or {}),
+        dry_run_inputs=_inputs(report),
     )
+
+
+def _inputs(report: dict[str, Any], task: str = "") -> list[str]:
+    where = f"task {task}: " if task else ""
+    return [f"{where}{e.get('note')}" for e in report.get("dry_run_inputs") or [] if e.get("note")]
 
 
 USAGE_HEAD = ["Source", "Rows read", "Reached an output", "Not used", "Note"]
@@ -358,6 +367,7 @@ class Review:
             ("Profile", r.profile),
             ("Mode", r.mode),
             ("Started", _when(r.started_at)),
+            *(("Dry-run input", x) for x in r.dry_run_inputs),
         ]
         head = ["Job"] if self.flow else []
         head += [
@@ -661,8 +671,10 @@ def write_flow_review(
     profiles: list[str] = []
     mismatch: list[str] = []
     usage: dict[str, dict[str, Any]] = {}
+    inputs: list[str] = []
     for task, rep in jobs:
         parts += parts_of(rep, task)
+        inputs += _inputs(rep, task)
         usage.update({f"{task}: {k}": v for k, v in (rep.get("row_usage") or {}).items()})
         mismatch += [f"task {task}: {m}" for m in rep.get("environment_errors") or []]
         env = env or str(rep.get("environment_url") or "")
@@ -681,6 +693,7 @@ def write_flow_review(
         started_at=flow.get("started_at"),
         environment_errors=mismatch,
         row_usage=usage,
+        dry_run_inputs=inputs,
     )
     return Review(run, parts, **kw).write(path)
 

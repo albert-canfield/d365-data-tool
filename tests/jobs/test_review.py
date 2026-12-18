@@ -684,3 +684,24 @@ def test_run_all_on_a_read_only_profile_runs_dry_and_says_so(cli_env, fake, tmp_
     with open_store("dev") as s:
         jobs = [x for x in s.list_runs(20) if x["kind"] == "job"]
     assert jobs and '"dry_reason": "read_only"' in jobs[0]["detail"]
+
+
+def test_the_summary_says_a_source_read_a_dry_run_copy(tmp_path):
+    from d365tool.jobs.review import write_flow_review
+
+    note = (
+        "source cohort: read the dry-run copy 'out/list (dry run).csv' made by task export "
+        "earlier in this flow dry run"
+    )
+    report = {"run_id": 7, "job": "contoso-plan", "dry_run": True, "destinations": []}
+    report["dry_run_inputs"] = [{"source": "cohort", "task": "export", "note": note}]
+
+    def facts(path):
+        ws = load_workbook(path)["Summary"]
+        return {(r[0], r[1]) for r in ws.iter_rows(values_only=True) if r and r[0]}
+
+    write_job_review(report, tmp_path / "job.xlsx")
+    assert ("Dry-run input", note) in facts(tmp_path / "job.xlsx")
+    flow = {"run_id": 8, "flow": "contoso-nightly", "dry_run": True}
+    write_flow_review(flow, [("plan", report)], tmp_path / "flow.xlsx")
+    assert ("Dry-run input", f"task plan: {note}") in facts(tmp_path / "flow.xlsx")

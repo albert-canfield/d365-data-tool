@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import glob
+import os
 import posixpath
 import re
 import shutil
@@ -939,3 +940,17 @@ def target_label(d: Any, resolve: Callable[[str], Path]) -> str:
     if getattr(d, "connection", None):
         return f"{d.connection}:{d.path}"
     return d.path if is_remote(d.path) else str(resolve(d.path))
+
+
+@dataclass(frozen=True)
+class DryRunInput:
+    """A dry-run copy (`dry_run_copy`) an earlier task of a flow dry run made of a file: a
+    later job task's source of that file reads `copy` instead (`RunOptions.dry_run_inputs`)."""
+
+    copy: str
+    task: str
+
+
+def path_key(path: str | Path) -> str:
+    """A local file's absolute path, normalised so that two spellings of one file match."""
+    return os.path.normcase(str(Path(path).expanduser().resolve()))

@@ -445,3 +445,16 @@ def test_flow_run_page_shows_the_trace(client, tmp_path):
     assert "contoso is down" in trace and "job run" in trace and "Traceback" in trace
     r = client.get(f"/runs/{run_id}/trace/progress.json?profile=dev")
     assert r.status_code == 200 and r.json()["tasks"]["done"] == 1
+
+
+def test_run_detail_says_a_source_read_a_dry_run_copy(client, tmp_path):
+    rep = json.loads(json.dumps(REPORT))
+    note = (
+        "source cohort: read the dry-run copy 'out/list (dry run).csv' made by task export "
+        "earlier in this flow dry run"
+    )
+    rep["dry_run_inputs"] = [{"source": "cohort", "task": "export", "note": note}]
+    rid = job_run_with_report(tmp_path, rep)
+    t = client.get(f"/runs/{rid}?profile=dev").text
+    assert "Read dry-run files made earlier in this flow dry run" in t
+    assert "made by task export earlier in this flow dry run" in t

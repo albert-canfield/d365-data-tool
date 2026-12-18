@@ -143,6 +143,9 @@ class JobRequest:
     local_only: bool = False
     # Write exactly what this job dry run reviewed (`RunOptions.apply_dry_run`).
     apply_dry_run: int | None = None
+    # In a flow dry run, the dry-run copies earlier tasks made: real file's `path_key` ->
+    # {"copy", "task"} (`RunOptions.dry_run_inputs`).
+    dry_run_inputs: dict[str, dict[str, str]] | None = None
 
 
 @dataclass
@@ -276,6 +279,13 @@ def default_launcher(
             opts.local_only = True
         if req.apply_dry_run is not None:
             opts.apply_dry_run = req.apply_dry_run
+        if req.dry_run and req.dry_run_inputs is not None:
+            from d365tool.jobs.files import DryRunInput
+
+            opts.dry_run_inputs = {
+                k: DryRunInput(copy=v["copy"], task=v["task"])
+                for k, v in req.dry_run_inputs.items()
+            }
         try:
             jr.preflight(job, pname, prof, opts)
         except jr.JobRefused as e:
@@ -504,6 +514,8 @@ class FlowReport(BaseModel):
     review_file: str | None = None
     # The flow dry run whose job tasks' reviewed plans this run wrote.
     applied_from: int | None = None
+    # Job task sources that read a dry-run copy an earlier task made ("task <path>: <note>").
+    dry_run_inputs: list[str] = Field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -614,6 +626,9 @@ class FlowRunner:
         )
         # (task path, job run folder) of every job task run, for the review workbook.
         self._job_runs: list[tuple[str, str]] = []
+        # A flow dry run: the dry-run copies job tasks made so far, by the real file's
+        # `files.path_key` ({"copy", "task"}); later job tasks read them instead.
+        self._dry_inputs: dict[str, dict[str, str]] = {}
         self._log_fh: Any = None
         self.journal: Journal | None = None
         self.run_dir: Path | None = None
@@ -697,9 +712,21 @@ class FlowRunner:
         skip = set(self.flow.params) | set(SYSTEM_VARS)
         return {k: v for k, v in self.values.items() if k not in skip}
 
+    def done(self) -> dict[str, Any]:
+        """The checkpoint of a task (or loop iteration) that succeeded."""
+        out: dict[str, Any] = {"status": "succeeded", "vars": self.snapshot()}
+        if self._dry_inputs:
+            out["dry_inputs"] = {k: dict(v) for k, v in self._dry_inputs.items()}
+        return out
+
     def restore(self, cp: dict[str, Any] | None) -> None:
         if cp and isinstance(cp.get("vars"), dict):
             self.values.update(cp["vars"])
+        # A resumed flow dry run: the dry-run copies of the tasks done before.
+        if cp and self.opts.dry_run and isinstance(cp.get("dry_inputs"), dict):
+            for k, v in cp["dry_inputs"].items():
+                if isinstance(v, dict) and v.get("copy") and v.get("task"):
+                    self._dry_inputs[k] = {"copy": str(v["copy"]), "task": str(v["task"])}
 
     def set_var(self, name: str, value: Any) -> None:
         typ = self._var_types.get(name, "any")
@@ -995,7 +1022,7 @@ class FlowRunner:
             self.log(f"task {path}: done" + (f" ({rec.message})" if rec.message else ""))
         status = await self._task_handlers(t, path, status, error)
         if status == "succeeded" and ckpt:
-            self.control.checkpoint(node, {"status": "succeeded", "vars": self.snapshot()})
+            self.control.checkpoint(node, self.done())
         self.write_report(force="/" not in path or status == "failed")
         if ended:
             raise _EndFlow(path)
@@ -1122,9 +1149,7 @@ class FlowRunner:
                         self.set_var(var, item[col])
 
             if await self._iterate(t, path, ckpt, i, len(items), before) and ckpt:
-                self.control.checkpoint(
-                    node_of(f"{path}[{i}]"), {"status": "succeeded", "vars": self.snapshot()}
-                )
+                self.control.checkpoint(node_of(f"{path}[{i}]"), self.done())
         self._iterations(node_of(path), len(items), len(items), last=True)
         self.report.tasks[path].message = f"{len(items)} iteration(s)"
 
@@ -1198,9 +1223,7 @@ class FlowRunner:
             for k, v in t.increment.items():
                 self.set_var(k, evaluate(v, self.values) if isinstance(v, str) else v)
             if ckpt:
-                self.control.checkpoint(
-                    node_of(f"{path}[{i}]"), {"status": "succeeded", "vars": self.snapshot()}
-                )
+                self.control.checkpoint(node_of(f"{path}[{i}]"), self.done())
             i += 1
         self._iterations(node_of(path), i, i, last=True)
         self.report.tasks[path].message = f"{i} iteration(s)"
@@ -1263,6 +1286,9 @@ class FlowRunner:
             on_event=lambda m: self.log(f"  {path}: {m}"),
             local_only=self.opts.local_only,
             apply_dry_run=apply,
+            dry_run_inputs=(
+                {k: dict(v) for k, v in self._dry_inputs.items()} if self.opts.dry_run else None
+            ),
         )
         try:
             res = await self.launcher(req)
@@ -1312,6 +1338,30 @@ class FlowRunner:
         if not res.ok:
             detail = "; ".join(res.errors[:2])
             raise TaskFailed(f"job {t.job}: {res.status}" + (f": {detail}" if detail else ""))
+        if self.opts.dry_run and res.log_dir:
+            self._dry_copies(path, Path(res.log_dir))
+
+    def _dry_copies(self, path: str, log_dir: Path) -> None:
+        """A flow dry run: the dry-run copies a job task's run made (from its report), for
+        the job tasks after it; and the sources of it that read an earlier task's copy."""
+        from d365tool.jobs.files import path_key
+
+        try:
+            data = json.loads((log_dir / "report.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or not data.get("dry_run"):
+            return
+        for e in data.get("dry_run_inputs") or []:
+            note = f"task {path}: {e.get('note')}"
+            if e.get("note") and note not in self.report.dry_run_inputs:
+                self.report.dry_run_inputs.append(note)
+                self.log(note)
+        for d in data.get("destinations") or []:
+            copy, real = d.get("dry_run_copy"), d.get("real_path")
+            if not copy or not real or d.get("action") == "append":
+                continue
+            self._dry_inputs[path_key(real)] = {"copy": str(copy), "task": path}
 
     def _job_run(self, path: str, node: str, run_id: int, dry: bool) -> None:
         """A job task's job run has started: name it in the report and the journal."""
