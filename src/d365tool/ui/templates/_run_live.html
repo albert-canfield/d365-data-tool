@@ -1,5 +1,6 @@
 {% from "_ui.html" import icon %}
 {% from "_run_controls.html" import run_controls %}
+{% from "_signin_offer.html" import signin_offer %}
 {% set pq = 'profile=' ~ (profile | urlencode) %}
 {% set poll = (rv.live or rv.resuming) and ev_page == 1 %}
 <div id="run-live" class="run-live"{% if poll %} hx-get="/runs/{{ run.id }}/live?{{ pq }}&ev_page=1" hx-trigger="every 2s [!document.querySelector('#run-live details[open]')]" hx-swap="outerHTML"{% endif %}>
@@ -44,7 +45,8 @@
   </div>
   {% endif %}
   {% if rv.resumable %}<p class="muted run-state-help">This run did not finish ({{ rv.state | replace('_', ' ') }}). Resuming continues from its last checkpoint: finished parts are skipped and committed write batches aren't sent again.</p>{% endif %}
-  {% if rdetail.errors %}<ul class="run-errors">{% for e in rdetail.errors %}<li class="err-text">{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {% if rdetail.errors %}<ul class="run-errors">{% for e in rdetail.errors %}<li class="err-text">{{ e }}</li>{% endfor %}</ul>
+  {% if not rv.live and rdetail.errors | select('token_error') | first %}{{ signin_offer(profile, (profiles or {}).get(profile), 'run', 'run' ~ run.id, run.id, rv.resumable) }}{% endif %}{% endif %}
 </div>
 
 {% if checks %}

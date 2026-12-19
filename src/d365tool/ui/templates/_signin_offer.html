@@ -1,0 +1,18 @@
+{% from "_ui.html" import icon %}
+{# "Sign in again" next to an error that says the environment's access token couldn't be had.
+   view: "run" (run page) or "task" (job task card); slot: a unique id on the page. #}
+{% macro signin_offer(n, p, view, slot, run='', resumable=False) -%}
+{% if n and p %}
+<div class="signin-offer" id="sio-{{ slot }}">
+{% if p.auth.value in ('browser', 'device-code') %}
+  <div class="signin-offer-row">{{ icon('user') }}<span>The sign-in for <strong>{{ n }}</strong>{% if p.account %} ({{ p.account }}){% endif %} has expired. Sign in again with its own account and settings{{ ', then resume the run' if resumable }}.</span>
+  <button type="button" class="secondary small signin-again" hx-post="/connections/{{ n | urlencode }}/signin" hx-vals='{"view": "{{ view }}", "i": "{{ slot }}", "run": "{{ run }}", "resumable": "{{ '1' if resumable }}"}' hx-target="#sio-out-{{ slot }}" hx-swap="innerHTML">{{ icon('user') }} Sign in again</button></div>
+  <div id="sio-out-{{ slot }}" aria-live="polite"></div>
+{% elif p.auth.value == 'azcli' %}
+  <div class="signin-offer-row">{{ icon('terminal') }}<span>{{ n }} uses the Azure CLI sign-in: run <code>az login{{ ' --tenant ' ~ p.tenant if p.tenant }}</code> in a terminal{{ ', then resume the run' if resumable }}.</span></div>
+{% else %}
+  <div class="signin-offer-row">{{ icon('key') }}<span>{{ n }} signs in with the app&rsquo;s own credentials: check its secret or certificate in <a href="/connections/{{ n | urlencode }}/edit">Edit</a>{{ ', then resume the run' if resumable }}.</span></div>
+{% endif %}
+</div>
+{% endif %}
+{%- endmacro %}

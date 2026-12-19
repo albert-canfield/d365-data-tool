@@ -6,7 +6,7 @@ import asyncio
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -49,6 +49,11 @@ class SignInTask:
     error: str | None = None
     started: float = 0.0
     thread: threading.Thread | None = None
+    # Set for "Sign in again" on one environment: its name, the account it uses and where
+    # the page shows the result (view, row id, run id).
+    profile: str | None = None
+    account: str | None = None
+    then: dict[str, str] = field(default_factory=dict)
 
     @property
     def done(self) -> bool:
@@ -59,8 +64,12 @@ class SignInTask:
             self.thread.join(timeout)
 
 
-def describe_auth_error(e: BaseException) -> str:
+def describe_auth_error(e: BaseException, account: str | None = None) -> str:
     msg = str(e).strip() or type(e).__name__
+    if isinstance(e, auth.WrongAccountError):
+        return msg
+    if wrong := auth.wrong_account_message(msg, account):
+        return wrong
     low = msg.lower()
     if "aadsts65001" in low or "consent" in low:
         return (
@@ -88,10 +97,25 @@ class SignInTasks:
     def get(self, task_id: str) -> SignInTask | None:
         return self._tasks.get(task_id)
 
-    def start(self, mode: str, client_id: str, tenant: str | None, cloud: str) -> SignInTask:
+    def start(
+        self,
+        mode: str,
+        client_id: str,
+        tenant: str | None,
+        cloud: str,
+        *,
+        profile: str | None = None,
+        then: dict[str, str] | None = None,
+        sign_in_kwargs: dict[str, Any] | None = None,
+    ) -> SignInTask:
         with self._lock:
             busy = next((t for t in self._tasks.values() if not t.done), None)
-            if busy is not None and time.time() - busy.started < 360:
+            # A code sign-in may start while a browser one waits (the browser didn't open).
+            if (
+                busy is not None
+                and time.time() - busy.started < 360
+                and (busy.mode == mode or mode != AuthMode.DEVICE_CODE.value)
+            ):
                 return busy
             task = SignInTask(
                 id=secrets.token_hex(8),
@@ -100,6 +124,9 @@ class SignInTasks:
                 tenant=tenant,
                 cloud=cloud,
                 started=time.time(),
+                profile=profile,
+                account=(sign_in_kwargs or {}).get("expect_account"),
+                then=dict(then or {}),
             )
             self._tasks[task.id] = task
             done = sorted((t for t in self._tasks.values() if t.done), key=lambda t: t.started)
@@ -110,6 +137,8 @@ class SignInTasks:
             exp = expires_on.strftime("%H:%M") if isinstance(expires_on, datetime) else ""
             task.device = {"uri": uri, "code": code, "expires": exp}
 
+        extra = {k: v for k, v in (sign_in_kwargs or {}).items() if v is not None}
+
         def target() -> None:
             try:
                 record = auth.sign_in(
@@ -118,11 +147,12 @@ class SignInTasks:
                     tenant=tenant,
                     cloud=cloud,
                     prompt_callback=prompt,
+                    **extra,
                 )
                 task.username = record.username
                 task.status = "done"
             except BaseException as e:  # noqa: BLE001 - shown on the page
-                task.error = describe_auth_error(e)
+                task.error = describe_auth_error(e, task.account)
                 task.status = "error"
 
         task.thread = threading.Thread(target=target, name=f"signin-{task.id}", daemon=True)

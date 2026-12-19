@@ -35,7 +35,8 @@
         {% if p.impersonate %}<span class="badge runas" title="Requests act on behalf of {{ p.impersonate.label }} ({{ p.impersonate.id }})">{{ icon('user') }}<span>Runs as {{ p.impersonate.label }}</span></span>{% endif %}
         {% if p.multiplex %}<span class="badge" title="Shares traffic with {{ p.multiplex | join(', ') }}">+{{ p.multiplex | length }} identities</span>{% endif %}</span></div></td>
       <td data-label="Address"><code>{% if p.kind.value == 'bc' %}{{ p.environment }}{% if p.company %} &middot; {{ p.company }}{% endif %}{% else %}{{ p.url }}{% endif %}</code></td>
-      <td data-label="Sign-in">{{ auth_labels.get(p.auth, p.auth.value) }}{% if p.account %}<br><small class="muted">{{ p.account }}</small>{% endif %}</td>
+      <td data-label="Sign-in">{{ auth_labels.get(p.auth, p.auth.value) }}{% if p.account %}<br><small class="muted">{{ p.account }}</small>{% endif %}
+        <div class="signin-slot" id="ss-{{ i }}" hx-get="/connections/{{ n | urlencode }}/signin-state?i={{ i }}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><small class="muted">checking sign-in&hellip;</small></div></td>
       <td class="nowrap writes-cell" data-label="Writes" id="writes-{{ i }}">
         {% include "_writes_switch.html" %}
         {% if r.log %}<small class="muted">{{ 'on' if r.log[-1].on else 'off' }} since {{ r.log[-1].at | ago }} by {{ r.log[-1].by }}</small>{% endif %}
@@ -44,7 +45,7 @@
         {% if r.last %}<span class="badge {{ 'ok' if r.last.ok else 'bad' }}" title="{{ r.last.message }}">{{ 'OK' if r.last.ok else 'failed' }}</span> <small class="muted">{{ r.last.at | ago }}</small>{% else %}<small class="muted">not tested</small>{% endif %}
       </td>
       <td class="actions">
-        <button class="secondary small" hx-post="/connections/{{ n | urlencode }}/test" hx-target="#test-{{ i }}" hx-swap="innerHTML">{{ icon('refresh') }} Test</button>
+        <span id="sa-{{ i }}" class="signin-action"><button class="secondary small" hx-post="/connections/{{ n | urlencode }}/test" hx-target="#test-{{ i }}" hx-swap="innerHTML">{{ icon('refresh') }} Test</button></span>
         {% if not p.from_env %}
         <a class="btn ghost small" href="/connections/{{ n | urlencode }}/edit">{{ icon('pencil') }} Edit</a>
         {% endif %}
