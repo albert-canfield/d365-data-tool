@@ -227,6 +227,9 @@ def run_view(
         # A run that wrote a dry run's reviewed plan, and the run whose failed rows it wrote.
         "applied_from": detail.get("applied_from"),
         "retry_of": detail.get("retry_of"),
+        # "reverted by run N" / "reverts run M" (`revert.status.mark`).
+        "reverted_by": detail.get("reverted_by"),
+        "reverts": detail.get("reverts") if run["kind"] == "revert" else None,
     }
 
 
@@ -502,6 +505,7 @@ def detail_context(
     report = _report(detail.get("log_dir")) if run["kind"] in ("job", "flow") else None
     ctx: dict[str, Any] = {"rv": view, "rdetail": detail, "report": report}
     ctx["offer"] = apply_offer(store, run, profile, detail, view)
+    ctx.update(revert_context(store, run, detail, report))
     if run["kind"] in ("job", "flow") and report is not None and report.get("review_file"):
         ctx["review"] = review_context(detail.get("log_dir"))
     ctx.update(events_page(store, run_id, ev_page))
@@ -541,6 +545,26 @@ def detail_context(
         checks_failed=sum(1 for c in checks if not c.get("passed")),
     )
     return ctx
+
+
+def revert_context(
+    store: Store, run: dict[str, Any], detail: dict[str, Any], report: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The run page's Revert card: whether the run can be reverted (also set as the
+    report's `revert` field), and a revert run's own report."""
+    from d365tool.revert.service import read_report
+    from d365tool.revert.status import REVERTIBLE_KINDS, run_status
+
+    if run["kind"] not in REVERTIBLE_KINDS:
+        return {"revert": None, "revert_report": None}
+    try:
+        st = run_status(store, run)
+    except Exception as e:  # noqa: BLE001 - the card says why
+        st = {"available": False, "reason": f"revert data unreadable ({e})", "reverted_by": None}
+    if report is not None:
+        report["revert"] = st
+    rr = read_report(detail.get("log_dir")) if run["kind"] == "revert" else None
+    return {"revert": st, "revert_report": rr}
 
 
 def apply_offer(

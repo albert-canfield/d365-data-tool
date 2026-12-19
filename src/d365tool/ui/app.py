@@ -740,6 +740,7 @@ def create_app(
     from d365tool.ui.onboarding_connections import Connections
     from d365tool.ui.projects import ProjectsPage
     from d365tool.ui.querytools import QueryTools
+    from d365tool.ui.revert import RevertPage
     from d365tool.ui.runview import RunActions
     from d365tool.ui.schedules import Schedules
     from d365tool.ui.scriptfiles import ScriptsPage
@@ -796,6 +797,7 @@ def create_app(
         Route("/runs/{run_id:int}/output/{index:int}", ui.run_output_file),
         Route("/runs/{run_id:int}/review", ui.run_review),
         Route("/runs/{run_id:int}/trace/{fname}", ui.run_trace_file),
+        *RevertPage(ui).routes(),
         *SsisImport(ui, designer).routes(),
         *ProjectsPage(ui, designer).routes(),
         *designer.routes(),

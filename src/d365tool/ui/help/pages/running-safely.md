@@ -104,6 +104,56 @@ write_if_unchanged: true   # normal runs check each record's version too
 apply_max_age: 8           # a dry run can be applied up to 8 hours after it finished
 ```
 
+## Revert a run {#revert}
+
+A real run that wrote the wrong thing can be undone. Reverting follows the same steps as a run: a **dry run of the revert** first (nothing is written; it shows what the revert would change and writes a review workbook), then the revert for real, only after you confirm it.
+
+```sh
+d365 runs revert 42 --dry-run      # what undoing run 42 would write; nothing changes
+d365 runs revert 42                # the dry run of the revert, then asks before writing
+d365 runs revert 57                # 57 is the revert of 42: writes run 42's values again
+```
+
+In the app, the page of a real run that wrote something shows **Revert this run…** in its **Revert** card (or why it isn't available). It opens the dry run of the revert: per table and environment what it would write back, the records it leaves alone and why, the files, what was sent, and **Download revert workbook**. **Revert run N for real…** opens the confirmation; nothing is written until you answer **Yes, revert run N**.
+
+**What every real run keeps.** So that it can be undone, every real run keeps `revert-data.sqlite` in its run folder (run history links it):
+
+- for each Dataverse, Finance & Operations and Business Central record it writes, the values the record had **right before** the run wrote it, in the columns the run wrote (for a delete, every column that can be read), read just before each chunk is sent. A run that applies a reviewed dry run, or one with `write_if_unchanged: true`, keeps the values that were read for the review instead of reading them again;
+- the values it wrote, the outcome of each record, and for a create the id the record got;
+- for local file destinations, the earlier version of a file it replaces (in `files-before/`), and which files it made;
+- what it sent outside: emails, HTTP calls, uploads to remote storage, database tables and file actions, with where, what and when.
+
+Keeping this never stops a run. When the values before writing can't be read, the run says so in a warning and that destination can't be reverted.
+
+**What a revert does.**
+
+| The run | The revert |
+|---|---|
+| updated a record (or an upsert updated one) | writes back the values it had before, only in the columns the run wrote |
+| created a record (or an upsert created one) | deletes it |
+| deleted a record | creates it again with the **same id** and its values before the run (an inactive record is set inactive again) |
+| replaced a local file | puts its earlier version back |
+| made a local file | removes it |
+| sent an email, an HTTP call or an upload, wrote a database table, moved files | lists it: *sent, can't be recalled; tell the recipient* |
+
+The revert of each Dataverse table is written like a run: in batches, with the destination's bypass options, and with its plug-in steps, workflows or auditing switched off when the destination switched them off.
+
+**Changed since the run.** A record changed again after the run is left alone, never overwritten: it is listed as *changed since the run* with the columns that changed. A record is reverted only while it still holds the values the run wrote in those columns (a record the run created must still hold them too, and a record it deleted must still be gone). The dry run of the revert reads each record's version, and the revert writes each one with `If-Match`: a record changed between the dry run and the revert is refused by Dataverse and listed the same way. Files are handled the same: a file changed since the run is left alone.
+
+**The revert workbook** (`revert-review.xlsx`, in the revert's own run folder) has a **Summary** (the run, the mode, and per table its environment and the counts: restore N updated, delete N created, recreate N deleted, left alone), one sheet per table with every column the run wrote as `<column> (is now)` and `<column> (goes back to)` (shaded where it changes; a real revert adds `result` and `error`), **Skipped** (the records left alone and why), **Files** and **Sent**. Its change files are in `changes/<job> - <destination> - revert.csv`.
+
+**Once only.** A run is reverted once: run history says *reverted by run N* on it and *reverts run M* on the revert. The revert is a run too, with its own revert data, so reverting the revert writes the run's values again, through the same dry run and confirmation. Reverting a flow run reverts its job runs in reverse order (the last job first, and in each job its destinations in reverse order) as one plan with one confirmation.
+
+**When it is refused.**
+
+- the run was a dry run, hasn't finished, kept no revert data, or wrote nothing that can be undone;
+- it was already reverted (*already reverted by run N*), or for a flow, one of its job runs was;
+- an environment it would write to is read-only: the dry run of the revert still works and shows what it would do;
+- a profile now points at another environment than the one the run wrote to;
+- the dry run of the revert is older than 24 hours, or was already written.
+
+**What can't be reverted.** Messages and actions (merge, assign, qualify, send email, execute, bulk delete...), rows that wrote several records (`on_multiple: update_all`), file and image columns, party lists, Business Central documents with lines, upserts whose earlier state wasn't known, and anything sent outside. They are listed in the dry run of the revert, never silently skipped. Records created by plug-ins or workflows as a side effect of the run are not the run's records, so they aren't deleted.
+
 ## Guards: numeric safety rules {#guards}
 
 A price list with a misplaced decimal point, a currency column read as the wrong one, or a formula that applies an increase twice can change thousands of records in one run. **Guards** catch that before anything is written: rules on a destination's numbers, checked after its rows are planned, against the new value and against the record's current ("was") value.
