@@ -312,6 +312,18 @@ def test_run_detail_shows_rows_not_used(client, tmp_path):
     assert "<strong>frozen_lines</strong> 0 of 26 rows reached an output" in t
 
 
+def test_run_detail_shows_records_stored_differently(client, tmp_path):
+    rep = json.loads(json.dumps(REPORT))
+    rep["destinations"][0]["read_back"] = {
+        "verified": 760, "differ": 3, "not_found": 0, "error": None, "file": "x.csv",
+        "examples": [],
+    }  # fmt: skip
+    rid = job_run_with_report(tmp_path, rep)
+    t = client.get(f"/runs/{rid}?profile=dev").text
+    assert "3 records stored differently than sent" in t
+    assert "verified 760, differ 3" in t
+
+
 def test_reconciliation_failure_shows_cross(client, tmp_path):
     rep = json.loads(json.dumps(REPORT))
     rep["destinations"][0]["reconciled"] = False

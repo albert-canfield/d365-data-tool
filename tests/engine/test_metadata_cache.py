@@ -81,3 +81,52 @@ async def test_list_entities_cached(profile, tokens):
             assert rows[0] == ("account", "accounts", "Account")
             await cache.list_entities()
             assert route.call_count == 1
+
+
+NUMBERS = BASE + "EntityDefinitions(LogicalName='contact')/Attributes/Microsoft.Dynamics.CRM."
+
+
+@respx.mock
+async def test_number_precision_and_range_are_read(profile, tokens):
+    mock_contact_metadata(respx, BASE)
+    money = respx.get(NUMBERS + "MoneyAttributeMetadata").respond(json={"value": []})
+    with open_store("t") as store:
+        async with client(profile, tokens) as c:
+            m = await MetadataCache(c, store).get("contact")
+    assert m.numeric_details
+    assert money.calls[0].request.url.params["$select"] == (
+        "LogicalName,Precision,PrecisionSource,MinValue,MaxValue"
+    )
+
+
+@respx.mock
+async def test_numbers_that_cant_be_read_leave_the_precision_unknown(profile, tokens):
+    mock_contact_metadata(respx, BASE)
+    respx.get(NUMBERS + "DoubleAttributeMetadata").respond(
+        400, json={"error": {"code": "0x0", "message": "no"}}
+    )
+    with open_store("t") as store:
+        async with client(profile, tokens) as c:
+            m = await MetadataCache(c, store).get("contact")
+    assert m.entity_set_name == "contacts" and not m.numeric_details
+
+
+@respx.mock
+async def test_an_older_cache_is_read_again_for_the_precision_check(profile, tokens):
+    mock_contact_metadata(respx, BASE)
+    with open_store("t") as store:
+        async with client(profile, tokens) as c:
+            m = await MetadataCache(c, store).get("contact")
+            old = m.model_copy(update={"numeric_details": False})
+            store.put_meta_json("contact", "contacts", old.model_dump_json())
+            cache = MetadataCache(c, store)
+            n = respx.calls.call_count
+            assert not (await cache.get("contact")).numeric_details
+            assert respx.calls.call_count == n, "ordinary reads use the cache as it is"
+            assert (await cache.with_numbers("contact")).numeric_details
+            fetched = respx.calls.call_count
+            assert fetched > n
+            await cache.with_numbers("contact")
+            assert respx.calls.call_count == fetched
+            offline = MetadataCache(None, store)
+            assert (await offline.with_numbers("contact")).numeric_details

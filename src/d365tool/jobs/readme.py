@@ -1,9 +1,11 @@
 """The review workbook's Read me sheet: a plain-language account of a run.
 
 What kind of run it was and where, what the job does (its `description` and
-`review_notes`), every exception and edge case the run met (checks, guards, rejected rows,
-rows held back, rows not used, environment mismatches, records changed since the review,
-dry-run inputs and the files that list exceptions) and how to read the other sheets.
+`review_notes`), every exception and edge case the run met (checks, guards, numbers with
+more decimals than their column keeps, rejected rows, rows held back, records read back
+stored differently than sent, rows not used, environment mismatches, records changed since
+the review, dry-run inputs and the files that list exceptions) and how to read the other
+sheets.
 
 `readme(run, parts)` returns the content as plain data; `jobs.review` writes it as the
 first sheet and keeps it in `review.json` for the app's preview.
@@ -213,6 +215,104 @@ def _part_rows(run: Run, parts: list[Part]) -> list[list[Any]]:
     return out
 
 
+PRECISION_MEANS = {
+    "stop": "so nothing is written to this destination",
+    "warn": "they are written as they are and Dynamics stores them rounded",
+    "round": "they are rounded half up to the column's decimals before writing",
+}
+
+
+def _precision_rows(run: Run) -> list[list[Any]]:
+    out = []
+    for p in run.precision:
+        mode = str(p.get("mode") or "stop")
+        for f in p.get("findings") or []:
+            where = _where(str(p.get("task") or ""), f"{p.get('destination')}: {f.get('field')}")
+            n, rows = _n(f.get("decimals")), _n(f.get("rows"))
+            ex = (f.get("examples") or [["", ""]])[0]
+            if mode == "stop":
+                result = "a real run stops here" if run.dry_run else "the run stopped here"
+                then = (
+                    "Round the values in the job, or change the field's precision in "
+                    "Dynamics, and dry run again."
+                )
+            else:
+                result = "stored rounded" if mode == "warn" else "rounded"
+                then = "The destination sheet shows the stored value; its note the value given."
+            text = (
+                f"{f.get('field')} keeps {n} decimal{'' if n == 1 else 's'} in this "
+                f"environment; {rows:,} row{' has' if rows == 1 else 's have'} more "
+                f"({ex[0]} {'would be' if mode == 'stop' else 'is'} stored as {ex[1]}). "
+                f"precision: {mode}: {PRECISION_MEANS.get(mode, mode)}. {then}"
+            )
+            out.append(["Field precision", where, mode, result, rows, text])
+    return out
+
+
+def _read_back_rows(run: Run) -> list[list[Any]]:
+    out = []
+    for b in run.read_back:
+        where = _where(str(b.get("task") or ""), str(b.get("destination") or ""))
+        verified, differ = _n(b.get("verified")), _n(b.get("differ"))
+        missing = _n(b.get("not_found"))
+        if b.get("error"):
+            out.append(
+                [
+                    "Read back",
+                    where,
+                    "warning",
+                    "not checked",
+                    None,
+                    f"The records written could not be read back ({b['error']}), so the "
+                    "values stored were not compared with the ones sent. Check a few records "
+                    "in Dynamics.",
+                ]
+            )
+            continue
+        total = verified + differ + missing
+        if differ:
+            ex = (b.get("examples") or [{}])[0]
+            text = (
+                f"After writing, the run read back the {total:,} records it wrote: "
+                f"{differ:,} hold a value other than the one sent"
+                + (
+                    f" (for example {ex.get('column')}: sent {ex.get('sent')}, stored "
+                    f"{ex.get('stored')})"
+                    if ex
+                    else ""
+                )
+                + ". The Stored differently sheet lists each value. Dynamics may keep fewer "
+                "decimals than were sent, or a plug-in, workflow or business rule changed "
+                "the record."
+            )
+            out.append(["Stored differently", where, "", "needs a look", differ, text])
+        elif missing:
+            out.append(
+                [
+                    "Read back",
+                    where,
+                    "",
+                    "not found",
+                    missing,
+                    f"{missing:,} of the {total:,} records written were not found when read "
+                    "back (deleted since, or not readable by this user).",
+                ]
+            )
+        else:
+            out.append(
+                [
+                    "Read back",
+                    where,
+                    "",
+                    "passed",
+                    verified or None,
+                    f"After writing, the run read back the {verified:,} records it wrote: "
+                    "every value is stored as sent.",
+                ]
+            )
+    return out
+
+
 def _usage_rows(run: Run) -> list[list[Any]]:
     out = []
     for name, e in run.row_usage.items():
@@ -283,8 +383,8 @@ def exception_rows(run: Run, parts: list[Part]) -> tuple[list[list[Any]], int]:
     ]
     checks = _check_rows(run)
     guards = _guard_rows(run, parts)
-    rows = mismatch + checks + guards + _part_rows(run, parts) + _usage_rows(run)
-    rows += _file_rows(run) + inputs
+    rows = mismatch + checks + guards + _precision_rows(run) + _part_rows(run, parts)
+    rows += _read_back_rows(run) + _usage_rows(run) + _file_rows(run) + inputs
     return rows, sum(1 for r in rows if needs_look(r))
 
 
@@ -311,7 +411,8 @@ def how_to_read(run: Run, parts: list[Part]) -> list[list[str]]:
         text = (
             "One row per record: action and key, then for every column '<column> (was)', "
             "its value in the environment now (empty for a create), beside '<column> (will "
-            "be)', the value the run writes. A shaded cell is a value that changes. "
+            "be)', the value the run writes, as Dynamics stores it. A shaded cell is a value "
+            "that changes. "
             "'changed' lists the columns that change; 'note' says when a row is unchanged, "
             "new or held back."
         )
@@ -328,6 +429,14 @@ def how_to_read(run: Run, parts: list[Part]) -> list[list[str]]:
         )
     if any(p.rejected for p in parts):
         out.append(["Rejected", "The rows that would not be sent, with the code and reason."])
+    if any(b.get("differ") for b in run.read_back):
+        out.append(
+            [
+                "Stored differently",
+                "After the run wrote, each value read back from a record that differs from "
+                "the one sent: row, record, column, sent and stored.",
+            ]
+        )
     out.append(
         [
             "Tip",

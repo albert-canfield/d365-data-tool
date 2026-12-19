@@ -70,6 +70,9 @@ from d365tool.oscompat import user_path
 from d365tool.sql import SqlTranslationError, translate
 from d365tool.write.actions import check_action, related_entities
 from d365tool.write.coerce import OPTION_TYPES, CoercionError, option_value
+from d365tool.write.precision import field_decimals
+from d365tool.write.precision import places as decimal_places
+from d365tool.write.precision import stored as stored_number
 from d365tool.write.prepare import (
     WriteSpecError,
     bind_targets,
@@ -941,6 +944,26 @@ async def check_live(job: Job, entity_of: EntityFn, structure: Structure) -> lis
             continue
         consts = structure.constants.get(d.from_.lower(), {})
         for b in bindings:
+            places = field_decimals(b.attr)
+            if places is not None and b.source is not None:
+                fixed: Any = wm.constants.get(b.source)
+                if fixed is None:
+                    fixed = consts.get(wm.copies.get(b.source, b.source).lower())
+                try:
+                    over = fixed is not None and decimal_places(fixed) > places
+                except (TypeError, ValueError):
+                    over = False
+                if over:
+                    what = {
+                        "stop": "a run stops before writing (precision: stop)",
+                        "warn": f"Dynamics stores it as {stored_number(fixed, places)}",
+                        "round": f"it is written as {stored_number(fixed, places)}",
+                    }[d.options.precision]
+                    warn(
+                        where,
+                        f"{b.attr.logical_name} keeps {places} decimals in this environment; "
+                        f"the value {fixed} has more: {what}",
+                    )
             if b.attr.attribute_type not in OPTION_TYPES or b.source is None:
                 continue
             if b.settings.on_unknown != "error":

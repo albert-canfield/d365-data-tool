@@ -62,6 +62,8 @@ SHEET_NAME_MAX = 31
 CHANGED_FILL = "FFF2CC"
 WILL_BE = " (will be)"
 GUARDS_HEAD = "guards"
+STORED_SHEET = "Stored differently"
+STORED_HEAD = ["Destination", "Table", "Row", "Record", "Column", "Sent", "Stored"]
 _TAIL = (CHANGED, GUARD, NOTE, RESULT, ERROR)
 GUARD_SHEET_HEAD = [
     "Destination",
@@ -143,6 +145,11 @@ class Run:
     exception_files: list[dict[str, Any]] = field(default_factory=list)
     applied_from: Any = None
     revert: dict[str, Any] | None = None
+    # Per Dataverse destination: numbers with more decimals than their column keeps
+    # (`DestinationReport.precision`), and what a real run's read-back found
+    # (`DestinationReport.read_back`); `precision_of` / `read_back_of`.
+    precision: list[dict[str, Any]] = field(default_factory=list)
+    read_back: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def mode(self) -> str:
@@ -233,6 +240,41 @@ def exception_files_of(report: dict[str, Any], task: str = "") -> list[dict[str,
     return out
 
 
+def _dest_name(d: dict[str, Any]) -> str:
+    return str(d.get("label") or d.get("target") or "")
+
+
+def precision_of(report: dict[str, Any], task: str = "") -> list[dict[str, Any]]:
+    """Each destination's numbers with more decimals than their column keeps."""
+    return [
+        {
+            "task": task,
+            "destination": _dest_name(d),
+            "table": str(d.get("target") or ""),
+            "mode": str(d.get("precision_mode") or "stop"),
+            "stop": bool(d.get("precision_stop")),
+            "findings": list(d.get("precision") or []),
+        }
+        for d in report.get("destinations") or []
+        if d.get("precision")
+    ]
+
+
+def read_back_of(report: dict[str, Any], task: str = "") -> list[dict[str, Any]]:
+    """What each destination's read-back after a real run found."""
+    return [
+        {
+            "task": task,
+            "job": str(report.get("job") or ""),
+            "destination": _dest_name(d),
+            "table": str(d.get("target") or ""),
+            **d["read_back"],
+        }
+        for d in report.get("destinations") or []
+        if isinstance(d.get("read_back"), dict)
+    ]
+
+
 def run_of(report: dict[str, Any]) -> Run:
     return Run(
         run_id=report.get("run_id"),
@@ -251,6 +293,8 @@ def run_of(report: dict[str, Any]) -> Run:
         exception_files=exception_files_of(report),
         applied_from=report.get("applied_from"),
         revert=report.get("revert") if isinstance(report.get("revert"), dict) else None,
+        precision=precision_of(report),
+        read_back=read_back_of(report),
     )
 
 
@@ -284,7 +328,7 @@ class _Names:
     """Sheet names: unique (ignoring case), at most 31 characters, none Excel refuses."""
 
     def __init__(self) -> None:
-        self.taken = {"summary", "rejected", "guards", README_SHEET.lower()}
+        self.taken = {"summary", "rejected", "guards", STORED_SHEET.lower(), README_SHEET.lower()}
 
     def make(self, base: str) -> str:
         base = _BAD_NAME.sub("_", base).strip("'").strip() or "Sheet"
@@ -388,6 +432,7 @@ class Review:
         sheets = [self._part(book, p) for p in self.parts]
         guards = self._guards(book)
         rejected = self._rejected(book)
+        stored = self._stored(book)
         with atomic_output(path) as tmp:
             book.wb.save(str(tmp))
         self.preview = {
@@ -401,6 +446,7 @@ class Review:
             "sheets": sheets,
             "guards": guards,
             "rejected": rejected,
+            "stored_differently": stored,
         }
         atomic_write_text(
             path.with_name(PREVIEW_FILE), json.dumps(self.preview, default=str, indent=1)
@@ -751,6 +797,27 @@ class Review:
         book.finish(ws, len(head), rows)
         return rows
 
+    def _stored(self, book: _Book) -> int:
+        """The Stored differently sheet: after a real run, each value read back from a
+        written record that differs from the one sent."""
+        from d365tool.jobs.writecheck_run import verify_file_rows
+
+        found = [b for b in self.run.read_back if b.get("differ") and b.get("file")]
+        if not found:
+            return 0
+        head = (["Job"] if self.flow else []) + STORED_HEAD
+        widths = [16 if h not in ("Record", "Sent", "Stored") else 38 for h in head]
+        ws = book.sheet(STORED_SHEET, head, widths)
+        rows = 0
+        for b in found:
+            for r in verify_file_rows(b["file"], book.row_limit - rows):
+                line: list[Any] = [b.get("job")] if self.flow else []
+                line += [b["destination"], b["table"], *(_cell_value(v) for v in r)]
+                ws.append(line)
+                rows += 1
+        book.finish(ws, len(head), rows)
+        return rows
+
 
 def review_name(name: str, dry_run: bool) -> str:
     """The copy's file name next to the change files."""
@@ -777,8 +844,12 @@ def write_flow_review(
     about = [About(description=str(flow["description"]))] if flow.get("description") else []
     checks: list[dict[str, Any]] = []
     files: list[dict[str, Any]] = []
+    precision: list[dict[str, Any]] = []
+    back: list[dict[str, Any]] = []
     for task, rep in jobs:
         parts += parts_of(rep, task)
+        precision += precision_of(rep, task)
+        back += read_back_of(rep, task)
         inputs += _inputs(rep, task)
         a = about_of(rep, f"task {task} (job {rep.get('job') or task})")
         if a.description or a.notes:
@@ -808,6 +879,8 @@ def write_flow_review(
         checks=checks,
         exception_files=files,
         applied_from=flow.get("applied_from"),
+        precision=precision,
+        read_back=back,
     )
     return Review(run, parts, **kw).write(path)
 

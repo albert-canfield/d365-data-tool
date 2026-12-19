@@ -11,8 +11,25 @@ from rich.markup import escape
 from rich.table import Table
 
 from d365tool.jobs.runner import PLACEHOLDER_PREFIX, DestinationReport, JobReport
+from d365tool.jobs.writecheck_run import stored_differently
 
 OPS = ("create", "update", "upsert", "delete", "append", "write")
+
+
+def read_back_line(d: DestinationReport) -> str | None:
+    """ "read back: verified 760, differ 3 (3 records stored differently than sent; see
+    ...)" for a destination a real run read back."""
+    rb = d.read_back
+    if not rb:
+        return None
+    if rb.get("error"):
+        return f"read back: not verified ({rb['error']})"
+    text = f"read back: verified {int(rb.get('verified') or 0):,}, differ {d.stored_differently:,}"
+    if rb.get("not_found"):
+        text += f", not found {int(rb['not_found']):,}"
+    if d.stored_differently:
+        text += f" ({stored_differently(d.stored_differently)}; see {rb.get('file')})"
+    return text
 
 
 def _when(ts: float | None) -> str:
@@ -414,7 +431,11 @@ def print_report(rep: JobReport, console: Console) -> None:
         console.print(f"[cyan]Dry-run input:[/cyan] {escape(e.get('note', ''))}", soft_wrap=True)
     if rep.acting_as:
         console.print(f"Acting as {escape(acting_label(rep))} (Run as on the profile)")
-    t = Table(title=f"Destinations: [{colour}]{rep.status}[/{colour}]")
+    differ = rep.stored_differently
+    title = f"Destinations: [{colour}]{rep.status}[/{colour}]"
+    if differ:
+        title += f" [yellow](warning: {stored_differently(differ)})[/yellow]"
+    t = Table(title=title)
     t.add_column("#", justify="right")
     t.add_column("Destination")
     t.add_column("Target")
@@ -456,6 +477,11 @@ def print_report(rep: JobReport, console: Console) -> None:
             console.print(
                 escape(f"  invalid row {i['row']}: {i['code']}: {i['message']}"), soft_wrap=True
             )
+        line = read_back_line(d)
+        if line:
+            loud = d.stored_differently or (d.read_back or {}).get("error")
+            style = "bold yellow" if loud else ""
+            console.print(f"{escape(d.label)}: {escape(line)}", soft_wrap=True, style=style)
     if rep.checks:
         ct = Table(title="Checks")
         for c in ("Table", "Check", "Severity", "Result", "Detail"):

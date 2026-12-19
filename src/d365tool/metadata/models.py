@@ -44,6 +44,14 @@ class AttributeMeta(BaseModel):
     # Picklist / MultiSelectPicklist: the option set's name and whether it is global.
     option_set_name: str | None = None
     option_set_is_global: bool = False
+    # Decimal / Double / Money: decimal places kept. Money only, where they come from:
+    # 0 the attribute's `precision`, 1 the organization's pricing decimal precision, 2 the
+    # record currency's precision. None: not known (older cache).
+    precision: int | None = None
+    precision_source: int | None = None
+    # Integer / BigInt / Decimal / Double / Money: the smallest and largest value allowed.
+    min_value: float | None = None
+    max_value: float | None = None
 
     @property
     def is_file(self) -> bool:
@@ -109,6 +117,8 @@ class EntityMeta(BaseModel):
     change_tracking_enabled: bool | None = None
     # TableType: Standard, Elastic, Virtual, ...; None when not known (older cache).
     table_type: str | None = None
+    # Whether the number columns' precision and range were read (false: an older cache).
+    numeric_details: bool = False
 
     @property
     def is_elastic(self) -> bool:

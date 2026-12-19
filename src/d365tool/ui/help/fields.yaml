@@ -1897,6 +1897,14 @@ destination.dataverse.options.truncate_text:
   text: Cut text longer than the column's maximum length instead of failing the row.
   format: 'true or false. The run reports how many values were cut; match columns are never cut.'
   examples: [true]
+destination.dataverse.options.precision:
+  text: What to do with numbers that have more decimals than the column keeps.
+  format: 'stop (default): the destination stops before anything is written and says which column and how many rows. warn: the values are written as they are and Dynamics stores them rounded; the run and the review say so. round: the values are rounded half up to the column''s decimals before writing. The review''s "(will be)" column always shows the value as Dynamics stores it. A column whose precision isn''t known is not checked.'
+  examples: [stop, warn, round]
+destination.dataverse.options.verify_writes:
+  text: Read back what a real run wrote and compare it with what was sent.
+  format: 'true (default) or false. Reads the written columns of every record written, in batches (only reads), and reports "verified N, differ M"; the records stored differently than sent are listed in the review workbook. A read-back that fails is a warning; files and images are not compared.'
+  examples: [true, false]
 mapping.changed_from:
   text: Send this field only when a flag column says it changed.
   format: 'An input column holding true or false; false leaves the field out of that row. Empty flags send the field.'

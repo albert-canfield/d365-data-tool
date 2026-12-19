@@ -842,6 +842,8 @@ Under `options:` for a Dataverse destination:
 | `deterministic_ids` | On by default: new records get ids derived from the run and row, so a retried create cannot duplicate. |
 | `strip_invalid_chars` | Remove characters Dataverse can't store from text values: control characters other than tab, CR and LF, and unpaired surrogates. Off by default; the run reports how many values were cleaned. |
 | `truncate_text` | Cut text longer than the column's maximum length (from metadata) instead of failing the row. Off by default; the run reports how many values were cut. Match columns are never cut. |
+| `precision` | What to do with a number that has more decimals than its column keeps in the environment (Dynamics accepts it and rounds it without saying so): `stop` (default) stops the destination before anything is written, `warn` writes the values as they are and reports them, `round` rounds them half up to the column's decimals before writing. See [Number precision](/help/running-safely#precision). |
+| `verify_writes` | On by default: after a real run writes, the written columns of every record written are read back and compared with what was sent ("verified N, differ M"). `false` skips the reads. See [Read back after writing](/help/running-safely#read-back). |
 
 ### Guards {#guards}
 
@@ -887,7 +889,7 @@ What each switch covers:
 
 | Option | Switches off |
 |---|---|
-| `disable_plugins` | The table's enabled custom plug-in steps for the messages the action sends (create: Create and CreateMultiple; update: Update and UpdateMultiple; upsert: both and Upsert; delete: Delete; other actions: every message). System steps are left alone. |
+| `disable_plugins` | The table's enabled custom plug-in steps for the messages the action sends (create: Create and CreateMultiple; update: Update and UpdateMultiple; upsert: both and Upsert; delete: Delete; other actions: every message). System steps are left alone, and so are the steps of real-time workflows (Dataverse manages those with their workflow; use `disable_workflows`). A step that no longer exists when the run switches it back on is noted and closed. |
 | `disable_workflows` | The table's activated classic workflows (processes) with a trigger the action fires. |
 | `disable_auditing` | The table's auditing setting (organization auditing stays on). |
 

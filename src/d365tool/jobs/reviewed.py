@@ -393,6 +393,12 @@ def check(
             f"in dry run {dry_run_id} a guard with on_fail: stop failed on "
             f"{', '.join(info['guard_stops'])}; fix the data and do a new dry run"
         )
+    if info.get("precision_stops"):
+        raise ApplyRefused(
+            f"in dry run {dry_run_id} numbers with more decimals than their column keeps "
+            f"stop {', '.join(info['precision_stops'])}; round them (or set options "
+            "precision) and do a new dry run"
+        )
     if not info.get("writes"):
         raise ApplyRefused(f"dry run {dry_run_id} planned no writes; there is nothing to apply")
     entries = chain(store, dry_run_id)
@@ -464,6 +470,8 @@ def can_apply(store: Store, run: dict[str, Any], max_age_hours: float) -> str | 
         return "the dry run found environment mismatches"
     if rv.info.get("guard_stops"):
         return "a guard with on_fail: stop failed in the dry run"
+    if rv.info.get("precision_stops"):
+        return "numbers with more decimals than their column keeps stop the dry run"
     runs = applied_runs(store, int(run["id"]))
     if runs:
         return f"already applied in run {runs[-1]}"

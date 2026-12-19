@@ -60,9 +60,9 @@ def coerce(attr: AttributeMeta, value: Any, *, to_utc: ToUtc | None = None) -> A
             )
         return s
     if t in INT_TYPES:
-        return _to_int(attr, value)
+        return _in_range(attr, _to_int(attr, value))
     if t in FLOAT_TYPES:
-        return _to_number(attr, value)
+        return _in_range(attr, _to_number(attr, value))
     if t == "Boolean":
         return _to_bool(attr, value)
     if t == "DateTime":
@@ -115,6 +115,19 @@ def _bad(attr: AttributeMeta, value: Any, expected: str) -> CoercionError:
     return CoercionError(
         "INVALID_VALUE", f"{attr.logical_name}: {value!r} is not a valid {expected}"
     )
+
+
+def _in_range(attr: AttributeMeta, n: int | float) -> int | float:
+    """Dataverse refuses a number outside its column's range: the row is invalid."""
+    lo, hi = attr.min_value, attr.max_value
+    if (lo is not None and n < lo) or (hi is not None and n > hi):
+        raise CoercionError(
+            "OUT_OF_RANGE",
+            f"{attr.logical_name}: {_to_text(n)} is outside the allowed range "
+            f"{_to_text(lo) if lo is not None else '...'} to "
+            f"{_to_text(hi) if hi is not None else '...'}",
+        )
+    return n
 
 
 def _to_int(attr: AttributeMeta, value: Any) -> int:

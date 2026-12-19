@@ -422,11 +422,14 @@ async def test_an_applied_reviewed_plan_keeps_the_reviewed_values_without_readin
 
     dv = Accounts()
     m = reviewed_meta()
+    # Only the reads before writing are counted (no read-back after it).
+    job_yaml = JOB_YAML.replace("concurrency: 1}", "concurrency: 1, verify_writes: false}")
+    assert job_yaml != JOB_YAML
     with respx.mock(assert_all_called=False, assert_all_mocked=True) as router:
         dv.install(router)
-        dry = await go(JOB_YAML, store, client, tmp_path, m, dry_run=True)
+        dry = await go(job_yaml, store, client, tmp_path, m, dry_run=True)
         reads = dv.compare_reads
-        rep = await go(JOB_YAML, store, client, tmp_path, m, apply_dry_run=dry.run_id)
+        rep = await go(job_yaml, store, client, tmp_path, m, apply_dry_run=dry.run_id)
         assert rep.status == "ok", rep.errors
         assert dv.compare_reads == reads, "the reviewed values are kept; nothing is read again"
     rd = RevertData.open(rep.log_dir)

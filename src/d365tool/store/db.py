@@ -961,13 +961,16 @@ class Store:
             )
             return int(cur.lastrowid or 0)
 
-    def finish_logic_toggle(self, toggle_id: int, error: str | None = None) -> None:
-        """Mark a toggle restored, or record why restoring it failed (it stays open)."""
+    def finish_logic_toggle(
+        self, toggle_id: int, error: str | None = None, note: str | None = None
+    ) -> None:
+        """Mark a toggle restored, or record why restoring it failed (it stays open).
+        `note`: closed, and why there was nothing to restore (kept in `error`)."""
         with self.tx() as c:
             if error is None:
                 c.execute(
-                    "UPDATE logic_toggles SET restored_at=?, error=NULL WHERE id=?",
-                    (time.time(), toggle_id),
+                    "UPDATE logic_toggles SET restored_at=?, error=? WHERE id=?",
+                    (time.time(), note, toggle_id),
                 )
             else:
                 c.execute("UPDATE logic_toggles SET error=? WHERE id=?", (error, toggle_id))

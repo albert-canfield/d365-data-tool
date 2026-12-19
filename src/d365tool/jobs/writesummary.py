@@ -315,6 +315,13 @@ def plan_summary(
             )
             out.problems.append(msg)
             out.blocking.append(msg)
+        if getattr(d, "precision_stop", False):
+            msg = (
+                f"{d.label}: numbers with more decimals than their column keeps; a real run "
+                "stops before writing (options: precision)"
+            )
+            out.problems.append(msg)
+            out.blocking.append(msg)
     out.add_environments(
         job,
         profile_name,

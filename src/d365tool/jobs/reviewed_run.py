@@ -606,6 +606,8 @@ class ReviewedRun:
             "compare": self.job.compare,
             # Destinations a guard with on_fail: stop failed on (a real run stops there).
             "guard_stops": [d.label for d in rep.destinations if d.guard_stop],
+            # Destinations with numbers their column can't keep (precision: stop).
+            "precision_stops": [d.label for d in rep.destinations if d.precision_stop],
         }
         try:
             w.finish(json.loads(json.dumps(info, default=str)))

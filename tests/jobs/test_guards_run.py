@@ -259,6 +259,8 @@ async def test_applying_the_reviewed_dry_run_writes_its_guarded_plan(
     store, client, tmp_path, fake, meta
 ):
     job = price_job(tmp_path, [PCT_REVIEW, NO_DECREASE_CLAMP])
+    # Only the reads before writing are counted (no read-back after it).
+    job.destinations[0].options.verify_writes = False
     dry = await go(job, store, client, tmp_path, meta, dry_run=True)
     reads = fake.compare_reads
     rep = await go(job, store, client, tmp_path, meta, apply_dry_run=dry.run_id)
