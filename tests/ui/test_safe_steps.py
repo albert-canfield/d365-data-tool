@@ -188,7 +188,9 @@ def test_a_clean_dry_run_suggests_run_and_the_reviewed_plan(client, job, sent):
     assert steps(client)["next"] == "dryrun"
 
 
-def test_after_a_real_run_nothing_is_suggested_and_revert_says_why(client, job, sent, tmp_path):
+def test_after_a_real_run_nothing_is_suggested_and_revert_follows_the_run(
+    client, job, sent, tmp_path
+):
     profile(True)
     _, dry = dry_run(client)
     r = client.post(
@@ -203,9 +205,8 @@ def test_after_a_real_run_nothing_is_suggested_and_revert_says_why(client, job, 
     assert s["run"]["status"].startswith(f"Last real run {real}: ok")
     assert "written 2" in s["run"]["status"]
     assert g["next"] is None
-    # The run kept no revert record: nothing to revert.
-    assert s["revert"]["run_id"] == real and s["revert"]["badge"] == "nothing to revert"
-    assert "kept no record" in s["revert"]["status"]
+    # The real run kept its revert data, so it can be reverted.
+    assert s["revert"]["run_id"] == real and s["revert"]["badge"] == "available"
 
     # When the run's report has a `revert` field, the step follows it.
     with open_store("dev") as store:
