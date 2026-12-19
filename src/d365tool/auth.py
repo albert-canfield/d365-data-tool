@@ -156,6 +156,7 @@ def interactive_credential(
     record: Any | None = None,
     prompt_callback: PromptCallback | None = None,
     silent_only: bool = False,
+    login_hint: str | None = None,
 ) -> Any:
     """A browser or device-code credential on the shared persistent token cache.
 
@@ -178,6 +179,9 @@ def interactive_credential(
         if prompt_callback is not None:
             kwargs["prompt_callback"] = prompt_callback
         return identity.DeviceCodeCredential(**kwargs)
+    # The browser offers this account instead of whichever one it remembers.
+    if login_hint:
+        kwargs["login_hint"] = login_hint
     return identity.InteractiveBrowserCredential(**kwargs)
 
 
@@ -242,6 +246,7 @@ def build_credential(profile: Profile) -> Any:
                 tenant=tenant,
                 authority=CLOUDS[cloud_for_url(profile.url)]["authority"],
                 record=load_auth_record(client_id, profile.account),
+                login_hint=profile.account,
             )
         case AuthMode.SERVICE_PRINCIPAL:
             if not (tenant and profile.client_id and (profile.secret_ref or profile.client_secret)):

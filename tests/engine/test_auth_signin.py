@@ -84,6 +84,16 @@ def test_build_credential_without_sign_in(fake_identity):
     assert made["authority"] == "login.microsoftonline.us" and made["tenant_id"] == "t"
 
 
+def test_browser_sign_in_offers_the_profile_account(fake_identity):
+    p = Profile(
+        url="https://contoso.crm.dynamics.com", auth=AuthMode.BROWSER, tenant="t", account=USER
+    )
+    auth.build_credential(p)
+    assert FakeCred.made[-1]["login_hint"] == USER
+    auth.build_credential(p.model_copy(update={"account": None}))
+    assert "login_hint" not in FakeCred.made[-1]
+
+
 def test_silent_only(fake_identity):
     auth.interactive_credential(AuthMode.BROWSER, silent_only=True)
     assert FakeCred.made[-1]["disable_automatic_authentication"] is True
