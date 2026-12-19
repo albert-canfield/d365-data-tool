@@ -44,6 +44,12 @@ common.checks:
 
 job.job: Name of the job, shown in lists and run history.
 job.profile: Environment connection used unless a source or destination names another.
+job.review_notes:
+  text: Business rules and edge cases shown to reviewers on the review workbook's Read me.
+  format: One note per line (a list of text), e.g. a rounding rule, items left out, how missing data is handled.
+  examples:
+    - [Prices are rounded half up to 2 decimals, Discontinued items are left out, A missing cost keeps the current price]
+  docs: /help/running-safely#read-me
 job.after:
   text: Jobs that must finish before this one starts.
   format: One job name per line.
@@ -503,6 +509,14 @@ destination.encoding:
 destination.file.skip_if_empty: Write no file when there are no rows.
 destination.file.dry_run_copy: A dry run also writes its preview as '<name> (dry run)' beside the real file.
 destination.xml.dry_run_copy: A dry run also writes its preview as '<name> (dry run)' beside the real file.
+destination.file.exception_list:
+  text: A list of exceptions to follow up, named on the review workbook's Read me sheet.
+  format: true or false. A file whose description mentions problems, follow-up, decreases or exceptions counts too.
+  docs: /help/running-safely#read-me
+destination.xml.exception_list:
+  text: A list of exceptions to follow up, named on the review workbook's Read me sheet.
+  format: true or false. A file whose description mentions problems, follow-up, decreases or exceptions counts too.
+  docs: /help/running-safely#read-me
 destination.xml.skip_if_empty: Write no file when there are no rows.
 destination.email.skip_if_empty: Send nothing when there are no rows (summary).
 destination.compression: zip or gzip archive; empty decides by the path's extension.

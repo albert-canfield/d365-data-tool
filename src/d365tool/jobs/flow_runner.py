@@ -863,7 +863,8 @@ class FlowRunner:
         if not jobs or not dry:
             return
         out = run_dir / REVIEW_FILE
-        write_flow_review(self.report.model_dump(mode="json"), jobs, out)
+        about = {**self.report.model_dump(mode="json"), "description": self.flow.description}
+        write_flow_review(about, jobs, out)
         self.report.review_file = str(out)
         self.log(f"review workbook {out}")
 

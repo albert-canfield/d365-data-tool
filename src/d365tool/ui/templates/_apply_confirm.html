@@ -3,7 +3,8 @@
    again): what the dry run planned and where, its review workbook, and Yes / Cancel; or why
    it isn't available. #}
 {% set pq = 'profile=' ~ (profile | urlencode) if profile else '' %}
-<div class="confirm applybox" role="alertdialog" aria-labelledby="apply-title">
+<div class="confirm applybox" role="alertdialog" aria-labelledby="apply-title"{% if not why %} aria-describedby="apply-lead"{% endif %}>
+  {% if not why %}<p class="confirm-lead" id="apply-lead" data-confirm-lead>{{ icon('alert') }} {% if retry %}This writes to environment {{ profile }} again: only the rows run {{ retry }} failed or didn't send, as dry run {{ run }} reviewed them.{% elif writes %}{{ writes.lead() }}{% else %}This writes to environment {{ profile }} exactly what dry run {{ run }} planned.{% endif %}</p>{% endif %}
   <p id="apply-title"><strong>{{ 'Write the failed rows again' if retry else 'Run this reviewed plan for real' }}</strong>{% if job_name %} <small class="muted">{{ job_name }}{% if profile %} on {{ profile }}{% endif %}</small>{% endif %}</p>
   {% if why %}
   <p><span class="badge bad">{{ icon('alert') }} not available</span> {{ why }}</p>

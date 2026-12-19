@@ -180,6 +180,7 @@ from d365tool.jobs.models import (
     SqlServerDestination,
     SqlServerSource,
     XmlDestination,
+    lists_exceptions,
 )
 from d365tool.jobs.reviewed_run import ReviewedRun
 from d365tool.jobs.runstats import ProgressThrottle
@@ -434,6 +435,10 @@ class DestinationReport(BaseModel):
     held_by_guard: int = 0
     guard_clamped: int = 0
     guard_stop: bool = False
+    # The destination's description, and whether its file lists exceptions to follow up
+    # (`exception_list`, or a description that says so): the review workbook's Read me.
+    description: str | None = None
+    exception_list: bool = False
 
 
 class JobReport(BaseModel):
@@ -486,6 +491,9 @@ class JobReport(BaseModel):
     # Sources that read a dry-run copy an earlier task of the flow dry run made instead of
     # the real file: {"source", "path", "copy", "task", "note"}.
     dry_run_inputs: list[dict[str, str]] = Field(default_factory=list)
+    # What the job does, for the review workbook's Read me (`description`, `review_notes`).
+    description: str | None = None
+    review_notes: list[str] = Field(default_factory=list)
 
     @property
     def changed_since_review(self) -> int:
@@ -1366,6 +1374,8 @@ class JobRunner(ReviewedRun, GuardRun):
             environment_url=self.profile.url or None,
             applied_from=self.opts.apply_dry_run,
             retry_of=self.opts.retry_failed,
+            description=job.description,
+            review_notes=list(job.review_notes),
         )
         self._pending_checks = list(job.checks)
         kind = "run_resumed" if self.resume_from is not None else "run_started"
@@ -3023,6 +3033,8 @@ class JobRunner(ReviewedRun, GuardRun):
             )
         rep.destinations.append(dr)
         dr.output_table = d.name
+        dr.description = getattr(d, "description", None)
+        dr.exception_list = isinstance(d, FileDestination) and lists_exceptions(d)
         table = self._resolve_table(d.from_)
         cols = self._columns(table)
         if not d.enabled:

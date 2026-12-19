@@ -58,10 +58,11 @@ from d365tool.jobs.io import (
     write_text_atomic,
     yaml_load,
 )
+from d365tool.jobs.reviewed import file_hash
 from d365tool.jobs.runstats import RunStats
 from d365tool.jobs.validate import Finding
 from d365tool.oscompat import is_dataless, request_download
-from d365tool.ui import flowdag
+from d365tool.ui import flowdag, safesteps
 from d365tool.ui.cloud import ensure_editable, off_loop
 from d365tool.ui.forms import FormErrors, describe, parse
 from d365tool.ui.runview import review_context
@@ -331,6 +332,7 @@ class FlowDesigner:
             Route("/flows/settings", self.save_settings, methods=["POST"]),
             Route("/flows/params", self.save_params, methods=["POST"]),
             Route("/flows/validate", self.validate, methods=["POST"]),
+            Route("/flows/steps", self.steps),
             Route("/flows/expr/check", self.expr_check, methods=["POST"]),
             Route("/flows/script/compile", self.script_compile, methods=["POST"]),
             Route("/flows/run", self.run, methods=["POST"]),
@@ -495,9 +497,15 @@ class FlowDesigner:
         del notes
         prof = self.profile(request, op)
         envs = self.ws.environments(ref)
+        try:
+            guide = await off_loop(self.flow_guide, op, prof)
+        except Exception:  # noqa: BLE001 - the page works without the step guide
+            guide = None
         return self.ui.render(
             request,
             "flow_designer.html",
+            guide=guide,
+            mode="page",
             op=op,
             ref=ref,
             svg=self.diagram(op, node, findings),
@@ -1026,14 +1034,63 @@ class FlowDesigner:
         ref = self.ref(request)
         op = self.open(ref)
         findings = await off_loop(self.findings, op, True)
-        return self.ui.render(
+        errors = sum(1 for f in findings if f.level == "error")
+        warnings = sum(1 for f in findings if f.level == "warning")
+        prof = self.profile(request, op)
+        await off_loop(
+            lambda: safesteps.remember_validation(
+                self.designer.validations, "flow", ref, prof, errors=errors,
+                warnings=warnings, file_hash=file_hash(op.path), offline=False,
+            )
+        )  # fmt: skip
+        resp = self.ui.render(
             request,
             "_flow_findings.html",
             findings=findings,
-            errors=sum(1 for f in findings if f.level == "error"),
+            errors=errors,
             ref=ref,
             oob_svg=self.diagram(op, None, findings),
         )
+        resp.headers["HX-Trigger"] = safesteps.CHANGED
+        return resp
+
+    # the four steps (ui.safesteps)
+
+    def flow_guide(self, op: OpenFlow, prof: str | None, here: str | None = None) -> Any:
+        """The step guide of a flow page: its last validation, the latest flow runs on the
+        profile and whether that profile allows writes."""
+        name = op.flow.flow if op.flow is not None else str(op.data.get("flow") or op.ref)
+        f = safesteps.Facts(kind="flow", ref=op.ref, name=name, profile=prof)
+        f.file_hash = file_hash(op.path)
+        try:
+            f.changed_at = op.path.stat().st_mtime
+        except OSError:
+            f.changed_at = None
+        try:
+            config = load_profiles().get(prof) if prof else None
+        except ConfigError:
+            config = None
+        f.writes = bool(config and config.allow_writes)
+        t = self.tasks.latest_for(op.ref)
+        if t is not None and not t.done:
+            f.running = "dryrun" if t.dry_run else "run"
+        folder = op.path.parent
+        f.envcheck = self.designer.env_checks.get(str(folder.resolve()))
+        f.folder = self.designer.folder_ref(folder)
+        safesteps.fill_from_store(f, self.designer.validations)
+        return safesteps.plan(f, here=here)
+
+    def flow_guide_for(self, ref: str, profile: str, here: str | None = None) -> Any:
+        return self.flow_guide(self.open(ref), profile, here=here)
+
+    async def steps(self, request: Request) -> Response:
+        """The step guide of a flow: the `_steps.html` fragment, or JSON (`?format=json`)."""
+        ref = self.ref(request)
+        op = self.open(ref)
+        guide = await off_loop(self.flow_guide, op, self.profile(request, op))
+        if request.query_params.get("format") == "json":
+            return JSONResponse(guide.as_json())
+        return self.ui.render(request, "_steps.html", guide=guide, mode="page", here_run=None)
 
     async def expr_check(self, request: Request) -> Response:
         """Check the expressions of an inspector form against the variables in scope."""
@@ -1228,10 +1285,12 @@ class FlowDesigner:
                 review_url = f"/runs/{t.run_id}/review?profile={quote(t.profile)}"
             else:
                 review = None
-        return self.ui.render(
+        resp = self.ui.render(
             request, "_flow_task.html", t=t, rep=rep, events=t.events[-LOG_LINES:],
             stats=stats_view(t.stats, None, t.done), review=review, review_url=review_url,
         )  # fmt: skip
+        resp.headers["HX-Trigger"] = safesteps.CHANGED
+        return resp
 
     def _task_of(self, request: Request) -> FlowTask:
         t = self.tasks.get(request.path_params["task_id"])

@@ -362,7 +362,10 @@ def review_context(folder: str | Path | None) -> dict[str, Any] | None:
     from d365tool.jobs.review import load_preview, preview_view
 
     data = load_preview(folder)
-    return preview_view(data) if data is not None else None
+    if data is None:
+        return None
+    revert = (_report(str(folder)) or {}).get("revert")
+    return preview_view(data, revert=revert if isinstance(revert, dict) else None)
 
 
 def change_file(

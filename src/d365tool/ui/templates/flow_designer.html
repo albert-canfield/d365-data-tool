@@ -37,6 +37,7 @@
   <a class="btn ghost small" href="/jobs/download?job={{ ref | urlencode }}" title="Download YAML">{{ icon('download') }}<span class="lbl"> Download</span></a>
 </div>
 {% with q = fq %}{% include "_history_dialog.html" %}{% endwith %}
+{% if guide %}{% include "_steps.html" %}{% endif %}
 {% include "_debugbar.html" %}
 
 <div class="designer grow">

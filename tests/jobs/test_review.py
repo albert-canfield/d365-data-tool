@@ -431,7 +431,7 @@ async def test_many_rows_are_compared_a_chunk_at_a_time_and_streamed(work, tmp_p
 async def test_review_workbook_layout(fake, work, tmp_path):
     rep = await run(load_job(UPDATE_JOB), work, tmp_path, dry_run=True)
     wb = load_workbook(rep.review_file)
-    assert wb.sheetnames == ["Summary", "account"]
+    assert wb.sheetnames == ["Read me", "Summary", "account"]
     summary = [r for r in wb["Summary"].iter_rows(values_only=True)]
     facts = {r[0]: r[1] for r in summary[:6]}
     assert facts["Run"] == rep.run_id and facts["Job"] == "contoso-accounts"
@@ -482,7 +482,7 @@ async def test_review_continues_on_more_sheets_past_the_row_limit(fake, work, tm
     report = rep.model_dump(mode="json")
     write_job_review(report, out, row_limit=3)
     wb = load_workbook(out)
-    assert wb.sheetnames == ["Summary", "account", "account (2)"]
+    assert wb.sheetnames == ["Read me", "Summary", "account", "account (2)"]
     assert wb["account"].max_row == 4 and wb["account (2)"].max_row == 2
     assert [c.value for c in wb["account (2)"][1]] == [c.value for c in wb["account"][1]]
     summary = list(wb["Summary"].iter_rows(values_only=True))
@@ -502,7 +502,7 @@ async def test_review_has_a_rejected_sheet(fake, work, tmp_path):
     )
     rep = await run(job, work, tmp_path, dry_run=True)
     wb = load_workbook(rep.review_file)
-    assert wb.sheetnames == ["Summary", "account", "Rejected"]
+    assert wb.sheetnames == ["Read me", "Summary", "account", "Rejected"]
     rej = list(wb["Rejected"].iter_rows(values_only=True))
     assert rej[0][:6] == ("Destination", "Table", "Action", "Row", "Code", "Reason")
     assert rej[1][0] == "fix_accounts" and rej[1][4] == "MISSING_KEY"
@@ -553,7 +553,7 @@ async def test_a_flow_dry_run_makes_one_review_of_its_jobs(fake, work, tmp_path)
     assert rep.status == "succeeded", rep.errors
     assert rep.review_file == str(Path(rep.log_dir) / REVIEW_FILE)
     wb = load_workbook(rep.review_file)
-    assert wb.sheetnames == ["Summary", "account", "account (2)"]
+    assert wb.sheetnames == ["Read me", "Summary", "account", "account (2)"]
     summary = list(wb["Summary"].iter_rows(values_only=True))
     assert summary[1] == ("Flow", "contoso-nightly", *([None] * 8))
     assert summary[7][:4] == ("Job", "Destination", "Table", "Sheet")
@@ -705,3 +705,17 @@ def test_the_summary_says_a_source_read_a_dry_run_copy(tmp_path):
     flow = {"run_id": 8, "flow": "contoso-nightly", "dry_run": True}
     write_flow_review(flow, [("plan", report)], tmp_path / "flow.xlsx")
     assert ("Dry-run input", f"task plan: {note}") in facts(tmp_path / "flow.xlsx")
+
+
+async def test_a_dry_run_read_me_has_the_jobs_review_notes(fake, work, tmp_path):
+    text = UPDATE_JOB.replace(
+        "profile: dev\n",
+        "profile: dev\ndescription: Tidy account names\nreview_notes:\n"
+        "- Names are trimmed\n- Revenue keeps two decimals\n",
+    )
+    rep = await run(load_job(text), work, tmp_path, dry_run=True)
+    assert rep.description == "Tidy account names" and len(rep.review_notes) == 2
+    rows = [r for r in load_workbook(rep.review_file)["Read me"].iter_rows(values_only=True)]
+    assert rows[1][:2] == ("This run", rows[1][1]) and rows[1][1].startswith("Dry run:")
+    assert ("What it does", "Tidy account names") in [r[:2] for r in rows]
+    assert ("Review note", "Revenue keeps two decimals") in [r[:2] for r in rows]

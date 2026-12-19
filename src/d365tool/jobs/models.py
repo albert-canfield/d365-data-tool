@@ -1325,6 +1325,13 @@ class FileDestination(_Model):
         None, description="Name of the file inside a zip; empty: the path without .zip."
     )
     guards: list[Guard] = guards_field()
+    exception_list: bool = Field(
+        False,
+        description="The file lists exceptions for follow-up (rows with problems, decreases, "
+        "items to check): the review workbook's Read me lists it with its row count and path. "
+        "A file whose description mentions problems, follow-up, decreases or exceptions "
+        "counts too.",
+    )
     notes: list[str] = Field(default_factory=list)
     todo: list[str] = Field(default_factory=list)
 
@@ -1332,6 +1339,19 @@ class FileDestination(_Model):
     @classmethod
     def _valid_name(cls, v: str | None) -> str | None:
         return _check_name(v)
+
+
+# Words in a file destination's description that say it lists exceptions to follow up.
+EXCEPTION_WORDS = re.compile(
+    r"problem|follow[- ]?up|decreas|exception|error|fail|reject|mismatch|invalid|missing",
+    re.IGNORECASE,
+)
+
+
+def lists_exceptions(d: FileDestination) -> bool:
+    """The file lists exceptions to follow up: `exception_list: true`, or its description
+    mentions problems, follow-up, decreases, exceptions and the like."""
+    return bool(d.exception_list or (d.description and EXCEPTION_WORDS.search(d.description)))
 
 
 class XmlDestination(FileDestination):
@@ -1724,6 +1744,12 @@ class Resilience(_Model):
 class Job(_Model):
     job: str
     description: str | None = None
+    review_notes: list[str] = Field(
+        default_factory=list,
+        description="Business rules and edge cases reviewers should know (a rounding rule, "
+        "items left out, how missing data is handled): listed on the review workbook's "
+        "Read me sheet under what the job does.",
+    )
     profile: str | None = None
     cross_environment: bool = Field(
         False,

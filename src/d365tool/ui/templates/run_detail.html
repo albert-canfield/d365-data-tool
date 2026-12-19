@@ -14,6 +14,8 @@
   {% endif %}
   <a class="btn ghost" href="/runs?{{ pq }}">{{ icon('history') }} All runs</a>
 {% endcall %}
+{% if run.kind in ('job', 'flow') %}<div class="steps-slot" hx-get="/jobs/steps?run={{ run.id }}&amp;{{ pq }}" hx-trigger="load" hx-swap="outerHTML"></div>{% endif %}
+{% if rv.dry_run %}<p class="dry-banner" role="status" data-dry-banner>{{ icon('flask') }} <span><strong>Dry run &mdash; nothing was written.</strong> This run read the sources and simulated every change; its proposed changes are in the review workbook and change files.</span></p>{% endif %}
 <div class="runhead">
   <div class="stats">
     <div class="stat{{ ' dry' if rv.badge == 'dry' else ' ok' if run.status == 'ok' else ' bad' if run.status in ('failed', 'interrupted', 'completed_with_errors') }}"{% if rv.badge_title %} title="{{ rv.badge_title }}"{% endif %}><span class="v">{% if rv.badge == 'dry' %}{{ icon('check') }} {% endif %}{{ run.status }}{% if rv.mark == 'readonly' %} &middot; read-only, dry run{% endif %}</span><span class="k">status</span></div>

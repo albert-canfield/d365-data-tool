@@ -677,3 +677,24 @@
     if (el) el.focus({ preventScroll: true });
   });
 })();
+
+/* The four steps (validate, dry run, run, revert): on a narrow screen, where they scroll
+   sideways, the suggested next step is scrolled into view. */
+(function () {
+  var shown = null;
+  function showNext() {
+    var list = document.querySelector("#steps .steps-list");
+    var next = list && list.querySelector(".step.is-next");
+    /* only when the suggestion changes, so a list scrolled by hand stays put */
+    var key = next ? next.getAttribute("data-step") : null;
+    if (key === shown) return;
+    shown = key;
+    if (!next || list.scrollWidth <= list.clientWidth) return;
+    list.scrollLeft = Math.max(0, next.offsetLeft - list.offsetLeft - 8);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", showNext);
+  else showNext();
+  document.addEventListener("htmx:afterSettle", function () {
+    if (document.getElementById("steps")) showNext();
+  });
+})();
