@@ -86,6 +86,37 @@ def job_hash(job: Job, vars: dict[str, Any]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def input_files(job: Job, base_dir: Path) -> dict[str, str]:
+    """The local files the job reads (source files, script files) with their content hash,
+    leaving out files a job in the same folder writes (a flow makes those itself): a
+    reviewed plan is applied only while these are unchanged, so a price list edited after
+    the review needs a new dry run."""
+    from d365tool.jobs.io import load_job
+
+    produced: set[Path] = set()
+    for y in sorted(base_dir.glob("*.y*ml")):
+        try:
+            other = load_job(y)
+        except Exception:
+            continue
+        for d in other.destinations:
+            path = getattr(d, "path", None)
+            if isinstance(path, str) and path:
+                full = (base_dir / path).resolve()
+                produced |= {full, full.with_name(f"{full.stem} (dry run){full.suffix}")}
+    names = [getattr(s, "path", None) for s in job.sources.values()]
+    names += [getattr(s.script, "file", None) for s in job.steps if s.script is not None]
+    out: dict[str, str] = {}
+    for name in names:
+        if not isinstance(name, str) or not name or "{" in name:
+            continue
+        full = (base_dir / name).resolve()
+        digest = file_hash(full) if full not in produced else None
+        if digest:
+            out[str(full)] = digest
+    return out
+
+
 def stamp(records: list[dict[str, Any]], current: dict[int, Any] | None) -> bool:
     """Give each planned update, upsert and delete the version its record had when read
     (`current`: input row -> the record's current values, None when not found), and send it
@@ -333,6 +364,17 @@ def check(
             f"the job (or its vars) changed since dry run {dry_run_id}; do a new dry run "
             "and review it"
         )
+    if "inputs" not in info:
+        raise ApplyRefused(
+            f"dry run {dry_run_id} was made by an earlier version of the app, which didn't "
+            "record its input files; do a new dry run and review it"
+        )
+    for path, digest in info["inputs"].items():
+        if file_hash(Path(path)) != digest:
+            raise ApplyRefused(
+                f"{Path(path).name} changed since dry run {dry_run_id}; do a new dry run and "
+                "review it"
+            )
     if str(info.get("profile", "")).lower() != profile_name.lower():
         raise ApplyRefused(
             f"dry run {dry_run_id} ran on profile '{info.get('profile')}', not '{profile_name}'"

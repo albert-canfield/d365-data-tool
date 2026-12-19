@@ -58,6 +58,8 @@ async def test_find_toggles_queries(client):
     assert warns == []
     f = steps.calls[0].request.url.params["$filter"]
     assert "customizationlevel eq 1" in f and "primaryobjecttypecode eq 'account'" in f
+    # never the main operation (30): the platform refuses to switch those steps off
+    assert "(stage eq 10 or stage eq 20 or stage eq 40)" in f and "stage eq 30" not in f
     assert "sdkmessageid/name eq 'UpsertMultiple'" in f
     wf = flows.calls[0].request.url.params["$filter"]
     assert "category eq 0" in wf and "statecode eq 1" in wf and "triggeroncreate" in wf

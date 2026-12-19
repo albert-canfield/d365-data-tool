@@ -594,6 +594,7 @@ class ReviewedRun:
             "run_id": rep.run_id,
             "job": self.job.job,
             "job_hash": reviewed.job_hash(self.job, self._vars0),
+            "inputs": reviewed.input_files(self.job, self.base_dir),
             "profile": self.profile_name,
             "url": self.profile.url or "",
             "finished_at": rep.finished_at,

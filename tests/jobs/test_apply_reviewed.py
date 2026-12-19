@@ -144,6 +144,38 @@ async def test_apply_is_refused_when_the_job_changed(store, client, tmp_path, fa
     assert not fake.patches()
 
 
+RATES_JOB = JOB_YAML.replace(
+    "sources:\n", "sources:\n  rates:\n    type: csv\n    path: rates.csv\n", 1
+).replace(
+    "creditlimit + :increase AS newlimit FROM accounts",
+    "creditlimit + (SELECT CAST(amount AS REAL) FROM rates) AS newlimit FROM accounts",
+)
+
+
+async def test_apply_is_refused_when_an_input_file_changed(store, client, tmp_path, fake, meta):
+    (tmp_path / "rates.csv").write_text("amount\n100\n", encoding="utf-8")
+    dry = await dry_run(store, client, tmp_path, meta, job=load_job(RATES_JOB))
+    (tmp_path / "rates.csv").write_text("amount\n150\n", encoding="utf-8")
+    with pytest.raises(JobRefused, match="rates.csv changed since dry run"):
+        await go(load_job(RATES_JOB), store, client, tmp_path, meta=meta, apply_dry_run=dry.run_id)
+    assert not fake.patches()
+
+
+async def test_a_file_another_job_writes_is_not_checked(store, client, tmp_path, fake, meta):
+    (tmp_path / "rates.csv").write_text("amount\n100\n", encoding="utf-8")
+    (tmp_path / "make-rates.yaml").write_text(
+        "job: make-rates\nsources:\n  r: {type: csv, path: seed.csv}\n"
+        "destinations:\n- {type: csv, from: r, path: rates.csv}\n",
+        encoding="utf-8",
+    )
+    dry = await dry_run(store, client, tmp_path, meta, job=load_job(RATES_JOB))
+    (tmp_path / "rates.csv").write_text("amount\n100\n\n", encoding="utf-8")
+    rep = await go(
+        load_job(RATES_JOB), store, client, tmp_path, meta=meta, apply_dry_run=dry.run_id
+    )
+    assert rep.status == "ok", rep.errors
+
+
 async def test_apply_is_refused_when_the_dry_run_is_too_old(store, client, tmp_path, fake, meta):
     dry = await dry_run(store, client, tmp_path, meta)
     with pytest.raises(JobRefused, match="hours old"):

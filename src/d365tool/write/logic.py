@@ -106,6 +106,9 @@ async def find_toggles(
         f = [
             "statecode eq 0",
             "customizationlevel eq 1",
+            # pre-validation, pre-operation, post-operation: the main operation (30) is the
+            # platform's own and can't be switched off
+            "(stage eq 10 or stage eq 20 or stage eq 40)",
             f"sdkmessagefilterid/primaryobjecttypecode eq {_lit(entity)}",
         ]
         msgs = ACTION_MESSAGES.get(action)
