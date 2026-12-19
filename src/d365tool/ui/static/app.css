@@ -1776,46 +1776,94 @@ ul.envuses li > span { min-width: 0; overflow-wrap: anywhere; }
 button.envcheck-badge { border: 0; cursor: pointer; font: inherit; font-size: 11.5px; }
 
 /* The safe process on job and flow pages: Validate, Dry run, Run, Revert (_steps.html).
-   Borders stay neutral; the state shows in the badge, icon and status text. */
-.steps { margin: 0; }
+   A stepper in the toolbar whose segments are the actions; its chevron opens one card per
+   step over the top of the designer, so the designer keeps its height. Borders stay
+   neutral; the state shows in the icon, badge and status text. */
+.dz-top { position: relative; z-index: 20; }
+.steps { margin: 0; min-width: 0; }
+.steps-page { display: flex; flex: 0 1 auto; }
+.stepbar { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 2px;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r); }
+.stepper { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; min-width: 0; }
+.sp { display: flex; align-items: center; min-width: 0; }
+.sp + .sp::before { content: ""; flex: 0 0 auto; width: 8px; height: 1px; margin: 0 1px; background: var(--line-strong); }
+.sp-act { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px 0 3px; min-width: 0;
+  border: 0; border-radius: var(--r-s); background: transparent; color: var(--fg-2); box-shadow: none;
+  font: 500 12.5px/1 var(--font); white-space: nowrap; text-decoration: none; }
+button.sp-act:hover, a.sp-act:hover { background: var(--surface-3); color: var(--fg); text-decoration: none; }
+button.sp-act.writes:hover { background: var(--err-bg); color: var(--err-fg); }
+span.sp-act { cursor: default; color: var(--muted); }
+.sp.is-next .sp-act { background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: var(--shadow-1); }
+.sp .step-n { width: 18px; height: 18px; font-size: 11px; }
+.sp-state { display: inline-flex; align-items: center; color: var(--muted); }
+.sp-state svg.i { width: 13px; height: 13px; }
+.sp-state.bare { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.sp-state .spinner { width: 11px; height: 11px; }
+.sp-state.ok { color: var(--ok-fg); }
+.sp-state.warn, .sp-state.on { color: var(--warn-fg); }
+.sp-state.bad { color: var(--err-fg); }
+.sp .step-next { font-size: 11px; }
+.sp .step-here { font-weight: 500; }
+button.sp-toggle { width: 24px; height: 24px; padding: 0; flex: 0 0 auto; border: 0; border-radius: var(--r-s);
+  background: transparent; color: var(--fg-2); box-shadow: none; }
+button.sp-toggle:hover, button.sp-toggle[aria-expanded=true] { background: var(--surface-3); color: var(--fg); }
+.sp-toggle svg.i { width: 14px; height: 14px; transition: transform .15s; }
+.sp-toggle[aria-expanded=true] svg.i { transform: rotate(180deg); }
+.steps-panel { margin: 0; }
+.steps-page .steps-panel { position: absolute; z-index: 1; top: calc(100% + 6px); left: 0; right: 0;
+  max-height: min(72vh, 40rem); overflow-y: auto; overscroll-behavior: contain; padding: var(--s2) var(--s3) var(--s3);
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--shadow-3); }
+.steps-panel-head { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); }
+.steps-panel-head p { flex: 1 1 auto; margin: 0; font-size: 12.5px; color: var(--fg-2); }
 .steps-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2);
   grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.step { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 5px 8px 6px;
-  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--shadow-1); }
-.step.is-next { border-color: var(--line-strong); box-shadow: var(--shadow-2); }
-.step-head { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
-.step-info { display: inline-flex; color: var(--muted); cursor: help; }
-.step-info svg.i { width: 13px; height: 13px; }
+.step { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 8px 10px 10px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-l); }
+.steps-page .step { background: var(--surface-2); }
+.step.is-next { border-color: var(--line-strong); box-shadow: var(--shadow-1); }
+.step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .step-title { font-size: 13.5px; }
 .step-n { flex: 0 0 auto; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
   font-size: 11.5px; font-weight: 650; background: var(--surface-3); color: var(--fg-2); }
-.step.is-next .step-n { background: var(--accent); color: var(--accent-fg); }
+.sp.is-next .step-n, .step.is-next .step-n { background: var(--accent); color: var(--accent-fg); }
 .step .badge svg.i { width: 11px; height: 11px; }
+.step .badge .spinner { width: 9px; height: 9px; }
 .step-next { display: inline-flex; align-items: center; gap: 2px; font-size: 11.5px; font-weight: 650; color: var(--accent); }
 .step-next svg.i { width: 12px; height: 12px; }
-.step-here { font-size: 11px; color: var(--fg-2); background: var(--surface-2); border-radius: 999px; padding: 0 6px; }
-.step-line { margin: 0; font-size: 12px; line-height: 1.35; color: var(--muted); overflow: hidden;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
-/* compact: one line for the status and buttons, so the designer keeps its height; the
-   explanation and notes are in the tooltips (and read out by screen readers) */
-.step-foot { display: flex; align-items: center; gap: var(--s2); margin-top: auto; min-width: 0; }
-.step-status { flex: 1 1 0; min-width: 0; margin: 0; font-size: 12.5px; color: var(--fg-2);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.step-acts .ghost .lbl { display: none; }
+.step-here { font-size: 11px; color: var(--fg-2); background: var(--surface-3); border-radius: 999px; padding: 2px 6px; }
+.step-line { margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+.step-status { margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--fg-2); overflow-wrap: anywhere; }
 .step-status a { color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); }
 .step.st-failed .step-status { color: var(--err-fg); }
 .step.st-warn .step-status, .step.st-stale .step-status { color: var(--warn-fg); }
-.step-note { margin: 0; font-size: 11.5px; line-height: 1.35; color: var(--muted); }
-.step-acts { display: flex; flex: 0 0 auto; justify-content: flex-end; gap: 4px; margin-left: auto; }
-.step-acts:empty { display: none; }
-.steps-run { margin-bottom: var(--gap); }
-@media (max-width: 1099.98px) {
+.step-note { display: flex; gap: 5px; margin: 0; font-size: 12px; line-height: 1.4; color: var(--fg-2); }
+.step-note svg.i { flex: 0 0 auto; width: 13px; height: 13px; margin-top: 2px; color: var(--muted); }
+.step-acts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: auto; padding-top: 2px; }
+.step-acts:empty, .step-acts:not(:has(*)) { display: none; }
+.step-acts .btn.ghost, .step-acts button.ghost { padding: 0 6px; margin-left: -6px; }
+.steps-run { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-bottom: var(--gap); }
+.steps-run .steps-panel { flex: 1 1 100%; }
+.steps-run .sp-act { height: 28px; padding-right: 10px; }
+/* the toolbar keeps one row on a wide screen: the secondary buttons show their icon only
+   (the label is their tooltip) */
+@media (max-width: 1599.98px) {
+  .dz-top .lbl { display: none; }
+  .dz-top .dz-env .lbl { display: inline; }
+}
+@media (max-width: 1279.98px) {
+  .dz-top .dz-env .lbl, .dz-top .sep { display: none; }
   .steps-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 759.98px) {
-  /* one row that scrolls sideways, so the designer keeps its height on a phone */
-  .steps-list { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 2px; }
-  .step { flex: 0 0 min(17rem, 82vw); scroll-snap-align: start; }
+  /* a row of its own; only the suggested step keeps its title (the others say it in
+     their tooltip and to screen readers) */
+  .steps-page, .steps-page .stepbar, .steps-page .stepper { flex: 1 1 100%; }
+  .steps-page .sp + .sp { flex: 1 1 auto; }
+  .steps-page .sp + .sp::before { flex: 1 1 auto; min-width: 6px; }
+  .steps-page .sp:not(.is-next) .sp-title, .steps-page .sp .step-next { position: absolute; width: 1px; height: 1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .steps-page .sp-act { padding-right: 6px; }
+  .steps-list { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Dry-run results and write confirmations open with one plain sentence. */
