@@ -511,11 +511,11 @@ destination.file.dry_run_copy: A dry run also writes its preview as '<name> (dry
 destination.xml.dry_run_copy: A dry run also writes its preview as '<name> (dry run)' beside the real file.
 destination.file.exception_list:
   text: A list of exceptions to follow up, named on the review workbook's Read me sheet.
-  format: true or false. A file whose description mentions problems, follow-up, decreases or exceptions counts too.
+  format: true or false. Empty, a file whose description mentions problems, follow-up, decreases or exceptions counts; false, never.
   docs: /help/running-safely#read-me
 destination.xml.exception_list:
   text: A list of exceptions to follow up, named on the review workbook's Read me sheet.
-  format: true or false. A file whose description mentions problems, follow-up, decreases or exceptions counts too.
+  format: true or false. Empty, a file whose description mentions problems, follow-up, decreases or exceptions counts; false, never.
   docs: /help/running-safely#read-me
 destination.xml.skip_if_empty: Write no file when there are no rows.
 destination.email.skip_if_empty: Send nothing when there are no rows (summary).

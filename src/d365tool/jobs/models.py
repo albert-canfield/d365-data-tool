@@ -1325,12 +1325,12 @@ class FileDestination(_Model):
         None, description="Name of the file inside a zip; empty: the path without .zip."
     )
     guards: list[Guard] = guards_field()
-    exception_list: bool = Field(
-        False,
+    exception_list: bool | None = Field(
+        None,
         description="The file lists exceptions for follow-up (rows with problems, decreases, "
         "items to check): the review workbook's Read me lists it with its row count and path. "
-        "A file whose description mentions problems, follow-up, decreases or exceptions "
-        "counts too.",
+        "Empty: a file whose description mentions problems, follow-up, decreases or exceptions "
+        "counts; false: never (for example a check file that is all 'ok').",
     )
     notes: list[str] = Field(default_factory=list)
     todo: list[str] = Field(default_factory=list)
@@ -1351,7 +1351,9 @@ EXCEPTION_WORDS = re.compile(
 def lists_exceptions(d: FileDestination) -> bool:
     """The file lists exceptions to follow up: `exception_list: true`, or its description
     mentions problems, follow-up, decreases, exceptions and the like."""
-    return bool(d.exception_list or (d.description and EXCEPTION_WORDS.search(d.description)))
+    if d.exception_list is not None:
+        return d.exception_list
+    return bool(d.description and EXCEPTION_WORDS.search(d.description))
 
 
 class XmlDestination(FileDestination):

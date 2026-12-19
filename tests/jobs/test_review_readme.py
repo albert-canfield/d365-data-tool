@@ -280,3 +280,7 @@ def test_which_files_list_exceptions():
     assert lists_exceptions(dest(description="Price decreases"))
     assert not lists_exceptions(dest(description="Created ids"))
     assert not lists_exceptions(dest())
+    # false wins over the description
+    assert not lists_exceptions(
+        dest(description="Check (any mismatch stops)", exception_list=False)
+    )
