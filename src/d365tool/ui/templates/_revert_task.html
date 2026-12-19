@@ -1,0 +1,87 @@
+{% from "_ui.html" import icon %}
+{# A revert started from the app: its dry run (what it would write, what it leaves alone,
+   what was sent, the workbook and the confirmation) or the revert written for real. #}
+{% set pq = 'profile=' ~ (profile | urlencode) %}
+{% set dry = t.kind == 'dry' %}
+<div class="card task revert-task" id="revert-{{ t.id }}"{% if not t.done %} hx-get="/runs/{{ t.run_id }}/revert/task/{{ t.id }}?{{ pq }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <div class="card-head"><h2>{{ 'Dry run of the revert' if dry else 'Revert, written for real' }} <small class="muted">run {{ t.run_id }} on {{ t.profile }}</small>
+    {% if not t.done %}<span class="badge on"><span class="spinner" aria-hidden="true"></span>running&hellip;</span>
+    {% elif t.status != 'done' %}<span class="badge bad">{{ t.status }}</span>
+    {% elif rep.status in ('ok', 'planned') %}<span class="badge {{ 'dry' if dry else 'ok' }}"{% if dry %} title="Dry run of the revert: nothing was written"{% endif %}>{% if dry %}{{ icon('check') }} {% endif %}{{ rep.status }}</span>
+    {% else %}<span class="badge bad">{{ rep.status | replace('_', ' ') }}</span>{% endif %}</h2>
+    {% if t.revert_run %}<a class="btn ghost small" href="/runs/{{ t.revert_run }}?{{ pq }}">Open run {{ t.revert_run }}</a>{% endif %}</div>
+  {% if t.error %}<div class="msg err" role="alert">{{ t.error }}</div>{% endif %}
+  {% if not t.done %}<pre class="events">{% for e in t.events[-12:] %}{{ e }}
+{% endfor %}</pre>{% endif %}
+  {% if t.done and rep %}
+  {% for e in rep.errors or [] %}<div class="msg err">{{ e }}</div>{% endfor %}
+  {% for w in rep.warnings or [] %}<div class="msg warn">{{ w }}</div>{% endfor %}
+  {% if dry %}<p>Nothing was written. A record changed since the run is left alone and listed; the revert writes each record only if it is still as this dry run read it.</p>{% endif %}
+  {% if not dry and rep.results %}{% set r = rep.results %}
+  <p>Restored <strong>{{ r.restored }}</strong>, deleted <strong>{{ r.deleted }}</strong> created, recreated <strong>{{ r.recreated }}</strong> deleted, files <strong>{{ r.files_done }}</strong>
+    {% if r.changed_since_run %} &middot; <span class="badge warn">{{ r.changed_since_run }} changed since the run</span> (not written){% endif %}
+    {% if r.failed %} &middot; <span class="badge bad">{{ r.failed }} failed</span>{% endif %}
+    {% if r.not_sent %} &middot; <span class="badge bad">{{ r.not_sent }} not sent</span>{% endif %}</p>
+  <p class="muted">Run {{ rep.reverts }} is marked reverted by run <a href="/runs/{{ rep.run_id }}?{{ pq }}">{{ rep.run_id }}</a>. Reverting this revert writes the run's values again.</p>
+  {% endif %}
+  <div class="tablewrap"><table>
+    <thead><tr><th>Table</th><th>Destination</th><th>Job run</th><th>Environment</th><th class="num">Restore updated</th><th class="num">Delete created</th><th class="num">Recreate deleted</th><th class="num">Left alone</th></tr></thead>
+    <tbody>{% for l in rep.lines or [] %}<tr>
+      <td><code>{{ l.table }}</code></td><td>{{ l.label }}</td><td>{% if l.source_run %}<a href="/runs/{{ l.source_run }}?{{ pq }}">{{ l.source_run }}</a>{% endif %}</td>
+      <td>{{ l.profile }} <small class="muted">{{ l.url }}</small></td>
+      <td class="num">{{ l.counts.restore }}</td><td class="num">{{ l.counts.delete }}</td><td class="num">{{ l.counts.recreate }}</td>
+      <td class="num{{ ' warn-text' if l.skipped }}">{{ l.skipped }}</td></tr>
+    {% else %}<tr><td colspan="8" class="muted">No records to revert.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% if rep.files or rep.files_skipped %}
+  <h3>Files</h3>
+  <ul class="postlist">
+    {% for f in rep.files %}<li><span class="badge">{{ 'restore' if f.op == 'restore' else 'remove' }}</span><code>{{ f.path }}</code><small class="muted">{{ 'its version before the run' if f.op == 'restore' else 'the run made it' }}</small></li>{% endfor %}
+    {% for f in rep.files_skipped %}<li><span class="badge warn">left alone</span><code>{{ f.path }}</code><small class="muted">{{ f.why }}</small></li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if skipped %}
+  <h3>Left alone <small class="muted">{{ (rep.skipped or []) | length }} record{{ '' if (rep.skipped or []) | length == 1 else 's' }}</small></h3>
+  <div class="tablewrap limit"><table data-sortable>
+    <thead><tr><th>Table</th><th>Record</th><th>Was</th><th>Why</th></tr></thead>
+    <tbody>{% for x in skipped %}<tr><td><code>{{ x.entity }}</code></td><td><code>{{ x.key or x.record_id }}</code></td><td>{{ x.was }}</td><td class="warn-text">{{ x.why }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% if more_skipped %}<p class="muted">&hellip; and {{ more_skipped }} more in the workbook.</p>{% endif %}
+  {% endif %}
+  {% if results_bad %}
+  <h3>Not written</h3>
+  <ul class="postlist">{% for x in results_bad %}<li><span class="badge {{ 'warn' if x.result == 'changed since the run' else 'bad' }}">{{ x.result }}</span><code>{{ x.record_id }}</code><small class="muted">{{ x.error or '' }}</small></li>{% endfor %}</ul>
+  {% endif %}
+  {% if rep.sent %}
+  <h3>Sent <small class="muted">can't be recalled; tell the recipient</small></h3>
+  <ul class="postlist">{% for s in rep.sent %}<li><span class="badge warn">sent</span><span>{{ s.kind }}</span><code>{{ s.target }}</code><small class="muted">{{ s.what }}, {{ s.at | ts }}</small></li>{% endfor %}</ul>
+  {% endif %}
+  {% if rep.review_file %}<p><a href="/runs/{{ rep.run_id }}/revert/workbook?{{ pq }}" download>{{ icon('download') }} Download revert workbook</a> <small class="muted">each record's value now and the value it goes back to; skipped, files and sent</small></p>{% endif %}
+  {% if dry and rep.status == 'planned' %}
+  <div class="applyoffer">
+    {% if t.why_not %}<p class="muted">{{ icon('lock') }} The revert can't be written: {{ t.why_not }}</p>
+    {% else %}
+    <button class="danger" type="button" onclick="document.getElementById('revert-confirm-{{ t.id }}').hidden = false">{{ icon('history') }} Revert run {{ t.run_id }} for real&hellip;</button>
+    <small class="muted">Asks first; writes exactly this plan.</small>
+    {% endif %}
+  </div>
+  {% if not t.why_not %}
+  <div class="confirm" role="alertdialog" aria-labelledby="revert-title-{{ t.id }}" id="revert-confirm-{{ t.id }}" hidden>
+    <p id="revert-title-{{ t.id }}"><strong>Revert run {{ t.run_id }} for real?</strong> <small class="muted">{{ rep.reverted_kind }} {{ rep.name }}</small></p>
+    <ul class="writes">
+      {% for l in rep.lines if l.writes %}<li><code>{{ l.table }}</code>: {{ l.what }} &mdash; {{ l.profile }} <small class="muted">{{ l.url }}</small></li>{% endfor %}
+      {% if rep.totals.files_restore or rep.totals.files_remove %}<li>files: restore {{ rep.totals.files_restore }}, remove {{ rep.totals.files_remove }}</li>{% endif %}
+    </ul>
+    {% if rep.totals.skipped or rep.totals.files_skipped %}<p><span class="badge warn">left alone</span> {{ rep.totals.skipped }} record{{ '' if rep.totals.skipped == 1 else 's' }}{% if rep.totals.files_skipped %}, {{ rep.totals.files_skipped }} file{{ '' if rep.totals.files_skipped == 1 else 's' }}{% endif %} (listed above and in the workbook)</p>{% endif %}
+    {% if rep.sent %}<p><span class="badge warn">sent</span> {{ rep.sent | length }} output{{ '' if rep.sent | length == 1 else 's' }} went outside and can't be recalled.</p>{% endif %}
+    <p class="muted">Each record is written only if it still is as this dry run read it; one changed since is listed as "changed since the run".</p>
+    <form class="row" hx-post="/runs/{{ t.run_id }}/revert/confirm?{{ pq }}" hx-target="#revert-{{ t.id }}" hx-swap="outerHTML">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="confirm" value="1"><input type="hidden" name="plan" value="{{ rep.run_id }}">
+      <button type="submit" class="danger">{{ icon('history') }} Yes, revert run {{ t.run_id }}</button>
+      <button class="secondary" type="button" onclick="this.closest('.confirm').hidden = true">Cancel</button>
+    </form>
+  </div>
+  {% endif %}
+  {% endif %}
+  {% endif %}
+</div>

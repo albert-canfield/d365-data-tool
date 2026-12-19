@@ -181,6 +181,7 @@ from d365tool.jobs.models import (
     SqlServerSource,
     XmlDestination,
 )
+from d365tool.jobs.revert_run import RevertCapture
 from d365tool.jobs.reviewed_run import ReviewedRun
 from d365tool.jobs.runstats import ProgressThrottle
 from d365tool.jobs.script import ScriptControl, ScriptPaused, ScriptStopped
@@ -197,6 +198,7 @@ from d365tool.pacing import (
     paced_write_options,
 )
 from d365tool.pacing import describe as describe_pace
+from d365tool.revert.data import REVERT_FILE
 from d365tool.sql import SqlTranslationError, translate
 from d365tool.store import Store
 from d365tool.write import logic
@@ -486,6 +488,9 @@ class JobReport(BaseModel):
     # Sources that read a dry-run copy an earlier task of the flow dry run made instead of
     # the real file: {"source", "path", "copy", "task", "note"}.
     dry_run_inputs: list[dict[str, str]] = Field(default_factory=list)
+    # Whether the run can be reverted (`revert.status`): {"available", "reason",
+    # "reverted_by"}; None for a dry run.
+    revert: dict[str, Any] | None = None
 
     @property
     def changed_since_review(self) -> int:
@@ -669,7 +674,7 @@ def _split_code(message: str | None) -> tuple[str | None, str | None]:
     return None, message
 
 
-class JobRunner(ReviewedRun, GuardRun):
+class JobRunner(ReviewedRun, GuardRun, RevertCapture):
     def __init__(
         self,
         job: Job,
@@ -748,6 +753,7 @@ class JobRunner(ReviewedRun, GuardRun):
         self._cursors: list[Iterator[Any]] = []
         self._init_review()
         self._init_guards()
+        self._init_revert()
         self._guard(client)
 
     def _changes_mode(self) -> None:
@@ -1623,6 +1629,8 @@ class JobRunner(ReviewedRun, GuardRun):
             rep.status = "ok"
         self.log(f"finished: {rep.status}" + _reconciled_line(rep))
         self._finish_review(rep)
+        self._close_revert()
+        self._revert_report(rep)
         try:
             self._write_outputs(rep)
         except BaseException as e:
@@ -1714,6 +1722,11 @@ class JobRunner(ReviewedRun, GuardRun):
                     "errors": rep.errors[:5],
                     "reconciled": rep.reconciled,
                     **self._apply_detail(),
+                    **(
+                        {"revert_data": str(self.run_dir / REVERT_FILE)}
+                        if (self.run_dir / REVERT_FILE).is_file()
+                        else {}
+                    ),
                 }
             ),
         )
@@ -3038,20 +3051,26 @@ class JobRunner(ReviewedRun, GuardRun):
         dr.rows_in = self._count(table)
         if isinstance(d, FileDestination | SqlServerDestination | DbDestination):
             await self._write_guards(d, dr, table, cols)
-        if isinstance(d, FileDestination):
-            self._file_destination(d, dr, table, cols)
-        elif isinstance(d, HttpDestination):
-            await self._http_destination(d, dr, table)
-        elif isinstance(d, SqlServerDestination):
-            await self._sqlserver_destination(d, dr, table)
-        elif isinstance(d, DbDestination):
-            await self._db_destination(d, dr, table)
-        elif isinstance(d, EmailDestination):
-            await self._email_destination(d, dr, table)
-        elif isinstance(d, ODataDestination):
-            await self._odata_destination(i, d, dr, table, cols)
-        else:
-            await self._dataverse_destination(i, d, dr, table, cols)
+        try:
+            if isinstance(d, FileDestination):
+                self._file_destination(d, dr, table, cols)
+            elif isinstance(d, HttpDestination):
+                await self._http_destination(d, dr, table)
+            elif isinstance(d, SqlServerDestination):
+                await self._sqlserver_destination(d, dr, table)
+            elif isinstance(d, DbDestination):
+                await self._db_destination(d, dr, table)
+            elif isinstance(d, EmailDestination):
+                await self._email_destination(d, dr, table)
+            elif isinstance(d, ODataDestination):
+                await self._odata_destination(i, d, dr, table, cols)
+            else:
+                await self._dataverse_destination(i, d, dr, table, cols)
+        finally:
+            try:
+                self._revert_outside(d, dr)
+            except Exception as e:  # noqa: BLE001 - capturing never stops a run
+                self._revert_warn(dr, f"could not note what was sent ({e})")
         plan_only = self.plan_only(d)
         if self.local_only and plan_only and not isinstance(d, DataverseDestination):
             if not isinstance(d, ODataDestination):
@@ -3426,6 +3445,7 @@ class JobRunner(ReviewedRun, GuardRun):
         self.log(f"{dr.label}: {self._pace(conn, wm.spec.options)}")
         results: dict[int, RunResult] = {}
         self._register_recheck(d, dr, conn, wm, nid)
+        self._revert_wm[dr.index] = wm
         async with self._logic_off(d, dr, conn):
             stop_why = await self._write_chunks(
                 d, dr, conn, nid, plans, folder, total, input_cols, results
@@ -3511,6 +3531,9 @@ class JobRunner(ReviewedRun, GuardRun):
                 )
                 break
             if res is None:
+                await self._capture_safely(
+                    dr, self._revert_before_chunk(d, dr, conn, n, ch["plan_id"])
+                )
                 try:
                     res = await self._execute_chunk(
                         conn, nid, n, ch, folder, base, total, failed_total
@@ -3529,6 +3552,7 @@ class JobRunner(ReviewedRun, GuardRun):
                     },
                 )
             results[n] = res
+            await self._capture_safely(dr, self._revert_after_chunk(dr, conn, n, res.run_id))
             dr.write_run_ids.append(res.run_id)
             base += ch["rows"]
             failed_total += res.counts.get("failed", 0)
@@ -4272,14 +4296,17 @@ class JobRunner(ReviewedRun, GuardRun):
         elif not total - held and (d.skip_if_empty or d.mode == "append"):
             dr.status = "ok"
         else:
+            kept = self._revert_file_before(d, dr)
             try:
                 with file_target(
                     d, self.path, self.base_dir, self.storage, append=d.mode == "append"
                 ) as local:
                     dr.warnings += self._write_file(d, local, header, batches, mode=d.mode)
             except (FileError, StorageError) as e:
+                self._revert_file_after(dr, kept, ok=False)
                 self._copy_output(d, table)
                 self._fail(dr, str(e), stop=True)
+            self._revert_file_after(dr, kept, ok=True)
             dr.written = total - held
             dr.status = "ok"
             if not staged:
@@ -5011,11 +5038,15 @@ class JobRunner(ReviewedRun, GuardRun):
         done = 0
         created = False
         first_failed: odatawrite.RowResult | None = None
+        revertible = not bcwrite.uses_bc_features(d)
+        rd = None if dry else self._revert_odata_target(d, dr, oc, entity, supported=revertible)
         try:
             for n, (base, rows) in enumerate(chunks()):
                 keep = unheld(base, rows)
                 send = [rows[k] for k in keep]
                 current = send
+                before: list[dict[str, Any] | None] | None = None
+                sent_now = False
                 if done and not dry:
                     await self.gate(f"{nid}/rows:{done}")
                 over = (
@@ -5038,6 +5069,26 @@ class JobRunner(ReviewedRun, GuardRun):
                     if max_errors is not None:
                         others = sum(invalid_by_chunk) - invalid_by_chunk[n]
                         budget = max_errors - failed_sent - others
+                    sent_now = True
+                    if rd is not None and revertible and d.action != "create":
+                        try:
+                            before = await self._revert_odata_before(
+                                client,
+                                entity,
+                                d,
+                                [{f: r.get(c) for f, c in mapping.items()} for r in send],
+                                company,
+                            )
+                        except Exception as e:  # noqa: BLE001 - the run goes on; noted
+                            rd.mark_incomplete(
+                                dr.index, f"the values before writing couldn't be read ({e})"
+                            )
+                            self._revert_warn(
+                                dr,
+                                f"could not read the records' values before writing ({e}); "
+                                "this destination can't be reverted",
+                            )
+                            rd = None
                     outcome = await write_chunk(
                         send, dry_run=dry, max_errors=budget, on_result=logged
                     )
@@ -5046,6 +5097,11 @@ class JobRunner(ReviewedRun, GuardRun):
                     stopped = outcome.stopped
                     failed_sent += sum(1 for r in results if r.result == "failed")
                 results = with_held(base, rows, keep, results)
+                if rd is not None and revertible and sent_now:
+                    try:
+                        self._revert_odata_after(rd, dr, entity, n, base, before, results, keep)
+                    except Exception as e:  # noqa: BLE001 - capturing never stops a run
+                        self._revert_warn(dr, f"could not keep revert data ({e})")
                 if logs is not None:
                     for k, res in enumerate(results):
                         if res.result == "invalid":
@@ -5194,6 +5250,8 @@ class JobRunner(ReviewedRun, GuardRun):
             for line in lines:
                 rep.post.append(line)
                 self.log(f"post: {line}")
+                if not self.opts.dry_run:
+                    self._revert_sent(None, "file action", str(a.action), line)
             self._checkpoint(node, {"done": True, "lines": lines})
             self._ev("node_finished", node)
 

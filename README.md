@@ -217,6 +217,7 @@ uv run d365 query "SELECT TOP 10 fullname, emailaddress1 FROM contact
 | Orchestrate | Flows with containers, precedence, variables, per-environment parameters, event handlers, retries and timeouts |
 | Debug | Breakpoints, Continue / Step / Pause / Stop, live row counts, timeline and data viewer |
 | Operate | Run history with operation, rejected-row and summary logs; schedules; email and webhook notifications |
+| Revert | Undo a real run: values written back, created records deleted, deleted ones recreated with the same id, files restored; a dry run of the revert first, records changed since left alone |
 | Edit | Visual designer or Code tab with completion and validation; version history with compare, tags and restore; project bundles |
 | Projects | Keep projects in any folder; each has a files folder for its inputs and outputs, and hard-coded `C:\` paths from SSIS map into it; re-import from the original package |
 | Solutions | List, compare across environments, components, dependencies, environment variables; export, and guarded import, upgrade and publish |

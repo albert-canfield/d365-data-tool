@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_header %}
+{% block title %}Revert run {{ run.id }} - D365 Data Tools{% endblock %}
+{% set crumbs = [('Runs', '/runs?profile=' ~ (profile | urlencode)), ('Run ' ~ run.id, '/runs/' ~ run.id ~ '?profile=' ~ (profile | urlencode)), ('Revert', None)] %}
+{% block body %}
+<div class="page">
+{% call page_header('Revert run ' ~ run.id, (run.kind ~ ' ' ~ (run.target or '')) ~ ' on ' ~ profile ~ '. A dry run of the revert comes first: nothing is written until you confirm.') %}
+  <a class="btn ghost" href="/runs/{{ run.id }}?profile={{ profile | urlencode }}">{{ icon('arrow-right') }} Back to run {{ run.id }}</a>
+{% endcall %}
+<div id="revert-out">{% include "_revert_task.html" %}</div>
+</div>
+{% endblock %}

@@ -14,6 +14,7 @@ from rich.table import Table
 from typer.core import TyperGroup
 
 from d365tool.cli._common import ProfileOpt, console, fail, load_profile
+from d365tool.cli.revert import revert as _revert_cmd
 from d365tool.jobs import journal
 from d365tool.jobs.control import STALE_S, StoreRunControl, mark_interrupted, read_events
 from d365tool.jobs.execution import RunState
@@ -94,6 +95,14 @@ def runs(
     t.add_row("Kind", r["kind"])
     t.add_row("Target", r["target"] or "")
     t.add_row("Status", r["status"])
+    from d365tool.revert.status import mark
+
+    m = mark(r)
+    if m and m.get("reverted_by") is not None:
+        t.add_row("Revert", f"reverted by run {m['reverted_by']}")
+    elif m:
+        what = "dry run of the revert of" if m.get("dry_run") else "reverts"
+        t.add_row("Revert", f"{what} run {m['reverts']}")
     t.add_row("Started", _when(r["started_at"]))
     t.add_row("Finished", _when(r["finished_at"]))
     t.add_row("Duration", _duration(r))
@@ -219,6 +228,7 @@ class _RunsGroup(TyperGroup):
 
 app = typer.Typer(cls=_RunsGroup, add_completion=False, no_args_is_help=False)
 app.command("show", help="Show run history, or one run's summary.")(runs)
+app.command("revert")(_revert_cmd)
 
 
 def run_folders(store: Store, row: dict[str, Any]) -> list[Path]:

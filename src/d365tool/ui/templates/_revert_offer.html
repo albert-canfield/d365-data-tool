@@ -1,0 +1,31 @@
+{% from "_ui.html" import icon %}
+{# The run page's Revert card: "Revert this run…" for a real run that wrote something (or
+   why it isn't available), "reverted by run N", and a revert run's outcome. #}
+{% set pq = 'profile=' ~ (profile | urlencode) %}
+{% set rr = revert_report %}
+{% if rr or (revert and not rv.dry_run and not rv.live) %}
+<div class="card revert-card" id="revert-card">
+  <h2 class="flush">{{ icon('history') }} Revert</h2>
+  {% if rr %}
+  <p>{{ 'Dry run of the revert of' if rr.dry_run else 'Reverts' }} run <a href="/runs/{{ rr.reverts }}?{{ pq }}">{{ rr.reverts }}</a> <small class="muted">{{ rr.reverted_kind }} {{ rr.name }}</small>
+    {% if rr.dry_run %}&middot; nothing was written{% endif %}</p>
+  {% if rr.dry_run and rr.totals %}{% set tt = rr.totals %}
+  <p class="muted">Would restore {{ tt.restore }} updated, delete {{ tt.delete }} created, recreate {{ tt.recreate }} deleted; files: restore {{ tt.files_restore }}, remove {{ tt.files_remove }}; left alone {{ tt.skipped + tt.files_skipped }}; sent (can't be recalled) {{ tt.sent }}.</p>
+  {% elif rr.results %}{% set r = rr.results %}
+  <p>Restored <strong>{{ r.restored }}</strong>, deleted <strong>{{ r.deleted }}</strong>, recreated <strong>{{ r.recreated }}</strong>, files <strong>{{ r.files_done }}</strong>{% if r.changed_since_run %} &middot; <span class="badge warn">{{ r.changed_since_run }} changed since the run</span>{% endif %}{% if r.failed %} &middot; <span class="badge bad">{{ r.failed }} failed</span>{% endif %}</p>
+  {% if rr.plan_run %}<p class="muted">Wrote the plan of revert dry run <a href="/runs/{{ rr.plan_run }}?{{ pq }}">{{ rr.plan_run }}</a>.</p>{% endif %}
+  {% endif %}
+  {% if rr.review_file %}<p><a href="/runs/{{ run.id }}/revert/workbook?{{ pq }}" download>{{ icon('download') }} Download revert workbook</a></p>{% endif %}
+  {% for e in rr.errors or [] %}<div class="msg err">{{ e }}</div>{% endfor %}
+  {% endif %}
+  {% if revert and not rv.dry_run %}
+  {% if revert.reverted_by %}<p>{{ icon('check-circle') }} Reverted by run <a href="/runs/{{ revert.reverted_by }}?{{ pq }}">{{ revert.reverted_by }}</a>.</p>
+  {% elif revert.available %}
+  <div class="applyoffer">
+    <a class="btn secondary" href="/runs/{{ run.id }}/revert?{{ pq }}">{{ icon('history') }} {{ 'Revert this revert…' if run.kind == 'revert' else 'Revert this run…' }}</a>
+    <small class="muted">{{ 'Writes the run’s values again. ' if run.kind == 'revert' }}Starts with a dry run of the revert: nothing is written until you confirm.</small>
+  </div>
+  {% else %}<p class="muted">{{ icon('lock') }} Revert isn't available: {{ revert.reason }}.</p>{% endif %}
+  {% endif %}
+</div>
+{% endif %}

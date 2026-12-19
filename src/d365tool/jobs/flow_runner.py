@@ -516,6 +516,12 @@ class FlowReport(BaseModel):
     applied_from: int | None = None
     # Job task sources that read a dry-run copy an earlier task made ("task <path>: <note>").
     dry_run_inputs: list[str] = Field(default_factory=list)
+    # The job runs of the job tasks, in the order they ran: {"task", "run_id", "log_dir"}
+    # (a revert undoes them in reverse order).
+    job_logs: list[dict[str, Any]] = Field(default_factory=list)
+    # Whether the run can be reverted (`revert.status`): {"available", "reason",
+    # "reverted_by"}.
+    revert: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -781,6 +787,7 @@ class FlowRunner:
             raise
         finally:
             rep.finished_at = time.time()
+            rep.revert = _revert_field(rep)
             try:
                 self._review(run_dir)
             except Exception as e:  # noqa: BLE001 - the flow's outcome doesn't depend on it
@@ -1020,6 +1027,7 @@ class FlowRunner:
         else:
             self.emit("node_finished", node, message=rec.message or None)
             self.log(f"task {path}: done" + (f" ({rec.message})" if rec.message else ""))
+            self._note_sent(t, path, rec.message)
         status = await self._task_handlers(t, path, status, error)
         if status == "succeeded" and ckpt:
             self.control.checkpoint(node, self.done())
@@ -1027,6 +1035,28 @@ class FlowRunner:
         if ended:
             raise _EndFlow(path)
         return status
+
+    def _note_sent(self, t: TaskBase, path: str, message: str) -> None:
+        """A task that sent or changed something outside the job runs (mail, HTTP, file
+        actions, SQL, processes): noted in the flow's revert data, which lists it as not
+        recallable."""
+        kinds = {"mail": "email", "http": "http", "file": "file action", "sql": "database",
+                 "process": "process"}  # fmt: skip
+        kind = kinds.get(t.type)
+        if kind is None or self.opts.dry_run or getattr(t, "method", "") == "GET":
+            return
+        if t.type == "file" and getattr(t, "action", "") == "mkdir":
+            return
+        from d365tool.revert.data import RevertData
+
+        target = str(getattr(t, "url", None) or getattr(t, "connection", None) or path)
+        if t.type == "mail":
+            target = ", ".join(str(x) for x in (getattr(t, "to", None) or [])) or target
+        try:
+            with RevertData(self.run_dir) as rd:
+                rd.add_sent(None, f"task {path}", kind, target, message or t.type)
+        except Exception as e:  # noqa: BLE001 - noting it never fails the flow
+            self.log(f"warning: could not note what task {path} sent: {e}")
 
     def _task_error(self, path: str, node: str, e: BaseException) -> None:
         """A failed attempt: its type, message and traceback in the journal."""
@@ -1309,6 +1339,9 @@ class FlowRunner:
             self.control.checkpoint(key, {"run_id": res.run_id, "dry_run": dry})
         if res.log_dir:
             self._job_runs.append((path, res.log_dir))
+            self.report.job_logs.append(
+                {"task": path, "run_id": res.run_id, "log_dir": res.log_dir, "dry_run": dry}
+            )
         if res.dry_reason == "read_only" and not dry:
             msg = (
                 f"task {path}: its job writes to a read-only environment, so it ran as a dry "
@@ -2068,6 +2101,20 @@ async def _execute_flow(flow: Flow, run: FlowRun, lock: FileLock | None) -> Flow
     finally:
         if store is not None:
             store.close()
+
+
+def _revert_field(rep: FlowReport) -> dict[str, Any]:
+    """The flow report's `revert` field, from its job runs' revert data."""
+    from d365tool.revert.status import status_of_folder
+
+    if rep.dry_run:
+        return {"available": False, "reason": "a dry run writes nothing", "reverted_by": None}
+    why = "none of its job runs wrote anything that can be reverted"
+    for e in rep.job_logs:
+        got = status_of_folder(e["log_dir"], dry_run=bool(e.get("dry_run")), status="ok")
+        if got["available"]:
+            return {"available": True, "reason": None, "reverted_by": None}
+    return {"available": False, "reason": why, "reverted_by": None}
 
 
 def _prepare_apply(flow: Flow, run: FlowRun, store: Any, detail: dict[str, Any]) -> None:
