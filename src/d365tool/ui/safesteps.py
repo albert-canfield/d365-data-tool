@@ -1,8 +1,9 @@
 """The safe process on every job and flow page: Validate, Dry run, Run, Revert.
 
 Each step has a one-line explanation, a state badge (not run / OK / warnings / failed /
-running / out of date) and its last result; the step to take next is highlighted:
-Validate after an edit, Dry run after a clean validation, Run after a clean dry run.
+running / out of date) and its last result. The page doesn't push a next step; the JSON
+still names one (`next`): Validate after an edit, Dry run after a clean validation, Run
+after a clean dry run.
 
 `facts_for_job` / `facts_for_flow` gather what the guide needs (the last validation, the
 latest runs in the profile's store, whether the environment allows writes); `plan` turns
