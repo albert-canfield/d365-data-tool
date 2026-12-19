@@ -189,6 +189,7 @@ from d365tool.jobs.script import ScriptControl, ScriptPaused, ScriptStopped
 from d365tool.jobs.sqlfuncs import connect, set_run_info
 from d365tool.jobs.steps import StepError, execute_step
 from d365tool.jobs.transforms import table_ref
+from d365tool.jobs.writecheck_run import WriteChecks, stored_differently
 from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, MetadataProvider, UnknownEntityError
 from d365tool.oscompat import FileLock, atomic_output, atomic_write_text, safe_name, user_path
@@ -226,6 +227,7 @@ from d365tool.write.engine import (
 from d365tool.write.executor import CHANGED, RESULT, WRITTEN_RESULTS
 from d365tool.write.inputkeys import InputKeys
 from d365tool.write.lookups import LookupCache
+from d365tool.write.precision import stored_values
 from d365tool.write.prepare import STATE_ATTRS, WriteSpecError, stats_warnings
 
 DEFAULT_OUTPUT = ("SavedRecordId", "IsNew")
@@ -441,6 +443,19 @@ class DestinationReport(BaseModel):
     # (`exception_list`, or a description that says so): the review workbook's Read me.
     description: str | None = None
     exception_list: bool = False
+    # Number precision (`jobs.writecheck_run`): per column, the planned values with more
+    # decimals than it keeps (`precision.Finding.as_dict`), the destination's
+    # `options.precision` and whether it stops a real run.
+    precision: list[dict[str, Any]] = Field(default_factory=list)
+    precision_mode: str | None = None
+    precision_stop: bool = False
+    # Read back after a real run wrote (`options.verify_writes`): {"verified", "differ",
+    # "not_found", "error", "file", "examples"}; None when not read back.
+    read_back: dict[str, Any] | None = None
+
+    @property
+    def stored_differently(self) -> int:
+        return int((self.read_back or {}).get("differ") or 0)
 
 
 class JobReport(BaseModel):
@@ -507,6 +522,11 @@ class JobReport(BaseModel):
     @property
     def held_by_guard(self) -> int:
         return sum(d.held_by_guard for d in self.destinations)
+
+    @property
+    def stored_differently(self) -> int:
+        """Records read back after writing that hold a value other than the one sent."""
+        return sum(d.stored_differently for d in self.destinations)
 
     @property
     def ok(self) -> bool:
@@ -682,7 +702,7 @@ def _split_code(message: str | None) -> tuple[str | None, str | None]:
     return None, message
 
 
-class JobRunner(ReviewedRun, GuardRun, RevertCapture):
+class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
     def __init__(
         self,
         job: Job,
@@ -762,6 +782,7 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture):
         self._init_review()
         self._init_guards()
         self._init_revert()
+        self._init_write_checks()
         self._guard(client)
 
     def _changes_mode(self) -> None:
@@ -1637,7 +1658,12 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture):
             rep.status = "completed_with_errors"
         else:
             rep.status = "ok"
-        self.log(f"finished: {rep.status}" + _reconciled_line(rep))
+        differ = rep.stored_differently
+        self.log(
+            f"finished: {rep.status}"
+            + (f", warning: {stored_differently(differ)}" if differ else "")
+            + _reconciled_line(rep)
+        )
         self._finish_review(rep)
         self._close_revert()
         self._revert_report(rep)
@@ -1701,7 +1727,8 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture):
             self.log(f"warning: could not copy the review workbook to {copy}: {e}")
 
     def _write_outputs(self, rep: JobReport) -> None:
-        if rep.change_files and rep.status != "interrupted":
+        # Records stored differently than sent get a workbook even without change files.
+        if (rep.change_files or rep.stored_differently) and rep.status != "interrupted":
             self._review(rep)
         atomic_write_text(self.run_dir / "report.json", rep.model_dump_json(indent=2))
         _write_destinations_csv(self.run_dir / "destinations.csv", rep)
@@ -3220,6 +3247,9 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture):
         if guard_error:
             self._outputs(d, cols, [], [])
             self._fail(dr, guard_error, stop=True)
+        # The number columns' precision and range (a cache from before they were kept is
+        # read again), for the planning's range checks and the precision check.
+        await self._fresh_numbers(d, dr, conn)
         try:
             names, total, chunks = self._chunks(table, d.when, wm.expressions, self.opts.chunk_rows)
         except sqlite3.Error as e:
@@ -3393,6 +3423,8 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture):
                         "hash": self._node_hash(low),
                     },
                 )
+        # Numbers with more decimals than their column keeps (stops a real run by default).
+        await self._precision_check(d, dr, conn, wm, plans, input_cols, dry)
         for w in stats_warnings(dr.value_stats):
             if w not in dr.warnings:
                 dr.warnings.append(w)
@@ -3505,6 +3537,8 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture):
         await self._changed_rows(d, dr, conn, wm, plans, results, tallies)
         self.log(f"{dr.label}: {dr.status}; written {dr.written}, failed {dr.failed}")
         self._reconcile_dv(dr, tallies, plans, results)
+        if d.options.verify_writes and results and not stop_why:
+            await self._read_back(d, dr, conn, wm, plans, results)
         if d.verify is not None and not stop_why:
             await self._verify(d, dr, conn, plans, results)
         if stop_why:
@@ -3671,8 +3705,11 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture):
         except logic.LogicSwitchError as e:
             self._fail(dr, str(e), stop=True)
         finally:
-            if sw is not None and sw.off:
-                self.log(f"{dr.label}: switched back on {logic.describe(sw.off)}")
+            back = [t for t in sw.off if t.label not in sw.gone] if sw is not None else []
+            if back:
+                self.log(f"{dr.label}: switched back on {logic.describe(back)}")
+            for x in sw.gone if sw is not None else []:
+                self.log(f"warning: {dr.label}: {x} {logic.GONE_NOTE}")
             for x in sw.restore_failed if sw is not None else []:
                 msg = (
                     f"could not switch {x} back on; run `d365 runs restore-logic --profile "
@@ -4058,6 +4095,7 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture):
                     [*data["records"], *(data.get("held") or [])],
                     current,
                     guards=guard_notes(data),
+                    stored=stored_values(data),
                 )
             if dry:
                 self._review_chunk(dr.index, n, ch, conn, data, current)

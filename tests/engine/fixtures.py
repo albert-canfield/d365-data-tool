@@ -134,6 +134,11 @@ def mock_contact_metadata(respx_mock, base: str) -> None:
         ("LookupAttributeMetadata", LOOKUPS),
         ("StringAttributeMetadata", STRINGS),
         ("DateTimeAttributeMetadata", DATES),
+        ("MoneyAttributeMetadata", []),
+        ("DecimalAttributeMetadata", []),
+        ("DoubleAttributeMetadata", []),
+        ("IntegerAttributeMetadata", []),
+        ("BigIntAttributeMetadata", []),
     ]:
         respx_mock.get(pre + t).mock(side_effect=_option_handler(t, vals))
 

@@ -21,6 +21,7 @@
     {% if reconciled is not none %}
       <span class="run-recon {{ 'ok-text' if reconciled else 'err-text' }}" title="{{ 'Every input row is accounted for' if reconciled else 'Some input rows are not accounted for' }}">Reconciled {{ '✓' if reconciled else '✗' }}</span>
     {% endif %}
+    {% if stored_differently %}<span class="badge warn" title="Read back after writing: these records hold a value other than the one sent; see the review workbook's Stored differently sheet">{{ icon('alert') }} {{ stored_differently }} record{{ '' if stored_differently == 1 else 's' }} stored differently than sent</span>{% endif %}
     {% if rv.live %}<span class="muted run-live-note">{{ icon('refresh') }} Updating every 2 s</span>{% endif %}
     <span class="run-state-actions">{{ run_controls(rv, profile, 'detail') }}</span>
   </div>
@@ -73,7 +74,8 @@
       <td><span class="badge {{ d.badge }}">{{ d.status | replace('_', ' ') }}</span></td>
       {% for c in account_cols %}<td class="num{{ ' err-text' if c == 'rejected' and d[c] }}">{{ d[c] }}</td>{% endfor %}
       <td class="nowrap">{% if d.reconciled is none %}<span class="muted">-</span>{% elif d.reconciled %}<span class="ok-text">{{ icon('check-circle') }} yes</span>{% else %}<span class="err-text">{{ icon('x-circle') }} no</span>{% endif %}
-        {% if d.verify %}<small class="muted" title="{{ d.verify | tojson }}">verified</small>{% endif %}</td>
+        {% if d.verify %}<small class="muted" title="{{ d.verify | tojson }}">verified</small>{% endif %}
+        {% set rb = d.read_back %}{% if rb %}<br><small class="{{ 'warn-text' if rb.differ or rb.error else 'muted' }}" title="Read back after writing">{% if rb.error %}read back: not verified{% else %}verified {{ rb.verified }}, differ {{ rb.differ }}{% if rb.not_found %}, not found {{ rb.not_found }}{% endif %}{% endif %}</small>{% endif %}</td>
     </tr>{% endfor %}</tbody>
   </table></div>
 </div>

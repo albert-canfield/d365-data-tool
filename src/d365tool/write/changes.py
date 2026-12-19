@@ -362,14 +362,21 @@ class DataverseChanges(ChangeFile):
         records: list[dict[str, Any]],
         current: dict[int, Any] | None = None,
         guards: dict[int, str] | None = None,
+        stored: dict[int, dict[str, tuple[Any, Any, str]]] | None = None,
     ) -> None:
         """`current`: input row -> the record's current values (None: not found), for the
-        rows that were looked up; `guards`: input row -> the guards' note. `records` also
-        holds the records of rows a guard held back for review."""
+        rows that were looked up; `guards`: input row -> the guards' note; `stored`: input
+        row -> column -> (value given, value Dynamics stores, precision mode) for numbers
+        with more decimals than their column keeps (`write.precision`): the stored value is
+        shown, with a note. `records` also holds the records of rows a guard held back for
+        review."""
+        from d365tool.write.precision import note as precision_note
+
         by_row: dict[int, dict[str, Any]] = {}
         for rec in records:
             by_row.setdefault(int(rec["row"]), rec)
         guards = guards or {}
+        stored = stored or {}
         for k, (res, rid, _, code, msg) in enumerate(outcome):
             row = rows[k] if k < len(rows) else {}
             rec = by_row.get(k + 1)
@@ -400,6 +407,11 @@ class DataverseChanges(ChangeFile):
                 else:
                     out[mk] = self._source(row, mk)
             notes = []
+            for col, (given, kept, mode) in (stored.get(k + 1) or {}).items():
+                key = self._column(col)
+                if key in values:
+                    values[key] = kept
+                    notes.append(precision_note(key, given, kept, mode))
             if self.compare is not None:
                 notes += self._compare(action, k + 1, values, out, current)
                 cur = current.get(k + 1) if current is not None else None

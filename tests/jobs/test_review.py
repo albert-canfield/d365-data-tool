@@ -587,11 +587,25 @@ async def test_a_real_run_on_a_read_only_profile_runs_dry(fake, work, tmp_path):
 
 
 async def test_a_real_run_on_a_writable_profile_still_writes(fake, work, tmp_path):
-    rep = await run(load_job(UPDATE_JOB), work, tmp_path)
+    job = UPDATE_JOB + "  options: {verify_writes: false}\n"
+    rep = await run(load_job(job), work, tmp_path)
     assert not rep.dry_run and rep.dry_reason is None
     assert any("UpdateMultiple" in w or "PATCH" in w or "$batch" in w for w in fake.writes)
     # No change_files: a real run keeps no change files or review.
     assert not rep.change_files and rep.review_file is None
+
+
+async def test_a_real_run_whose_records_read_back_otherwise_gets_a_review(fake, work, tmp_path):
+    # The fake keeps no writes: read back, the records still hold their old values.
+    rep = await run(load_job(UPDATE_JOB), work, tmp_path)
+    assert rep.status == "ok" and not rep.change_files
+    d = dest(rep)
+    # Contoso was sent revenue 100.004 and holds 100.0: numbers are compared exactly.
+    assert d.read_back["differ"] == 3 and d.read_back["not_found"] == 1
+    assert rep.stored_differently == 3 and rep.review_file
+    assert "fix_accounts: 3 records stored differently than sent" in rep.warnings
+    wb = load_workbook(rep.review_file)
+    assert "Stored differently" in wb.sheetnames
 
 
 # the command line

@@ -137,6 +137,19 @@ def _guard_summary(d: dict[str, Any], detail: bool) -> dict[str, Any]:
     return out
 
 
+def _write_check_summary(d: dict[str, Any]) -> dict[str, Any]:
+    """Numbers with more decimals than their column keeps, and the read-back after a real
+    run (`jobs.writecheck_run`), when the destination has them."""
+    out: dict[str, Any] = {}
+    if d.get("precision"):
+        out["precision_stop"] = bool(d.get("precision_stop"))
+        out["precision"] = d["precision"]
+    rb = d.get("read_back")
+    if isinstance(rb, dict):
+        out["read_back"] = {k: rb.get(k) for k in ("verified", "differ", "not_found", "error")}
+    return out
+
+
 def summarize_report(data: dict[str, Any], detail: bool) -> dict[str, Any]:
     """A run report (report.json) as a summary: per-destination counts, reconciliation and
     the top errors. `detail` adds sources, steps and every warning and error."""
@@ -156,6 +169,7 @@ def summarize_report(data: dict[str, Any], detail: bool) -> dict[str, Any]:
                 "error_count": len(d.get("errors") or []),
                 **({"warnings": d.get("warnings"), "errors": d.get("errors")} if detail else {}),
                 **_guard_summary(d, detail),
+                **_write_check_summary(d),
             }
             for d in dests
         ],

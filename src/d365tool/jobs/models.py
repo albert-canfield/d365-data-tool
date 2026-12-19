@@ -1118,6 +1118,18 @@ class Options(_Model):
         description="Creates: give each new record an id derived from the run and row "
         "(when the primary key isn't mapped), so a retried create can't make a duplicate.",
     )
+    precision: Literal["stop", "warn", "round"] = Field(
+        "stop",
+        description="A number with more decimals than its column keeps (Dynamics would round "
+        "it without saying so): stop the destination before anything is written (stop), "
+        "write it as it is and report it (warn), or round it half up to the column's "
+        "decimals before writing (round).",
+    )
+    verify_writes: bool = Field(
+        True,
+        description="Real runs: after writing, read the written columns of every record "
+        "written back and report the records stored differently than sent. Never writes.",
+    )
 
     @field_validator("concurrency")
     @classmethod

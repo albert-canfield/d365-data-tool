@@ -231,3 +231,67 @@ def test_cli_restore_logic_needs_writes(fake_cli_client):
         _left(s, logic._HOST, 99999)
     r = cli.invoke(app, ["runs", "restore-logic"])
     assert r.exit_code == 1 and "read-only" in r.output
+
+
+@respx.mock
+async def test_find_toggles_leaves_out_real_time_workflow_steps(client):
+    steps = respx.get(BASE + "sdkmessageprocessingsteps").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "value": [
+                    {
+                        "sdkmessageprocessingstepid": S1,
+                        "name": "Set region",
+                        "plugintypeid": {"typename": "Contoso.Plugins.SetRegion"},
+                    },
+                    {
+                        "sdkmessageprocessingstepid": S2,
+                        "name": "ObjectModel Implementation",
+                        "plugintypeid": {"typename": logic.SYNC_WORKFLOW_PLUGIN},
+                    },
+                    {"sdkmessageprocessingstepid": W1, "name": "Webhook", "plugintypeid": None},
+                ]
+            },
+        )
+    )
+    found, _ = await find_toggles(client, "account", "update", plugins=True)
+    assert [t.object_id for t in found] == [S1, W1]
+    params = steps.calls[0].request.url.params
+    assert params["$expand"] == "plugintypeid($select=typename)"
+    assert "_plugintypeid_value" in params["$select"]
+
+
+@respx.mock
+async def test_switching_never_creates_a_missing_step(client, store):
+    route = respx.patch(f"{BASE}sdkmessageprocessingsteps({S1})").mock(httpx.Response(204))
+    async with switched_off(client, store, [step(S1)], owner="test"):
+        pass
+    assert [c.request.headers.get("If-Match") for c in route.calls] == ["*", "*"]
+
+
+@respx.mock
+async def test_restore_of_a_step_that_is_gone_closes_it_with_a_note(client, store):
+    route = respx.patch(f"{BASE}sdkmessageprocessingsteps({S1})")
+    route.side_effect = [
+        httpx.Response(204),
+        httpx.Response(404, json={"error": {"code": "0x80040217", "message": "Does Not Exist"}}),
+    ]
+    async with switched_off(client, store, [step(S1)], owner="test") as sw:
+        pass
+    assert sw.gone == ["plug-in step 'step 1'"] and sw.restore_failed == []
+    assert store.open_logic_toggles() == []
+    row = store.conn.execute("SELECT restored_at, error FROM logic_toggles").fetchone()
+    assert row["restored_at"] and row["error"] == logic.GONE_NOTE
+
+
+@respx.mock
+async def test_restore_open_closes_a_step_that_is_gone(client, store, monkeypatch):
+    respx.patch(f"{BASE}sdkmessageprocessingsteps({S1})").mock(
+        httpx.Response(404, json={"error": {"code": "0x80040217", "message": "Does Not Exist"}})
+    )
+    monkeypatch.setattr(logic, "pid_alive", lambda pid: False)
+    _left(store, logic._HOST, 99999)
+    res = await restore_open(client, store)
+    assert res.restored == [f"plug-in step 'Set region' ({logic.GONE_NOTE})"] and not res.failed
+    assert store.open_logic_toggles() == []

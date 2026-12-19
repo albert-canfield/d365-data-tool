@@ -7,7 +7,9 @@ profile, or `d365 runs restore-logic`, switches it back on.
 What is switched off:
 
 - plug-ins: the table's enabled custom (not system) SDK message processing steps for the
-  messages the action sends (every message for actions without a fixed list);
+  messages the action sends (every message for actions without a fixed list), but not the
+  steps of real-time workflows (`SYNC_WORKFLOW_PLUGIN`): Dataverse owns those, deleting the
+  step when its workflow is switched off and making a new one when it is switched on;
 - workflows: the table's activated classic workflows (processes) with a trigger the
   action fires;
 - auditing: the table's IsAuditEnabled setting (organization auditing is left alone).
@@ -51,6 +53,9 @@ WORKFLOW_TRIGGERS: dict[str, str] = {
     "delete": _DELETE,
 }
 ANY_TRIGGER = f"({_CREATE} or {_UPDATE} or {_DELETE})"
+# The plug-in type of the steps that run real-time workflows.
+SYNC_WORKFLOW_PLUGIN = "Microsoft.Crm.ObjectModel.SyncWorkflowExecutionPlugin"
+GONE_NOTE = "no longer exists in the environment; nothing to switch back on"
 _HOST = socket.gethostname()
 # (store path, toggle id) of items switched off by a load running in this process.
 _HELD: set[tuple[str, int]] = set()
@@ -114,8 +119,14 @@ async def find_toggles(
         msgs = ACTION_MESSAGES.get(action)
         if msgs:
             f.append("(" + " or ".join(f"sdkmessageid/name eq {_lit(m)}" for m in msgs) + ")")
-        params = {"$select": "sdkmessageprocessingstepid,name", "$filter": " and ".join(f)}
+        params = {
+            "$select": "sdkmessageprocessingstepid,name,_plugintypeid_value",
+            "$filter": " and ".join(f),
+            "$expand": "plugintypeid($select=typename)",
+        }
         async for r in client.iter_records("sdkmessageprocessingsteps", params):
+            if (r.get("plugintypeid") or {}).get("typename") == SYNC_WORKFLOW_PLUGIN:
+                continue
             out.append(
                 Toggle(
                     kind="plugin_step",
@@ -173,18 +184,24 @@ def _without_annotations(v: Any) -> Any:
     return v
 
 
+# A PATCH of a record that doesn't exist would create it; with this it is a 404 instead.
+_EXISTING = {"If-Match": "*"}
+
+
 async def switch(client: DataverseClient, t: Toggle, on: bool) -> None:
     if t.kind == "plugin_step":
         await client.request(
             "PATCH",
             f"sdkmessageprocessingsteps({t.object_id})",
             json={"statecode": 0 if on else 1, "statuscode": 1 if on else 2},
+            headers=_EXISTING,
         )
     elif t.kind == "workflow":
         await client.request(
             "PATCH",
             f"workflows({t.object_id})",
             json={"statecode": 1 if on else 0, "statuscode": 2 if on else 1},
+            headers=_EXISTING,
         )
     else:
         # Entity metadata is updated with a PUT of the whole definition, then published.
@@ -209,6 +226,8 @@ class Switched:
 
     off: list[Toggle] = field(default_factory=list)
     restore_failed: list[str] = field(default_factory=list)
+    # Switched off, then gone from the environment by the time it was to go back on.
+    gone: list[str] = field(default_factory=list)
     _ids: list[tuple[int, Toggle]] = field(default_factory=list)
 
 
@@ -266,7 +285,8 @@ async def _restore(client: DataverseClient, store: Store, sw: Switched) -> None:
             await switch(client, t, on=True)
         except Exception as e:  # noqa: BLE001 - every item gets its attempt
             if isinstance(e, DataverseError) and e.status == 404:
-                store.finish_logic_toggle(tid)
+                store.finish_logic_toggle(tid, note=GONE_NOTE)
+                sw.gone.append(t.label)
             else:
                 store.finish_logic_toggle(tid, error=_reason(e))
                 sw.restore_failed.append(f"{t.label}: {_reason(e)}")
@@ -318,8 +338,8 @@ async def restore_open(
             await switch(client, t, on=True)
         except Exception as e:  # noqa: BLE001 - every item gets its attempt
             if isinstance(e, DataverseError) and e.status == 404:
-                store.finish_logic_toggle(int(row["id"]))
-                out.restored.append(f"{t.label} (no longer exists)")
+                store.finish_logic_toggle(int(row["id"]), note=GONE_NOTE)
+                out.restored.append(f"{t.label} ({GONE_NOTE})")
             else:
                 store.finish_logic_toggle(int(row["id"]), error=_reason(e))
                 out.failed.append(f"{t.label}: {_reason(e)}")

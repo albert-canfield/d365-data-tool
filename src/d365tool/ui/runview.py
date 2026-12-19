@@ -448,6 +448,7 @@ def job_accounting(report: dict[str, Any]) -> list[dict[str, Any]]:
                 "held_by_guard": rec.get("held_by_guard", d.get("held_by_guard", 0)),
                 "reconciled": d.get("reconciled"),
                 "verify": d.get("verify"),
+                "read_back": d.get("read_back"),
             }
         )
     return out
@@ -455,6 +456,12 @@ def job_accounting(report: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _dests(report: dict[str, Any] | None) -> list[dict[str, Any]]:
     return list((report or {}).get("destinations") or [])
+
+
+def stored_differently(report: dict[str, Any] | None) -> int:
+    """Records a real run read back after writing that hold a value other than the one
+    sent (`DestinationReport.read_back`)."""
+    return sum(int((d.get("read_back") or {}).get("differ") or 0) for d in _dests(report))
 
 
 def row_usage(report: dict[str, Any]) -> list[dict[str, Any]]:
@@ -543,6 +550,7 @@ def detail_context(
         + (("held_by_guard",) if any(d.get("guards") for d in _dests(report)) else ()),
         guard_dests=[d for d in _dests(report) if d.get("guards")] if run["kind"] == "job" else [],
         reconciled=reconciled_flag(report, detail) if run["kind"] == "job" else None,
+        stored_differently=stored_differently(report) if run["kind"] == "job" else 0,
         flow_tasks=tasks,
         entries=entries,
         checks_failed=sum(1 for c in checks if not c.get("passed")),

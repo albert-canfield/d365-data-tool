@@ -27,6 +27,14 @@ _OPTION_TYPES = (
     "MultiSelectPicklistAttributeMetadata",
     "BooleanAttributeMetadata",
 )
+# Number types: the decimal places they keep and the range they allow.
+_NUMBER_TYPES = {
+    "MoneyAttributeMetadata": "LogicalName,Precision,PrecisionSource,MinValue,MaxValue",
+    "DecimalAttributeMetadata": "LogicalName,Precision,MinValue,MaxValue",
+    "DoubleAttributeMetadata": "LogicalName,Precision,MinValue,MaxValue",
+    "IntegerAttributeMetadata": "LogicalName,MinValue,MaxValue",
+    "BigIntAttributeMetadata": "LogicalName,MinValue,MaxValue",
+}
 
 
 def _label(obj: dict[str, Any] | None) -> str | None:
@@ -87,14 +95,26 @@ def _type_name(a: dict[str, Any]) -> str | None:
     return v.get("Value") if isinstance(v, dict) else v
 
 
+def _int(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _num(v: Any) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        return None
+    return float(v)
+
+
 def parse_entity(
     core: dict[str, Any],
     option_attrs: Iterable[dict[str, Any]] = (),
     lookup_attrs: Iterable[dict[str, Any]] = (),
     string_attrs: Iterable[dict[str, Any]] = (),
     datetime_attrs: Iterable[dict[str, Any]] = (),
+    number_attrs: Iterable[dict[str, Any]] | None = None,
 ) -> EntityMeta:
-    """Build EntityMeta from the `EntityDefinitions(...)` payload plus typed-cast results."""
+    """Build EntityMeta from the `EntityDefinitions(...)` payload plus typed-cast results.
+    `number_attrs` None: the number columns' precision and range weren't read."""
     attrs: dict[str, AttributeMeta] = {}
     for a in core.get("Attributes") or []:
         name = a["LogicalName"].lower()
@@ -125,6 +145,12 @@ def parse_entity(
     for a in datetime_attrs:
         if (m := attrs.get(a["LogicalName"].lower())) is not None:
             m.datetime_behavior = (a.get("DateTimeBehavior") or {}).get("Value")
+    for a in number_attrs or ():
+        if (m := attrs.get(a["LogicalName"].lower())) is not None:
+            m.precision = _int(a.get("Precision"))
+            m.precision_source = _int(a.get("PrecisionSource"))
+            m.min_value = _num(a.get("MinValue"))
+            m.max_value = _num(a.get("MaxValue"))
     pid = core.get("PrimaryIdAttribute") or ""
     if pid in attrs:
         attrs[pid].is_primary_id = True
@@ -150,6 +176,7 @@ def parse_entity(
         many_to_many=[_many_to_many(r) for r in core.get("ManyToManyRelationships") or []],
         change_tracking_enabled=core.get("ChangeTrackingEnabled"),
         table_type=core.get("TableType"),
+        numeric_details=number_attrs is not None,
     )
 
 
@@ -179,19 +206,34 @@ async def fetch_entity(client: DataverseClient, logical_name: str) -> EntityMeta
         if t != "BooleanAttributeMetadata":
             params["$expand"] = "OptionSet($select=Options,IsGlobal,Name)"
         option_tasks.append(cast(t, params))
+
+    async def numbers() -> list[dict[str, Any]] | None:
+        # Without them the precision and range checks are skipped, not guessed.
+        try:
+            groups = await asyncio.gather(
+                *(cast(t, {"$select": sel}) for t, sel in _NUMBER_TYPES.items())
+            )
+        except DataverseError as e:
+            if e.status == 404:
+                raise
+            return None
+        return [a for g in groups for a in g]
+
     try:
-        core, options, lookups, strings, dates = await asyncio.gather(
+        core, options, lookups, strings, dates, nums = await asyncio.gather(
             client.get(base, core_params),
             asyncio.gather(*option_tasks),
             cast("LookupAttributeMetadata", {"$select": "LogicalName,Targets"}),
             cast("StringAttributeMetadata", {"$select": "LogicalName,MaxLength"}),
             cast("DateTimeAttributeMetadata", {"$select": "LogicalName,DateTimeBehavior"}),
+            numbers(),
         )
     except DataverseError as e:
         if e.status == 404:
             raise UnknownEntityError(logical_name) from e
         raise
-    return parse_entity(core, [a for group in options for a in group], lookups, strings, dates)
+    options_flat = [a for group in options for a in group]
+    return parse_entity(core, options_flat, lookups, strings, dates, nums)
 
 
 class MetadataCache:
@@ -202,6 +244,8 @@ class MetadataCache:
         self._store = store
         self._ttl = ttl
         self._mem: dict[str, EntityMeta] = {}
+        # Entities read from the environment by this cache.
+        self._numbers_read: set[str] = set()
 
     async def get(self, logical_name: str, refresh: bool = False) -> EntityMeta:
         key = logical_name.lower()
@@ -217,7 +261,17 @@ class MetadataCache:
         meta = await fetch_entity(self._client, key)
         self._store.put_meta_json(key, meta.entity_set_name, meta.model_dump_json())
         self._mem[key] = meta
+        self._numbers_read.add(key)
         return meta
+
+    async def with_numbers(self, logical_name: str) -> EntityMeta:
+        """The entity with its number columns' precision and range: one cached before they
+        were kept is read again (once), when the environment can be reached."""
+        meta = await self.get(logical_name)
+        key = logical_name.lower()
+        if meta.numeric_details or self._client is None or key in self._numbers_read:
+            return meta
+        return await self.get(logical_name, refresh=True)
 
     async def ensure(self, entities: Iterable[str], refresh: bool = False) -> None:
         names = list(dict.fromkeys(e.lower() for e in entities))

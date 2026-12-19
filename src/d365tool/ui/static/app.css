@@ -429,6 +429,7 @@ td.actions .confirm:not([role=alertdialog]) { white-space: normal; min-width: 16
 .stats.inline .stat .v { display: inline; font-size: 14px; margin-right: 4px; }
 .stats.inline .stat .k { display: inline; }
 .stat.bad .v { color: var(--err-fg); } .stat.ok .v { color: var(--ok-fg); }
+.stat.warn .v { color: var(--warn-fg); }
 
 /* tabs */
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; flex: 0 0 auto; }

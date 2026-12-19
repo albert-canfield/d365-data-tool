@@ -74,7 +74,7 @@ The workbook opens on a **Read me** sheet, written for a reviewer who has never 
 
 - **This run**: a dry run (nothing written), a real run, a local-files-only run or a real run since reverted, with the environment, job and run.
 - **What the job does**: the job's `description` and its `review_notes`, the business rules and edge cases its owner wants reviewers to see. A flow lists its own description and each job task's.
-- **Exceptions and edge cases**: one line per check (passed or failed, severity, failing rows, what it means and what to do), per guard rule (on fail, failed, held back and clamped rows), and for rejected rows, rows held by guards, rows not used, environment mismatches, records changed since the review, dry-run inputs and every file output that lists exceptions, with its rows and path. Lines that need a look are in red, and the first line says how many there are.
+- **Exceptions and edge cases**: one line per check (passed or failed, severity, failing rows, what it means and what to do), per guard rule (on fail, failed, held back and clamped rows), per column with more decimals than it keeps ([Field precision](#precision)), and for rejected rows, rows held by guards, records stored differently than sent ([read back](#read-back)), rows not used, environment mismatches, records changed since the review, dry-run inputs and every file output that lists exceptions, with its rows and path. Lines that need a look are in red, and the first line says how many there are.
 - **How to read the sheets**: what `(was)` and `(will be)` mean, shaded cells, the Guards and Rejected sheets.
 
 ```yaml
@@ -102,7 +102,7 @@ job: contoso-price-fix
 compare: false   # dry runs don't read the current values
 ```
 
-A real run of a job with `change_files: true` writes what was sent and a `<job> - review.xlsx` with each row's `result` and `error` (see [Change files on every run](#change-files)). It doesn't read the records again: review the dry run's workbook before you confirm.
+A real run of a job with `change_files: true` writes what was sent and a `<job> - review.xlsx` with each row's `result` and `error` (see [Change files on every run](#change-files)). It doesn't read the current values before writing: review the dry run's workbook before you confirm. After writing it reads the records back (see [Read back after writing](#read-back)).
 
 ## Apply exactly what you reviewed {#apply-reviewed}
 
@@ -471,6 +471,40 @@ destinations:
 ```
 
 `count` checks that every written record id exists (using FetchXML aggregate requests); `sample` reads that many written records by id and compares the written values. `severity` (`error` by default, or `warn`) says whether a mismatch fails the run.
+
+### Number precision {#precision}
+
+Every number column keeps a fixed number of decimals in the environment, and Dynamics accepts a value with more and rounds it without saying so: 2.226 sent to a currency column with 2 decimals is stored as 2.23. So before anything is sent (in a dry run and in a real run), each number a Dataverse destination writes is checked against its column:
+
+- Decimal and floating point columns keep their own precision. Currency columns keep their own precision, the organization's pricing decimal precision or the record currency's precision, as the column says (the organization's currency decimal precision stands for the currency's). The organization's settings are read once per environment.
+- A column whose precision isn't known (its metadata couldn't be read) isn't checked: nothing is guessed.
+- A number outside the column's range (its minimum and maximum) is a rejected row, like text longer than the column's maximum length.
+
+`options.precision` says what happens to values with more decimals:
+
+| Value | What happens |
+|---|---|
+| `stop` (default) | The destination stops before anything is written: `x_price keeps 2 decimals in this environment; 119 rows have more (2.226 would be stored as 2.23). Round the values in the job, or change the field's precision in Dynamics`. A dry run says a real run would stop, and can't be applied. |
+| `warn` | The values are written as they are and Dynamics stores them rounded; the run and the review say so. |
+| `round` | The values are rounded half up to the column's decimals before writing, and the run says so. |
+
+The review's `(will be)` column shows the value as Dynamics stores it, the row's `note` the value given, and the Read me lists each column as **Field precision**.
+
+```yaml
+destinations:
+  - entity: x_orderline
+    from: priced
+    action: update
+    match: {primary_key: x_orderlineid}
+    columns: {x_orderlineid: id, x_unitprice: unit_price}
+    options: {precision: round}
+```
+
+### Read back after writing {#read-back}
+
+After a real run's Dataverse destination writes (create, update, upsert), the run reads back the written columns of every record written, in batches and only with reads, and compares each value with the one sent. Numbers are compared exactly, except a value `precision: warn` let Dynamics round; choices by value, lookups by id, dates in UTC; files and images are not compared.
+
+The run log and the terminal show `read back: verified 760, differ 3` per destination. When records differ, the run says `3 records stored differently than sent` (in the terminal, on the run's page and in `report.json`), lists each value in `verify/<destination>.csv` in the run folder and writes a review workbook with a **Stored differently** sheet (row, record, column, sent and stored), also when the job keeps no change files; the Read me lists it as needing a look. A plug-in, workflow or business rule that changes the record shows up the same way. A read-back that fails is a warning: the run's outcome doesn't depend on it. `options: {verify_writes: false}` skips it.
 
 Every write run keeps a folder of files: `operations.csv` (one row per record: what was done and the outcome), `rejected.csv` (rows that failed, in a shape you can fix and run again), `summary.csv` and a readable `run.log`.
 
