@@ -21,15 +21,17 @@
       {% for e in envs %}<option {{ 'selected' if e == env }}>{{ e }}</option>{% endfor %}
     </select></label>
   <span class="spacer"></span>
-  <button type="button" class="ghost small" data-palette-toggle aria-pressed="true" title="Show or hide the task palette">{{ icon('layers') }} Palette</button>
+  <button type="button" class="ghost small" data-palette-toggle aria-pressed="true" title="Show or hide the task palette">{{ icon('layers') }}<span class="lbl"> Palette</span></button>
   <button type="button" class="ghost small" hx-get="/flows/edit?{{ fq }}&node=flow&panel=1" hx-target="#panel" title="Flow settings, params and environments">{{ icon('sliders') }}<span class="lbl"> Settings</span></button>
   <span class="sep" aria-hidden="true"></span>
+  {% if guide %}{% include "_steps.html" %}{% else %}
   <button type="button" class="secondary small" hx-post="/flows/validate?{{ fq }}" hx-target="#problems" data-show-tab="problems">{{ icon('shield') }} Validate</button>
+  {% endif %}
   <form id="run-form" class="runbar" hx-post="/flows/run?{{ fq }}" hx-target="#out" data-show-tab="out">
     <input type="hidden" name="breakpoints" value="" data-bp-field>
-    <button type="button" class="ghost small debug-toggle" data-debug-toggle aria-pressed="false" title="Debug: show breakpoint dots; runs hold at them">{{ icon('target') }} Debug</button>
-    <button type="submit" name="dry" value="1" class="secondary small">{{ icon('flask') }} Dry run</button>
-    <button type="submit" name="dry" value="0" class="small danger" title="Runs the jobs for real; asks first">{{ icon('play') }} Run&hellip;</button>
+    {% if not guide %}<button type="submit" name="dry" value="1" class="secondary small">{{ icon('flask') }} Dry run</button>
+    <button type="submit" name="dry" value="0" class="small danger" title="Runs the jobs for real; asks first">{{ icon('play') }} Run&hellip;</button>{% endif %}
+    <button type="button" class="ghost small debug-toggle" data-debug-toggle aria-pressed="false" title="Debug: show breakpoint dots; runs hold at them">{{ icon('target') }}<span class="lbl"> Debug</span></button>
   </form>
   <span class="sep" aria-hidden="true"></span>
   <button type="button" class="ghost small" data-dialog-open="#hist-dlg" data-dialog-load="/jobs/history?{{ fq }}" data-dialog-target="#hist-body" title="Saved versions: compare, restore, tag">{{ icon('history') }}<span class="lbl"> History</span></button>
@@ -37,7 +39,6 @@
   <a class="btn ghost small" href="/jobs/download?job={{ ref | urlencode }}" title="Download YAML">{{ icon('download') }}<span class="lbl"> Download</span></a>
 </div>
 {% with q = fq %}{% include "_history_dialog.html" %}{% endwith %}
-{% if guide %}{% include "_steps.html" %}{% endif %}
 {% include "_debugbar.html" %}
 
 <div class="designer grow">

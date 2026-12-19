@@ -21,7 +21,7 @@
   {% if not draft %}{% with kind = 'job', q = jq %}{% include "_viewtabs.html" %}{% endwith %}{% endif %}
   <span class="dz-env" title="Runs against this environment">{{ icon('server') }} {{ profile or 'no environment' }}<span class="lbl">{% if profile %} &middot; {{ 'writes on' if writes else 'read-only' }}{% endif %}</span></span>
   <span class="spacer"></span>
-  <button type="button" class="ghost small" data-palette-toggle aria-pressed="true" title="Show or hide the node palette">{{ icon('layers') }} Palette</button>
+  <button type="button" class="ghost small" data-palette-toggle aria-pressed="true" title="Show or hide the node palette">{{ icon('layers') }}<span class="lbl"> Palette</span></button>
   <details class="menu dz-add" style="display:none">
     <summary class="btn secondary small">{{ icon('plus') }} Add {{ icon('chevron-down') }}</summary>
     <div class="menu-list" role="menu">
@@ -42,8 +42,8 @@
   </details>
   <button type="button" class="ghost small" hx-get="/jobs/edit?{{ jq }}&node=job&panel=1" hx-target="#panel" title="Job settings">{{ icon('sliders') }}<span class="lbl"> Job settings</span></button>
   <span class="sep" aria-hidden="true"></span>
+  {% if guide %}{% include "_steps.html" %}{% else %}
   <button type="button" class="secondary small" hx-post="/jobs/validate?{{ jq }}" hx-target="#problems">{{ icon('shield') }} Validate</button>
-  <button type="button" class="ghost small debug-toggle" data-debug-toggle aria-pressed="false" title="Debug: show breakpoint dots; runs hold at them">{{ icon('target') }} Debug</button>
   <button type="button" class="secondary small" hx-post="/jobs/dryrun?{{ jq }}" hx-target="#out">{{ icon('flask') }} Dry run</button>
   {% if local_only %}
   <button type="button" class="small" hx-post="/jobs/run?{{ jq }}" hx-target="#out"
@@ -52,14 +52,14 @@
   <button type="button" class="small{{ ' danger' if writes }}" hx-post="/jobs/run?{{ jq }}" hx-target="#out"
     title="{{ 'Does a dry run first, then asks before writing to ' ~ profile if writes else 'The environment is read-only; use Dry run' }}">{{ icon('play') }} Run&hellip;</button>
   {% endif %}
+  {% endif %}
+  <button type="button" class="ghost small debug-toggle" data-debug-toggle aria-pressed="false" title="Debug: show breakpoint dots; runs hold at them">{{ icon('target') }}<span class="lbl"> Debug</span></button>
   <span class="sep" aria-hidden="true"></span>
   {% if not draft %}<button type="button" class="ghost small" data-dialog-open="#hist-dlg" data-dialog-load="/jobs/history?{{ jq }}" data-dialog-target="#hist-body" title="Saved versions: compare, restore, tag">{{ icon('history') }}<span class="lbl"> History</span></button>{% endif %}
   {% if not draft %}<a class="btn ghost small" href="/scripts?job={{ ref | urlencode }}" title="The project's script files and the jobs that use each one">{{ icon('braces') }}<span class="lbl"> Scripts</span></a>{% endif %}
   <a class="btn ghost small" href="/jobs/download?{{ jq }}" title="Download YAML">{{ icon('download') }}<span class="lbl"> Download</span></a>
 </div>
 {% if not draft %}{% with q = jq %}{% include "_history_dialog.html" %}{% endwith %}{% endif %}
-{% if guide %}{% include "_steps.html" %}{% endif %}
-
 {% include "_debugbar.html" %}
 <div class="designer grow">
   <nav class="card dpalette" aria-label="Add a node">

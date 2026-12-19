@@ -678,23 +678,76 @@
   });
 })();
 
-/* The four steps (validate, dry run, run, revert): on a narrow screen, where they scroll
-   sideways, the suggested next step is scrolled into view. */
+/* The four steps (validate, dry run, run, revert): the stepper's chevron opens the details.
+   On a job or flow page they float over the designer and close on the chevron, Escape or
+   a click elsewhere; each viewer's choice is kept (per page kind) across the steps'
+   refreshes and pages. */
 (function () {
-  var shown = null;
-  function showNext() {
-    var list = document.querySelector("#steps .steps-list");
-    var next = list && list.querySelector(".step.is-next");
-    /* only when the suggestion changes, so a list scrolled by hand stays put */
-    var key = next ? next.getAttribute("data-step") : null;
-    if (key === shown) return;
-    shown = key;
-    if (!next || list.scrollWidth <= list.clientWidth) return;
-    list.scrollLeft = Math.max(0, next.offsetLeft - list.offsetLeft - 8);
+  var KEY = "d365.steps";
+  var mem = {};
+  function saved() {
+    try { return JSON.parse(window.localStorage.getItem(KEY) || "{}") || {}; } catch (e) { return {}; }
   }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", showNext);
-  else showNext();
-  document.addEventListener("htmx:afterSettle", function () {
-    if (document.getElementById("steps")) showNext();
+  function remember(mode, open) {
+    mem[mode] = open;
+    try {
+      var s = saved();
+      s[mode] = open ? "open" : "closed";
+      window.localStorage.setItem(KEY, JSON.stringify(s));
+    } catch (e) { /* private mode: kept for this page only */ }
+  }
+  function box() { return document.getElementById("safe-steps"); }
+  function isOpen(el) {
+    var b = el.querySelector("[data-steps-toggle]");
+    return !!b && b.getAttribute("aria-expanded") === "true";
+  }
+  function show(el, open) {
+    var panel = el.querySelector(".steps-panel");
+    var b = el.querySelector("[data-steps-toggle]");
+    if (!panel || !b) return;
+    panel.hidden = !open;
+    b.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  function restore() {
+    var el = box();
+    if (!el) return;
+    var mode = el.getAttribute("data-steps");
+    var s = saved()[mode];
+    var open = mode in mem ? mem[mode] : s ? s === "open" : mode === "run";
+    show(el, open);
+  }
+  function close(el, refocus) {
+    show(el, false);
+    remember(el.getAttribute("data-steps"), false);
+    if (refocus) {
+      var b = el.querySelector("[data-steps-toggle]");
+      if (b) b.focus();
+    }
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", restore);
+  else restore();
+  /* before the swapped-in steps are painted, so a refresh never flickers or closes them */
+  document.addEventListener("htmx:afterSwap", function (ev) {
+    if (ev.target && ev.target.id === "safe-steps") restore();
+  });
+  document.addEventListener("click", function (ev) {
+    var el = box();
+    if (!el) return;
+    var t = ev.target.closest ? ev.target : ev.target.parentElement;
+    if (t.closest("[data-steps-toggle]") && el.contains(t)) {
+      var open = !isOpen(el);
+      show(el, open);
+      remember(el.getAttribute("data-steps"), open);
+      return;
+    }
+    if (t.closest("[data-steps-close]") && el.contains(t)) { close(el, true); return; }
+    if (el.getAttribute("data-steps") === "page" && isOpen(el) && !el.contains(t)) close(el, false);
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape" || ev.defaultPrevented) return;
+    var el = box();
+    if (!el || el.getAttribute("data-steps") !== "page" || !isOpen(el)) return;
+    ev.preventDefault();
+    close(el, el.contains(document.activeElement));
   });
 })();

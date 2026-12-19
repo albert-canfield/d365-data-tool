@@ -17,6 +17,7 @@ from conftest import BASE, TOKEN
 from designer_fixtures import SIMPLE, wait_task, write
 from engine.fixtures import ENTITY_LIST, mock_contact_metadata
 
+import d365tool.ui as ui_pkg
 from d365tool.config import AuthMode, Profile, save_profiles
 from d365tool.store import open_store
 
@@ -84,6 +85,26 @@ def first_sentence(html: str) -> str:
     return re.sub(r"<[^>]+>", "", first).strip()
 
 
+def toolbar(page: str) -> str:
+    """A designer's toolbar: from its `role="toolbar"` card to the debug bar after it."""
+    return page.split('role="toolbar"', 1)[1].split('id="debugbar"', 1)[0]
+
+
+def segments(html: str) -> list[str]:
+    """The steps of the stepper, in order."""
+    return re.findall(r'<li class="sp [^"]*" data-step="(\w+)"', html)
+
+
+def segment(html: str, key: str) -> str:
+    """The markup of one stepper segment."""
+    return re.search(rf'<li class="sp [^"]*" data-step="{key}".*?</li>', html, re.S).group(0)
+
+
+def details(html: str) -> str:
+    """The details panel of the steps."""
+    return html.split('class="steps-panel"', 1)[1]
+
+
 def touch_later(path: Path) -> None:
     later = time.time() + 5
     os.utime(path, (later, later))
@@ -102,18 +123,81 @@ def test_a_job_with_no_runs_suggests_validate(client, job):
     assert s["run"]["status"] == "No real run yet." and "confirmation" in s["run"]["line"]
     assert s["revert"]["badge"] == "nothing to revert"
 
-    # The designer shows them at the top, the suggestion marked.
+    # The designer shows them as a stepper in its toolbar, the suggestion marked.
     page = client.get("/jobs/edit?job=load.yaml&profile=dev").text
-    assert 'id="steps"' in page
-    assert 'aria-label="Safe process: validate, dry run, run, revert"' in page
-    m = re.search(r'<li class="step [^"]*is-next[^"]*" data-step="(\w+)"', page)
+    bar = toolbar(page)
+    assert 'id="safe-steps"' in bar
+    # The welcome page's own step list is `ol.wsteps#steps`: the two never share an id.
+    assert 'id="steps"' not in page
+    assert 'aria-label="Safe process: validate, dry run, run, revert"' in bar
+    assert segments(bar) == ["validate", "dryrun", "run", "revert"]
+    m = re.search(r'<li class="sp [^"]*is-next[^"]*" data-step="(\w+)"[^>]*aria-current=', bar)
     assert m and m.group(1) == "validate"
-    assert 'aria-current="step"' in page
-    assert 'hx-trigger="steps-changed from:body"' in page
-    assert 'hx-post="/jobs/dryrun?job=load.yaml&amp;profile=dev"' in page
+    # The details: one card per step, the suggestion marked there too.
+    m = re.search(r'<li class="step [^"]*is-next[^"]*" data-step="(\w+)"', bar)
+    assert m and m.group(1) == "validate"
+    assert 'hx-trigger="steps-changed from:body"' in bar
+    assert 'hx-post="/jobs/dryrun?job=load.yaml&amp;profile=dev"' in bar
     # The fragment on its own.
     frag = client.get("/jobs/steps?job=load.yaml&profile=dev").text
-    assert frag.startswith('<section class="steps steps-page" id="steps"') or 'id="steps"' in frag
+    assert frag.strip().startswith('<section class="steps steps-page" id="safe-steps"')
+
+
+def test_the_stepper_segments_are_the_toolbar_actions_shown_once(client, job):
+    profile(True)
+    bar = toolbar(client.get("/jobs/edit?job=load.yaml&profile=dev").text)
+    q = "job=load.yaml&amp;profile=dev"
+    assert f'id="ss-validate" hx-post="/jobs/validate?{q}" hx-target="#problems"' in segment(
+        bar, "validate"
+    )
+    assert f'id="ss-dryrun" hx-post="/jobs/dryrun?{q}" hx-target="#out"' in segment(bar, "dryrun")
+    run = segment(bar, "run")
+    assert f'id="ss-run" hx-post="/jobs/run?{q}" hx-target="#out"' in run
+    assert "Run&hellip;" in run and 'class="sp-act writes"' in run
+    assert "asks before writing to dev" in run
+    # Nothing to revert yet: that segment is no action.
+    assert '<span class="sp-act"' in segment(bar, "revert") and "href" not in segment(bar, "revert")
+    # No separate Validate, Dry run or Run buttons beside the stepper.
+    for action in (f"/jobs/validate?{q}", f"/jobs/dryrun?{q}", f"/jobs/run?{q}"):
+        assert bar.count(f'hx-post="{action}"') == 1, action
+    # The other tools stay.
+    for kept in (
+        "data-debug-toggle",
+        "data-palette-toggle",
+        'data-dialog-open="#hist-dlg"',
+        'href="/scripts?job=load.yaml"',
+        'title="Download YAML"',
+    ):
+        assert kept in bar, kept
+
+
+def test_the_details_open_from_the_stepper_and_start_closed(client, job):
+    profile(True)
+    bar = toolbar(client.get("/jobs/edit?job=load.yaml&profile=dev").text)
+    toggle = re.search(r"<button [^>]*data-steps-toggle[^>]*>", bar).group(0)
+    assert 'id="steps-toggle"' in toggle and 'aria-controls="steps-panel"' in toggle
+    assert 'aria-expanded="false"' in toggle
+    assert (
+        '<div class="steps-panel" id="steps-panel" role="region" '
+        'aria-label="The steps in detail" hidden>' in bar
+    )
+    assert 'data-steps="page"' in bar
+    # One card per step: what it does, its last result, notes and secondary actions.
+    d = details(bar)
+    assert re.findall(r'<li class="step [^"]*" data-step="(\w+)"', d) == [
+        "validate",
+        "dryrun",
+        "run",
+        "revert",
+    ]
+    assert "never writes." in d and "Not validated yet." in d and "No real run yet." in d
+    assert "Check environments" in d and 'id="steps-close" data-steps-close' in d
+    # The refreshed fragment comes closed too; app.js restores each viewer's choice.
+    frag = client.get("/jobs/steps?job=load.yaml&profile=dev").text
+    assert 'aria-expanded="false"' in frag and 'id="steps-panel"' in frag
+    js = (Path(ui_pkg.__file__).parent / "static" / "app.js").read_text("utf-8")
+    assert 'KEY = "d365.steps"' in js and '"htmx:afterSwap"' in js
+    assert 'document.getElementById("safe-steps")' in js
 
 
 def test_a_clean_validation_suggests_a_dry_run(client, job):
@@ -173,7 +257,14 @@ def test_a_clean_dry_run_suggests_run_and_the_reviewed_plan(client, job, sent):
 
     frag = client.get("/jobs/steps?job=load.yaml&profile=dev").text
     assert f'hx-post="/jobs/apply/confirm?job=load.yaml&amp;profile=dev&run={dry}"' in frag
-    assert f'href="/runs/{dry}/review?profile=dev" download' in frag
+    # Run's segment runs the reviewed plan; the details offer a new dry run instead.
+    run = segment(frag, "run")
+    assert 'id="ss-run"' in run
+    assert f"/jobs/apply/confirm?job=load.yaml&amp;profile=dev&run={dry}" in run
+    assert 'hx-swap="beforeend"' in run and "this reviewed plan" in run
+    assert 'hx-post="/jobs/run?job=load.yaml&amp;profile=dev"' not in run
+    assert 'hx-post="/jobs/run?job=load.yaml&amp;profile=dev"' in details(frag)
+    assert f'href="/runs/{dry}/review?profile=dev" download' in details(frag)
     assert not sent
 
     # Editing the job after the dry run: the dry run is out of date, validate first.
@@ -218,7 +309,8 @@ def test_after_a_real_run_nothing_is_suggested_and_revert_follows_the_run(
     assert s["revert"]["badge"] == "available"
     assert s["revert"]["status"] == f"Run {real} can be reverted."
     frag = client.get("/jobs/steps?job=load.yaml&profile=dev").text
-    assert f'href="/runs/{real}/revert?profile=dev"' in frag
+    revert = segment(frag, "revert")
+    assert f'<a class="sp-act" id="ss-revert" href="/runs/{real}/revert?profile=dev"' in revert
     why = "the records changed since"
     report["revert"] = {"available": False, "reason": why, "reverted_by": None}
     (folder / "report.json").write_text(json.dumps(report), "utf-8")
@@ -239,7 +331,14 @@ def test_after_a_real_run_nothing_is_suggested_and_revert_follows_the_run(
     here = re.search(r'<li class="step [^"]*is-here[^"]*" data-step="(\w+)"', frag)
     assert here and here.group(1) == "run" and "this run" in frag
     assert "/jobs/edit?job=load.yaml&amp;profile=dev" in frag
-    assert 'hx-post="/jobs/run' not in frag  # links only on the run page
+    assert "hx-post" not in frag  # links only on the run page
+    assert 'class="steps steps-run" id="safe-steps" data-steps="run"' in frag
+    # The same stepper, its details open in the page (no close button: nothing to cover).
+    assert re.search(r'<button [^>]*data-steps-toggle [^>]*aria-expanded="true"', frag)
+    assert 'id="steps-panel" role="region" aria-label="The steps in detail">' in frag
+    assert "data-steps-close" not in frag
+    run = segment(frag, "run")
+    assert f'href="/runs/{real}?profile=dev"' in run and "this run" in run
     dry_frag = client.get(f"/jobs/steps?run={dry}&profile=dev").text
     assert re.search(r'<li class="step [^"]*is-here[^"]*" data-step="dryrun"', dry_frag)
     assert "Dry run &mdash; nothing was written." in client.get(f"/runs/{dry}?profile=dev").text
@@ -287,7 +386,15 @@ def test_flow_steps_and_confirmation(client, jobs_dir, job, sent):
     assert g["kind"] == "flow" and g["next"] == "validate"
     assert "its job files" in s["validate"]["line"]
     page = client.get("/flows/edit?flow=nightly.flow.yaml&profile=dev").text
-    assert 'id="steps"' in page and 'form="run-form" name="dry" value="1"' in page
+    bar = toolbar(page)
+    assert segments(bar) == ["validate", "dryrun", "run", "revert"]
+    assert 'form="run-form" name="dry" value="1"' in segment(bar, "dryrun")
+    assert 'form="run-form" name="dry" value="0"' in segment(bar, "run")
+    assert 'data-show-tab="problems"' in segment(bar, "validate")
+    # The stepper is the flow's Validate, Dry run and Run; the run form keeps Debug.
+    assert bar.count('hx-post="/flows/validate?') == 1
+    assert bar.count('name="dry" value="1"') == 1 and bar.count('name="dry" value="0"') == 1
+    assert 'id="run-form"' in bar and "data-bp-field" in bar and "data-debug-toggle" in bar
 
     r = client.post("/flows/validate?flow=nightly.flow.yaml&profile=dev", headers=H)
     assert r.headers["HX-Trigger"] == "steps-changed"
@@ -304,10 +411,9 @@ def test_flow_steps_and_confirmation(client, jobs_dir, job, sent):
     s = by_key(g)
     assert s["dryrun"]["state"] == "ok" and s["dryrun"]["run_id"] == t.run_id
     assert g["next"] == "run" and g["apply"] == {"run": t.run_id}
-    assert (
-        'form="run-form" name="apply"'
-        in client.get("/flows/steps?flow=nightly.flow.yaml&profile=dev").text
-    )
+    frag = client.get("/flows/steps?flow=nightly.flow.yaml&profile=dev").text
+    assert f'form="run-form" name="apply" value="{t.run_id}"' in segment(frag, "run")
+    assert 'form="run-form" name="dry" value="0"' in details(frag)
     # The flow run's page shows the flow's steps; a flow workbook's preview has a Read me.
     frag = client.get(f"/jobs/steps?run={t.run_id}&profile=dev").text
     assert re.search(r'<li class="step [^"]*is-here[^"]*" data-step="dryrun"', frag)
