@@ -4,12 +4,12 @@ Loads can touch a lot of records. These are the tools for knowing what a run wil
 
 ## Four steps: validate, dry run, run, revert {#steps}
 
-Every job and flow page shows the safe process as four steps across the top, each with a one-line explanation, a state badge (*not run*, *OK*, *warnings*, *failed*, *running*, *out of date*) and its last result. The step to take next is marked **next**: Validate after you edit the job, Dry run after a clean validation, Run after a clean dry run. A run's page shows the same steps for its job or flow, with the step it belongs to marked *this run*.
+Every job and flow page has **Validate**, **Dry run** and **Run** in its toolbar, one after the other. Each shows a check when its last result succeeded and a cross when it failed; its tooltip says what it does and what happened last. The arrow next to them opens all four steps in detail, **Revert** included: each with a one-line explanation, a state badge (*not run*, *OK*, *warnings*, *failed*, *running*, *out of date*), its last result and notes such as a read-only environment. Nothing tells you which step to take: validate and dry run as often as you like. A run's page shows the same steps for its job or flow, with the step it belongs to marked *this run*.
 
 1. **Validate** checks the job against the environment's metadata (a flow: its tasks and job files); it never writes. **Check environments** compares the environments every job and flow of the folder names (see [Check environments](#check-environments)).
 2. **Dry run** reads the sources and simulates everything: the review workbook, the proposed changes and the `(dry run)` files. Nothing is written anywhere, and you can repeat it as often as you like. The step links to the last dry run's review workbook.
 3. **Run** writes. It says whether it is available here (a read-only environment runs a dry run instead; an environment mismatch refuses it), shows the last real run, and always asks for confirmation. When a recent dry run succeeded, it offers **Run this reviewed plan for real** first (see [Apply exactly what you reviewed](#apply-reviewed)).
-4. **Revert** undoes a real run that wrote records, after asking. It says whether the latest such run can be reverted, and why not when it can't.
+4. **Revert** (in the details) undoes a real run that wrote records, after asking. It says whether the latest such run can be reverted, and why not when it can't.
 
 Every confirmation of a writing step opens with one plain sentence of what will happen, for example *This writes to environment uat: account (1,234 updates, 5 creates).*, and every dry-run result says **Dry run — nothing was written** at the top.
 

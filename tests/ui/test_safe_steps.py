@@ -1,6 +1,7 @@
 """The four steps on job and flow pages (Validate, Dry run, Run, Revert): their states
-before any run, after a validation, a dry run and a real run, the suggested next step, the
-run page's copy, and the plain first sentence of every write confirmation."""
+before any run, after a validation, a dry run and a real run, the next step the JSON names
+(the page marks none), the run page's copy, and the plain first sentence of every write
+confirmation."""
 
 from __future__ import annotations
 
@@ -110,7 +111,7 @@ def touch_later(path: Path) -> None:
     os.utime(path, (later, later))
 
 
-def test_a_job_with_no_runs_suggests_validate(client, job):
+def test_a_job_with_no_runs_names_validate_next_in_json_only(client, job):
     profile(True)
     g = steps(client)
     s = by_key(g)
@@ -123,19 +124,20 @@ def test_a_job_with_no_runs_suggests_validate(client, job):
     assert s["run"]["status"] == "No real run yet." and "confirmation" in s["run"]["line"]
     assert s["revert"]["badge"] == "nothing to revert"
 
-    # The designer shows them as a stepper in its toolbar, the suggestion marked.
+    # The designer shows them as a stepper in its toolbar, nothing marked as next.
     page = client.get("/jobs/edit?job=load.yaml&profile=dev").text
     bar = toolbar(page)
     assert 'id="safe-steps"' in bar
     # The welcome page's own step list is `ol.wsteps#steps`: the two never share an id.
     assert 'id="steps"' not in page
     assert 'aria-label="Safe process: validate, dry run, run, revert"' in bar
-    assert segments(bar) == ["validate", "dryrun", "run", "revert"]
-    m = re.search(r'<li class="sp [^"]*is-next[^"]*" data-step="(\w+)"[^>]*aria-current=', bar)
-    assert m and m.group(1) == "validate"
-    # The details: one card per step, the suggestion marked there too.
-    m = re.search(r'<li class="step [^"]*is-next[^"]*" data-step="(\w+)"', bar)
-    assert m and m.group(1) == "validate"
+    # Three in the toolbar; Revert is in the details only.
+    assert segments(bar) == ["validate", "dryrun", "run"]
+    for unwanted in ("is-next", 'aria-current="step"', "step-next", "data-next", ">next<"):
+        assert unwanted not in bar, unwanted
+    # Nothing has run: no success or failure icon on any segment.
+    for key in ("validate", "dryrun", "run"):
+        assert "<svg" not in segment(bar, key).split('class="sp-state', 1)[1], key
     assert 'hx-trigger="steps-changed from:body"' in bar
     assert 'hx-post="/jobs/dryrun?job=load.yaml&amp;profile=dev"' in bar
     # The fragment on its own.
@@ -155,8 +157,6 @@ def test_the_stepper_segments_are_the_toolbar_actions_shown_once(client, job):
     assert f'id="ss-run" hx-post="/jobs/run?{q}" hx-target="#out"' in run
     assert "Run&hellip;" in run and 'class="sp-act writes"' in run
     assert "asks before writing to dev" in run
-    # Nothing to revert yet: that segment is no action.
-    assert '<span class="sp-act"' in segment(bar, "revert") and "href" not in segment(bar, "revert")
     # No separate Validate, Dry run or Run buttons beside the stepper.
     for action in (f"/jobs/validate?{q}", f"/jobs/dryrun?{q}", f"/jobs/run?{q}"):
         assert bar.count(f'hx-post="{action}"') == 1, action
@@ -230,6 +230,10 @@ def test_a_failed_validation_asks_to_validate_again(client, job):
     assert s["validate"]["state"] == "failed" and s["validate"]["badge"] == "failed"
     assert re.match(r"\d+ errors? · just now", s["validate"]["status"])
     assert g["next"] == "validate"
+    # The toolbar marks it with the failure icon only; the wording is in the tooltip.
+    v = segment(client.get("/jobs/steps?job=load.yaml&profile=dev").text, "validate")
+    assert 'class="sp-state bad"' in v and "#x-circle" in v and "#alert" not in v
+    assert "Last: " in v and "error" in v
 
 
 def test_a_clean_dry_run_suggests_run_and_the_reviewed_plan(client, job, sent):
@@ -309,8 +313,14 @@ def test_after_a_real_run_nothing_is_suggested_and_revert_follows_the_run(
     assert s["revert"]["badge"] == "available"
     assert s["revert"]["status"] == f"Run {real} can be reverted."
     frag = client.get("/jobs/steps?job=load.yaml&profile=dev").text
-    revert = segment(frag, "revert")
-    assert f'<a class="sp-act" id="ss-revert" href="/runs/{real}/revert?profile=dev"' in revert
+    # Revert is in the details, not in the toolbar's stepper.
+    assert segments(frag) == ["validate", "dryrun", "run"]
+    revert = details(frag).split('data-step="revert"', 1)[1]
+    assert f'id="ss-revert" href="/runs/{real}/revert?profile=dev"' in revert
+    # Run's segment shows success only: a check, nothing else.
+    run = segment(frag, "run")
+    assert 'class="sp-state ok"' in run and "#check" in run
+    assert "#alert" not in run and "#refresh" not in run
     why = "the records changed since"
     report["revert"] = {"available": False, "reason": why, "reverted_by": None}
     (folder / "report.json").write_text(json.dumps(report), "utf-8")
@@ -337,6 +347,15 @@ def test_after_a_real_run_nothing_is_suggested_and_revert_follows_the_run(
     assert re.search(r'<button [^>]*data-steps-toggle [^>]*aria-expanded="true"', frag)
     assert 'id="steps-panel" role="region" aria-label="The steps in detail">' in frag
     assert "data-steps-close" not in frag
+    # Same rules as the designers: three in the stepper, four cards, nothing marked next.
+    assert segments(frag) == ["validate", "dryrun", "run"]
+    assert re.findall(r'<li class="step [^"]*" data-step="(\w+)"', details(frag)) == [
+        "validate",
+        "dryrun",
+        "run",
+        "revert",
+    ]
+    assert "is-next" not in frag and ">next<" not in frag
     run = segment(frag, "run")
     assert f'href="/runs/{real}?profile=dev"' in run and "this run" in run
     dry_frag = client.get(f"/jobs/steps?run={dry}&profile=dev").text
@@ -387,7 +406,7 @@ def test_flow_steps_and_confirmation(client, jobs_dir, job, sent):
     assert "its job files" in s["validate"]["line"]
     page = client.get("/flows/edit?flow=nightly.flow.yaml&profile=dev").text
     bar = toolbar(page)
-    assert segments(bar) == ["validate", "dryrun", "run", "revert"]
+    assert segments(bar) == ["validate", "dryrun", "run"]
     assert 'form="run-form" name="dry" value="1"' in segment(bar, "dryrun")
     assert 'form="run-form" name="dry" value="0"' in segment(bar, "run")
     assert 'data-show-tab="problems"' in segment(bar, "validate")

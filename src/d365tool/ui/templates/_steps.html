@@ -1,8 +1,8 @@
 {% from "_ui.html" import icon %}
 {# The safe process of a job or flow (ui.safesteps): Validate, Dry run, Run, Revert. A
-   stepper whose segments are the actions, each with its state; the suggested next step is
-   highlighted. Its chevron opens the details: one card per step with its last result,
-   notes and secondary actions. `mode` "page" (the designers' toolbar: the segments use the
+   stepper of the first three whose segments are the actions, each marked only by a
+   success or failure icon (the rest is in its tooltip). Its chevron opens the details:
+   one card per step, Revert included, with its state, last result, notes and actions. `mode` "page" (the designers' toolbar: the segments use the
    page's own routes, the details open over the designer) or "run" (the run page: links
    only, the details in the page). Fetches its states again on the `steps-changed` event,
    and every 3 s while a run goes; app.js keeps the details open or closed across it. #}
@@ -22,15 +22,21 @@
 {%- macro state_icon(s) -%}
 {% if s.state == 'running' %}<span class="spinner" aria-hidden="true"></span>{% elif s.badge == 'read-only' %}{{ icon('lock') }}{% elif s.badge == 'available' %}{{ icon('refresh') }}{% elif s.state == 'ok' %}{{ icon('check') }}{% elif s.state == 'failed' or s.badge == 'refused' %}{{ icon('x-circle') }}{% elif s.state in ('warn', 'stale') %}{{ icon('alert') }}{% endif %}
 {%- endmacro -%}
+{#- the toolbar's mark: success or failure of the last result, nothing else. Warnings of
+    a validation still pass; a run that ended with errors or stopped did not succeed. -#}
+{%- macro bar_icon(s) -%}
+{% if s.state == 'ok' or (s.state == 'warn' and s.key == 'validate') %}{{ icon('check') }}{% elif s.state in ('failed', 'warn') %}{{ icon('x-circle') }}{% endif %}
+{%- endmacro -%}
 <section class="steps steps-{{ mode }}" id="safe-steps" data-steps="{{ mode }}" aria-label="Safe process: validate, dry run, run, revert"
   hx-get="{{ src }}" hx-trigger="steps-changed from:body{{ ', every 3s' if g.poll }}" hx-swap="outerHTML">
   <div class="stepbar">
   <ol class="stepper">
-  {%- for s in g.steps -%}
-  {%- set kind = special.get(s.badge, cls.get(s.state, '')) -%}
+  {%- for s in g.steps if s.key != 'revert' -%}
+  {%- set ic = bar_icon(s) -%}
+  {%- set kind = '' if not ic | trim else 'ok' if 'check' in ic else 'bad' -%}
   {%- set tip = s.title ~ ': ' ~ s.line ~ (' Last: ' ~ s.status if s.status else '') ~ (' ' ~ s.notes | join(' ') if s.notes else '') -%}
-  {%- set inner -%}<span class="step-n" aria-hidden="true">{{ s.n }}</span><span class="sp-title">{{ s.title }}{%- if page and s.key == 'run' and not fx.local_only -%}&hellip;{%- endif -%}{%- if page and s.key == 'run' and reviewed -%}<span class="sr-only"> this reviewed plan</span>{%- endif -%}</span>{%- set ic = state_icon(s) -%}<span class="sp-state {{ kind }}{{ ' bare' if not ic | trim }}">{{ ic }}<span class="sr-only">{{ s.badge }}</span></span>{%- if s.next -%}<span class="step-next" data-next>next</span>{%- endif -%}{%- if s.here -%}<span class="step-here">this run</span>{%- endif -%}{%- endset -%}
-  <li class="sp st-{{ s.state }}{{ ' is-next' if s.next }}{{ ' is-here' if s.here }}" data-step="{{ s.key }}" data-state="{{ s.state }}"{% if s.next %} aria-current="step"{% endif %}>
+  {%- set inner -%}<span class="step-n" aria-hidden="true">{{ s.n }}</span><span class="sp-title">{{ s.title }}{%- if page and s.key == 'run' and not fx.local_only -%}&hellip;{%- endif -%}{%- if page and s.key == 'run' and reviewed -%}<span class="sr-only"> this reviewed plan</span>{%- endif -%}</span><span class="sp-state {{ kind }}{{ ' bare' if not ic | trim }}">{{ ic }}<span class="sr-only">{{ s.badge }}</span></span>{%- if s.here -%}<span class="step-here">this run</span>{%- endif -%}{%- endset -%}
+  <li class="sp st-{{ s.state }}{{ ' is-here' if s.here }}" data-step="{{ s.key }}" data-state="{{ s.state }}">
   {%- if page and s.key == 'validate' -%}
     <button type="button" class="sp-act" id="ss-validate" hx-post="{{ base }}/validate?{{ q }}" hx-target="#problems"{% if flow %} data-show-tab="problems"{% endif %} title="{{ tip }}">{{ inner }}</button>
   {%- elif page and s.key == 'dryrun' -%}
@@ -48,8 +54,6 @@
       {%- else -%}<button type="button" class="sp-act{{ ' writes' if writes_env }}" id="ss-run" hx-post="/jobs/apply/confirm?{{ q }}&run={{ fx.apply.run }}" hx-target="#out" hx-swap="beforeend" title="{{ tip }}">{{ inner }}</button>{%- endif -%}
     {%- elif flow -%}<button type="submit" form="run-form" name="dry" value="0" class="sp-act{{ ' writes' if writes_env }}" id="ss-run" title="{{ tip }}">{{ inner }}</button>
     {%- else -%}<button type="button" class="sp-act{{ ' writes' if writes_env }}" id="ss-run" hx-post="/jobs/run?{{ q }}" hx-target="#out" title="{{ tip }}">{{ inner }}</button>{%- endif -%}
-  {%- elif s.key == 'revert' and can_revert and s.run_id -%}
-    <a class="sp-act" id="ss-revert" href="/runs/{{ s.run_id }}/revert?{{ pq }}" title="Revert run {{ s.run_id }}… {{ tip }}">{{ inner }}</a>
   {%- elif not page and s.key == 'validate' -%}
     <a class="sp-act" id="ss-validate" href="{{ base }}/edit?{{ q }}" title="Open the {{ g.kind }} to validate it. {{ tip }}">{{ inner }}</a>
   {%- elif not page and s.run_id -%}
@@ -66,17 +70,16 @@
   {% if not page %}<a class="btn ghost small" href="{{ base }}/edit?{{ q }}">{{ icon('pencil') }} Open the {{ g.kind }}</a>{% endif %}
   <div class="steps-panel" id="steps-panel" role="region" aria-label="The steps in detail"{% if page %} hidden{% endif %}>
   {% if page %}<div class="steps-panel-head">
-    <p><strong>The safe process.</strong> Validate, then dry run, then run; revert undoes a real run.</p>
+    <p><strong>The safe process.</strong> Validate and dry run as often as you like; run writes, after asking; revert undoes a real run.</p>
     <button type="button" class="ghost small icon-only" id="steps-close" data-steps-close title="Close (Esc)">{{ icon('x') }}<span class="sr-only">Close</span></button>
   </div>{% endif %}
   <ol class="steps-list">
   {% for s in g.steps %}
-  <li class="step st-{{ s.state }}{{ ' is-next' if s.next }}{{ ' is-here' if s.here }}" data-step="{{ s.key }}" data-state="{{ s.state }}">
+  <li class="step st-{{ s.state }}{{ ' is-here' if s.here }}" data-step="{{ s.key }}" data-state="{{ s.state }}">
     <div class="step-head">
       <span class="step-n" aria-hidden="true">{{ s.n }}</span>
       <strong class="step-title">{{ s.title }}</strong>
       <span class="badge {{ special.get(s.badge, cls.get(s.state, '')) }}" data-badge>{{ state_icon(s) }}{{ s.badge }}</span>
-      {% if s.next %}<span class="step-next">{{ icon('arrow-right') }} next</span>{% endif %}
       {% if s.here %}<span class="step-here">this run</span>{% endif %}
     </div>
     <p class="step-line">{{ s.line }}</p>
@@ -91,6 +94,7 @@
       {% if flow %}<button type="submit" form="run-form" name="dry" value="0" class="ghost small" id="ss-run-fresh" title="Runs the flow from the start instead of the reviewed plan; asks first">{{ icon('play') }} Run from the start&hellip;</button>
       {% else %}<button type="button" class="ghost small" id="ss-run-fresh" hx-post="/jobs/run?{{ q }}" hx-target="#out" title="A new dry run instead of the reviewed plan, then asks before writing">{{ icon('play') }} New dry run, then run&hellip;</button>{% endif %}
     {% elif s.key == 'revert' and s.run_id %}
+      {% if can_revert %}<a class="btn secondary small" id="ss-revert" href="/runs/{{ s.run_id }}/revert?{{ pq }}">{{ icon('refresh') }} Revert run {{ s.run_id }}&hellip;</a>{% endif %}
       <a class="btn ghost small" href="/runs/{{ s.run_id }}?{{ pq }}">Open run {{ s.run_id }}</a>
     {% endif %}
     </div>
