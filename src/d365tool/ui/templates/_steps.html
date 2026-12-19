@@ -1,0 +1,63 @@
+{% from "_ui.html" import icon %}
+{# The safe process of a job or flow (ui.safesteps): Validate, Dry run, Run, Revert, each
+   with its state and last result; the suggested next step is highlighted. `mode` "page"
+   (the designers: buttons use the page's own routes) or "run" (the run page: links only).
+   Fetches its states again on the `steps-changed` event, and every 3 s while a run goes. #}
+{% set g = guide %}
+{% set flow = g.kind == 'flow' %}
+{% set base = '/flows' if flow else '/jobs' %}
+{% set q = ('flow=' if flow else 'job=') ~ (g.ref | urlencode) ~ ('&profile=' ~ (g.profile | urlencode) if g.profile else '') %}
+{% set pq = 'profile=' ~ (g.profile | urlencode) if g.profile else '' %}
+{% set src = ('/jobs/steps?run=' ~ here_run ~ '&' ~ pq) if mode == 'run' else (base ~ '/steps?' ~ q) %}
+{% set cls = {'ok': 'ok', 'warn': 'warn', 'failed': 'bad', 'running': 'on', 'stale': 'warn', 'none': ''} %}
+{% set special = {'available': 'ok', 'reverted': 'ok', 'read-only': 'warn', 'refused': 'bad', 'not available': ''} %}
+{% set fx = g.facts %}
+<section class="steps steps-{{ mode }}" id="steps" aria-label="Safe process: validate, dry run, run, revert"
+  hx-get="{{ src }}" hx-trigger="steps-changed from:body{{ ', every 3s' if g.poll }}" hx-swap="outerHTML">
+  <ol class="steps-list">
+  {% for s in g.steps %}
+  <li class="step st-{{ s.state }}{{ ' is-next' if s.next }}{{ ' is-here' if s.here }}" data-step="{{ s.key }}" data-state="{{ s.state }}"{% if s.next %} aria-current="step"{% endif %}>
+    <div class="step-head">
+      <span class="step-n" aria-hidden="true">{{ s.n }}</span>
+      <strong class="step-title">{{ s.title }}</strong>
+      <span class="badge {{ special.get(s.badge, cls.get(s.state, '')) }}" data-badge>{% if s.state == 'running' %}<span class="spinner" aria-hidden="true"></span>{% elif s.state == 'ok' %}{{ icon('check') }}{% elif s.state == 'failed' %}{{ icon('x-circle') }}{% elif s.state in ('warn', 'stale') %}{{ icon('alert') }}{% endif %}{{ s.badge }}</span>
+      {% if s.next %}<span class="step-next" data-next>{{ icon('arrow-right') }} next</span>{% endif %}
+      {% if s.here %}<span class="step-here">this run</span>{% endif %}
+    </div>
+    <p class="step-line" title="{{ s.line }}">{{ s.line }}</p>
+    <div class="step-foot">
+    <p class="step-status">{% if s.run_id and s.key != 'revert' %}<a href="/runs/{{ s.run_id }}?{{ pq }}">{{ s.status }}</a>{% else %}{{ s.status }}{% endif %}</p>
+    <div class="step-acts">
+    {% if s.key == 'validate' %}
+      {% if mode == 'page' %}
+      <button type="button" class="{{ '' if s.next else 'secondary ' }}small" hx-post="{{ base }}/validate?{{ q }}" hx-target="#problems">{{ icon('shield') }} Validate</button>
+      {% if fx.folder is not none %}<button type="button" class="ghost small" hx-get="/jobs/folders/check?folder={{ fx.folder | urlencode }}" hx-target="#problems" title="Compare the environments every job and flow of this folder names">{{ icon('server') }} Check environments</button>{% endif %}
+      {% endif %}
+    {% elif s.key == 'dryrun' %}
+      {% if mode == 'page' %}
+      {% if flow %}<button type="submit" form="run-form" name="dry" value="1" class="{{ '' if s.next else 'secondary ' }}small">{{ icon('flask') }} Dry run</button>
+      {% else %}<button type="button" class="{{ '' if s.next else 'secondary ' }}small" hx-post="/jobs/dryrun?{{ q }}" hx-target="#out">{{ icon('flask') }} Dry run</button>{% endif %}
+      {% endif %}
+      {% if fx.dry and fx.dry.info.review and g.profile %}<a class="btn ghost small" href="/runs/{{ fx.dry.id }}/review?{{ pq }}" download>{{ icon('download') }} Review workbook</a>{% endif %}
+    {% elif s.key == 'run' %}
+      {% if mode == 'page' %}
+      {% if fx.apply and fx.apply.run %}
+        {% if flow %}<button type="submit" form="run-form" name="apply" value="{{ fx.apply.run }}" class="small danger">{{ icon('play') }} Run this reviewed plan&hellip;</button>
+        {% else %}<button type="button" class="small danger" hx-post="/jobs/apply/confirm?{{ q }}&run={{ fx.apply.run }}" hx-target="#out" hx-swap="beforeend">{{ icon('play') }} Run this reviewed plan&hellip;</button>{% endif %}
+      {% endif %}
+      {% set primary = s.next and not (fx.apply and fx.apply.run) %}
+      {% if flow %}<button type="submit" form="run-form" name="dry" value="0" class="small {{ 'danger' if primary and fx.writes else 'secondary' }}">{{ icon('play') }} Run&hellip;</button>
+      {% else %}<button type="button" class="small {{ 'danger' if primary and fx.writes and not fx.local_only else '' if primary else 'secondary' }}" hx-post="/jobs/run?{{ q }}" hx-target="#out">{{ icon('play') }} Run&hellip;</button>{% endif %}
+      {% endif %}
+    {% elif s.key == 'revert' %}
+      {% if fx.revert and fx.revert.available and not fx.revert.reverted_by and s.run_id %}<a class="btn secondary small" href="/runs/{{ s.run_id }}/revert?{{ pq }}">{{ icon('refresh') }} Revert run {{ s.run_id }}&hellip;</a>
+      {% elif s.run_id %}<a class="btn ghost small" href="/runs/{{ s.run_id }}?{{ pq }}">Open run {{ s.run_id }}</a>{% endif %}
+    {% endif %}
+    {% if mode == 'run' and s.key == 'validate' %}<a class="btn ghost small" href="{{ base }}/edit?{{ q }}">{{ icon('pencil') }} Open the {{ g.kind }}</a>{% endif %}
+    </div>
+    </div>
+    {% for n in s.notes %}<p class="step-note">{{ n }}</p>{% endfor %}
+  </li>
+  {% endfor %}
+  </ol>
+</section>

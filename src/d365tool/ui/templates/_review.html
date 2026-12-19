@@ -6,6 +6,25 @@
     <h3>Review <small class="muted">{{ review.mode }}</small></h3>
     <a class="btn secondary small" href="{{ review_url }}" download>{{ icon('download') }} Review workbook</a>
   </div>
+  {% set rm = review.readme %}
+  {% if rm %}{% set ex = rm.exceptions %}
+  <details class="review-sheet readme" open data-readme>
+    <summary><strong>Read me</strong> <small class="{{ 'rm-look' if ex.attention else 'muted' }}">{{ ex.lead }}</small></summary>
+    <p class="rm-kind">{{ rm.kind }}</p>
+    <dl>{% for k, v in rm.facts[1:] %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+    <h4>What the {{ 'flow' if review.kind == 'flow' else 'job' }} does</h4>
+    <dl>{% for k, v in rm.about %}<dt>{{ k or '—' }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+    <h4>Exceptions and edge cases</h4>
+    {% if ex.rows %}
+    <div class="tablewrap"><table class="review-rows rm-exceptions">
+      <thead><tr>{% for h in ex.columns %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for r in ex.rows %}{% set look = (ex.look or [])[loop.index0] %}<tr>{% for v in r %}<td{% if loop.index0 == 3 and look %} class="err-text"{% endif %}>{{ '' if v is none else v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="muted">No checks, guards or exceptions in this run.</p>{% endif %}
+    <h4>How to read the sheets</h4>
+    <dl>{% for k, v in rm.how %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+  </details>
+  {% endif %}
   {% set sm = review.summary %}
   <div class="tablewrap"><table class="review-sum">
     <thead><tr>{% for c in sm.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>

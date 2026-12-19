@@ -58,6 +58,7 @@
   <a class="btn ghost small" href="/jobs/download?{{ jq }}" title="Download YAML">{{ icon('download') }}<span class="lbl"> Download</span></a>
 </div>
 {% if not draft %}{% with q = jq %}{% include "_history_dialog.html" %}{% endwith %}{% endif %}
+{% if guide %}{% include "_steps.html" %}{% endif %}
 
 {% include "_debugbar.html" %}
 <div class="designer grow">

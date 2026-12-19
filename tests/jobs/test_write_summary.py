@@ -104,12 +104,20 @@ def test_plan_summary_groups_lines_by_environment():
         "Another environment, allowed: destination destinations[1] writes to environment test "
         "(contoso-test.crm.dynamics.com), the job runs on uat (contoso-uat.crm.dynamics.com)"
     )
+    # The confirmation's first sentence.
+    assert s.lead() == (
+        "This writes to environments uat, test and bc: uat: account (1,234 updates); "
+        "test: contact (5 creates); bc: customers (2 creates)."
+    )
 
 
 def test_plan_summary_with_nothing_to_write_and_read_only_profiles():
     job = load_job(JOB)
     assert plan_summary(job, report(), "uat", UAT, resolve).writes == []
     assert "writes nothing" in plan_summary(job, report(), "uat", UAT, resolve).headline()
+    assert plan_summary(job, report(), "uat", UAT, resolve).lead() == (
+        "This writes nothing to an environment; only local files are written."
+    )
     job.destinations[1].profile = "prod"
     rep = report(
         DestinationReport(
@@ -121,6 +129,7 @@ def test_plan_summary_with_nothing_to_write_and_read_only_profiles():
     assert s.problems == [
         "Profile 'prod' is read-only; switch writes on first: d365 profile set prod --allow-writes"
     ]
+    assert s.lead().startswith("Nothing can be written yet: Profile 'prod' is read-only")
     job.destinations[1].profile = "missing"
     assert plan_summary(job, rep, "uat", UAT, resolve).problems == [
         "Profile 'missing' is not configured."

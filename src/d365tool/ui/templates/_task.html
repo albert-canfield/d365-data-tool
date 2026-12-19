@@ -10,6 +10,9 @@
     {% elif t.status != 'done' %}<span class="badge bad">{{ t.status }}</span>
     {% elif rep %}{% set quiet = rep.ok and rep.status != 'completed_with_errors' and (rep.dry_run or rep.local_only) %}<span class="badge {{ 'dry' if quiet else 'ok' if rep.ok and rep.status != 'completed_with_errors' else 'bad' }}"{% if quiet %} title="{{ 'Dry run: nothing was written' if rep.dry_run else 'Local files only: nothing was written to Dynamics' }}"{% endif %}>{% if quiet %}{{ icon('check') }} {% endif %}{{ rep.status }}</span>{% endif %}</h2>
     {% if rep %}<a class="btn ghost small" href="/runs/{{ rep.run_id }}?profile={{ t.profile | urlencode }}">Open run {{ rep.run_id }}</a>{% endif %}</div>
+  {% if (rep and rep.dry_run) or (not rep and t.kind in ('dryrun', 'plan')) %}
+  <p class="dry-banner" role="status" data-dry-banner>{{ icon('flask') }} <span><strong>Dry run &mdash; {{ 'nothing was written' if t.done else 'nothing is written' }}.</strong> {{ 'The sources were read and every change simulated' if t.done else 'It reads the sources and simulates every change' }}; the proposed changes go to the review workbook and change files, never to the environment.</span></p>
+  {% endif %}
   {% if t.error %}<div class="msg err">{{ t.error }}</div>{% endif %}
   {% if stats and (not t.done or stats.nodes) %}{% with sid = 'task-' ~ t.id, poll = '/jobs/task/' ~ t.id ~ '/stats', stats_every = none if t.done else '1s' %}{% include "_run_stats.html" %}{% endwith %}{% endif %}
   {% if not t.done or not rep %}
@@ -89,7 +92,8 @@
   {% endif %}
   {% if t.kind == 'plan' and t.status == 'done' %}
     {% if rep.ok and sums.totals %}
-    <div class="msg warn confirm" role="alertdialog">
+    <div class="msg warn confirm" role="alertdialog" aria-describedby="lead-{{ t.id }}">
+      <p class="confirm-lead" id="lead-{{ t.id }}" data-confirm-lead>{{ icon('alert') }} {{ writes.lead() if writes else 'This writes to environment ' ~ t.profile ~ '.' }}</p>
       {% include "_write_summary.html" %}
       {% if review_url %}<p>Based on this dry run: <a href="{{ review_url }}" download>{{ icon('download') }} Download review workbook</a> (each record's current and new values).</p>{% endif %}
       {% if writes and writes.problems %}

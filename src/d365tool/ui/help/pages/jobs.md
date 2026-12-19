@@ -25,7 +25,7 @@ destinations:
     errors: {mode: redirect}
 ```
 
-The top-level keys are `job` (the name), `description`, `profile` (the default environment), `enabled`, `after` (jobs that must finish first), `vars`, `sources`, `steps`, `destinations`, `post` (file actions after the run), `checks` and `todo`.
+The top-level keys are `job` (the name), `description`, `review_notes` (business rules and edge cases for reviewers, see [Read me](/help/running-safely#read-me)), `profile` (the default environment), `enabled`, `after` (jobs that must finish first), `vars`, `sources`, `steps`, `destinations`, `post` (file actions after the run), `checks` and `todo`.
 
 Every source, step and named destination makes a **table** in the run's local SQLite database. Later steps and destinations read a table by name. `vars` are values steps read as `:name` in SQL and `@name` in expressions; override one for a run with `--var name=value`.
 

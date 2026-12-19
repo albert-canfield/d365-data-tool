@@ -17,6 +17,10 @@ mode), so it costs little memory however many rows there are:
   rows it checked, passed, failed, clamped and held back, and examples;
 - **Rejected**: the rows that would not be sent, with the reason, when there are any.
 
+A **Read me** sheet comes first (`jobs.readme`): what kind of run it was and where, what
+the job does (`description`, `review_notes`), every exception and edge case the run met,
+and how to read the other sheets.
+
 `review.json` next to the workbook keeps the summary and the first rows of each sheet for
 the app's preview.
 """
@@ -31,6 +35,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from d365tool.jobs.readme import SHEET as README_SHEET
+from d365tool.jobs.readme import About, needs_look, readme, reverted
 from d365tool.oscompat import atomic_output, atomic_write_text
 from d365tool.write.changes import (
     CHANGED,
@@ -103,6 +109,9 @@ class Part:
     held: int = 0
     clamped: int = 0
     guard_stop: bool = False
+    # Records changed in the environment since the review (not written), and their file.
+    changed_since: int = 0
+    changed_file: str = ""
 
 
 @dataclass
@@ -126,6 +135,14 @@ class Run:
     # Sources that read a dry-run copy an earlier task of the flow dry run made
     # (`JobReport.dry_run_inputs` notes; a flow's start with their task).
     dry_run_inputs: list[str] = field(default_factory=list)
+    # For the Read me: what the job (or each job of a flow) does, the checks run (a flow's
+    # carry their task), files that list exceptions, the dry run a real run applied and the
+    # report's `revert` ({available, reason, reverted_by}) when it has one.
+    about: list[About] = field(default_factory=list)
+    checks: list[dict[str, Any]] = field(default_factory=list)
+    exception_files: list[dict[str, Any]] = field(default_factory=list)
+    applied_from: Any = None
+    revert: dict[str, Any] | None = None
 
     @property
     def mode(self) -> str:
@@ -179,7 +196,39 @@ def parts_of(report: dict[str, Any], task: str = "") -> list[Part]:
                 held=int(d.get("held_by_guard") or 0),
                 clamped=int(d.get("guard_clamped") or 0),
                 guard_stop=bool(d.get("guard_stop")),
+                changed_since=int(d.get("changed_since_review") or 0),
+                changed_file=Path(d["changed_file"]).name if d.get("changed_file") else "",
             )
+        )
+    return out
+
+
+def about_of(report: dict[str, Any], title: str = "") -> About:
+    notes = [str(n) for n in report.get("review_notes") or [] if str(n).strip()]
+    return About(title=title, description=str(report.get("description") or ""), notes=notes)
+
+
+def checks_of(report: dict[str, Any], task: str = "") -> list[dict[str, Any]]:
+    return [{**c, "task": task} for c in report.get("checks") or [] if isinstance(c, dict)]
+
+
+def exception_files_of(report: dict[str, Any], task: str = "") -> list[dict[str, Any]]:
+    """The file outputs that list exceptions to follow up (`exception_list`), with their
+    rows and where they are."""
+    out = []
+    for d in report.get("destinations") or []:
+        if not d.get("exception_list"):
+            continue
+        planned = sum(int(v or 0) for v in (d.get("counts") or {}).values())
+        out.append(
+            {
+                "task": task,
+                "destination": str(d.get("label") or d.get("target") or ""),
+                "description": str(d.get("description") or ""),
+                "rows": int(d.get("written") or 0) or planned,
+                "path": d.get("dry_run_copy") or d.get("output_file") or d.get("target") or "",
+                "real_path": d.get("real_path") or "",
+            }
         )
     return out
 
@@ -197,6 +246,11 @@ def run_of(report: dict[str, Any]) -> Run:
         environment_errors=[str(x) for x in report.get("environment_errors") or []],
         row_usage=dict(report.get("row_usage") or {}),
         dry_run_inputs=_inputs(report),
+        about=[about_of(report)],
+        checks=checks_of(report),
+        exception_files=exception_files_of(report),
+        applied_from=report.get("applied_from"),
+        revert=report.get("revert") if isinstance(report.get("revert"), dict) else None,
     )
 
 
@@ -230,7 +284,7 @@ class _Names:
     """Sheet names: unique (ignoring case), at most 31 characters, none Excel refuses."""
 
     def __init__(self) -> None:
-        self.taken = {"summary", "rejected", "guards"}
+        self.taken = {"summary", "rejected", "guards", README_SHEET.lower()}
 
     def make(self, base: str) -> str:
         base = _BAD_NAME.sub("_", base).strip("'").strip() or "Sheet"
@@ -329,6 +383,7 @@ class Review:
             p.sheets = [book.names.make(first)]
             extra = max(0, (max(p.rows, 1) - 1) // book.row_limit)
             p.sheets += [book.names.make(first) for _ in range(extra)]
+        about = self._readme(book)
         summary = self._summary(book)
         sheets = [self._part(book, p) for p in self.parts]
         guards = self._guards(book)
@@ -341,6 +396,7 @@ class Review:
             "mode": self.run.mode,
             "dry_run": self.run.dry_run,
             "dry_reason": self.run.dry_reason,
+            "readme": about,
             "summary": summary,
             "sheets": sheets,
             "guards": guards,
@@ -350,6 +406,52 @@ class Review:
             path.with_name(PREVIEW_FILE), json.dumps(self.preview, default=str, indent=1)
         )
         return self.preview
+
+    def _readme(self, book: _Book) -> dict[str, Any]:
+        """The Read me sheet (`jobs.readme`): written first, so it opens first."""
+        from openpyxl.cell import WriteOnlyCell
+        from openpyxl.styles import Alignment, Font
+        from openpyxl.utils import get_column_letter
+
+        content = readme(self.run, self.parts)
+        ws = book.wb.create_sheet(README_SHEET)
+        for i, w in enumerate((24, 34, 18, 16, 10, 90), start=1):
+            ws.column_dimensions[get_column_letter(i)].width = w
+        wrap = Alignment(wrap_text=True, vertical="top")
+        top = Alignment(vertical="top")
+
+        def cell(v: Any, bold: bool = False, size: float | None = None, color: str | None = None,
+                 wrapped: bool = False) -> Any:  # fmt: skip
+            c = WriteOnlyCell(ws, value=v)
+            if bold or size or color:
+                c.font = Font(bold=bold, size=size, color=color)
+            c.alignment = wrap if wrapped else top
+            return c
+
+        def title(text: str) -> None:
+            ws.append([])
+            ws.append([cell(text, bold=True, size=12)])
+
+        ws.append([cell(content["title"], bold=True, size=14)])
+        for k, v in content["facts"]:
+            red = "C00000" if k == "This run" and not self.run.dry_run else None
+            ws.append([cell(k, bold=True), cell(v, bold=k == "This run", color=red)])
+        title("What the flow does" if self.flow else "What the job does")
+        for k, v in content["about"]:
+            ws.append([cell(k, bold=True), cell(v)])
+        ex = content["exceptions"]
+        title("Exceptions and edge cases")
+        ws.append([cell(ex["lead"], bold=bool(ex["attention"]))])
+        ws.append([cell(h, bold=True) for h in ex["columns"]])
+        for row in ex["rows"]:
+            cells = [cell(v, wrapped=i == len(row) - 1) for i, v in enumerate(row)]
+            if needs_look(row):
+                cells[3] = cell(row[3], bold=True, color="C00000")
+            ws.append(cells)
+        title("How to read the sheets")
+        for k, v in content["how"]:
+            ws.append([cell(k, bold=True), cell(v)])
+        return content
 
     def _summary(self, book: _Book) -> dict[str, Any]:
         from openpyxl.cell import WriteOnlyCell
@@ -672,9 +774,17 @@ def write_flow_review(
     mismatch: list[str] = []
     usage: dict[str, dict[str, Any]] = {}
     inputs: list[str] = []
+    about = [About(description=str(flow["description"]))] if flow.get("description") else []
+    checks: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
     for task, rep in jobs:
         parts += parts_of(rep, task)
         inputs += _inputs(rep, task)
+        a = about_of(rep, f"task {task} (job {rep.get('job') or task})")
+        if a.description or a.notes:
+            about.append(a)
+        checks += checks_of(rep, task)
+        files += exception_files_of(rep, task)
         usage.update({f"{task}: {k}": v for k, v in (rep.get("row_usage") or {}).items()})
         mismatch += [f"task {task}: {m}" for m in rep.get("environment_errors") or []]
         env = env or str(rep.get("environment_url") or "")
@@ -694,6 +804,10 @@ def write_flow_review(
         environment_errors=mismatch,
         row_usage=usage,
         dry_run_inputs=inputs,
+        about=about,
+        checks=checks,
+        exception_files=files,
+        applied_from=flow.get("applied_from"),
     )
     return Review(run, parts, **kw).write(path)
 
@@ -713,9 +827,13 @@ def load_preview(folder: str | Path | None) -> dict[str, Any] | None:
 
 
 def preview_view(
-    preview: dict[str, Any], sheets: int = 8, rows: int = PREVIEW_ROWS
+    preview: dict[str, Any],
+    sheets: int = 8,
+    rows: int = PREVIEW_ROWS,
+    revert: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The app's compact preview: the summary, and per sheet its first rows with each
+    """The app's compact preview: the Read me (saying so when the run was reverted since,
+    `revert` being the report's), the summary, and per sheet its first rows with each
     column's `was -> will be` in one cell (`changed` marks a value that changes)."""
     out_sheets = []
     for sh in (preview.get("sheets") or [])[:sheets]:
@@ -752,6 +870,7 @@ def preview_view(
         out_sheets.append({**sh, "head": head, "body": body[:rows]})
     return {
         **preview,
+        "readme": reverted(preview.get("readme") or {}, revert) or None,
         "sheets": out_sheets,
         "more_sheets": max(0, len(preview.get("sheets") or []) - sheets),
     }

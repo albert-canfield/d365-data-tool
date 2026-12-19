@@ -1775,6 +1775,64 @@ ul.envuses li > span { min-width: 0; overflow-wrap: anywhere; }
 .envcheck-form select { width: 100%; }
 button.envcheck-badge { border: 0; cursor: pointer; font: inherit; font-size: 11.5px; }
 
+/* The safe process on job and flow pages: Validate, Dry run, Run, Revert (_steps.html).
+   Borders stay neutral; the state shows in the badge, icon and status text. */
+.steps { margin: 0; }
+.steps-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2);
+  grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.step { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 10px 8px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--shadow-1); }
+.step.is-next { border-color: var(--line-strong); box-shadow: var(--shadow-2); }
+.step-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.step-title { font-size: 13.5px; }
+.step-n { flex: 0 0 auto; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  font-size: 11.5px; font-weight: 650; background: var(--surface-3); color: var(--fg-2); }
+.step.is-next .step-n { background: var(--accent); color: var(--accent-fg); }
+.step .badge svg.i { width: 11px; height: 11px; }
+.step-next { display: inline-flex; align-items: center; gap: 2px; font-size: 11.5px; font-weight: 650; color: var(--accent); }
+.step-next svg.i { width: 12px; height: 12px; }
+.step-here { font-size: 11px; color: var(--fg-2); background: var(--surface-2); border-radius: 999px; padding: 0 6px; }
+.step-line { margin: 0; font-size: 12px; line-height: 1.35; color: var(--muted); overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.step-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--s2); margin-top: auto; padding-top: 2px; }
+.step-status { flex: 1 1 8rem; min-width: 0; margin: 0; font-size: 12.5px; color: var(--fg-2); overflow-wrap: anywhere; }
+.step-status a { color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); }
+.step.st-failed .step-status { color: var(--err-fg); }
+.step.st-warn .step-status, .step.st-stale .step-status { color: var(--warn-fg); }
+.step-note { margin: 0; font-size: 11.5px; line-height: 1.35; color: var(--muted); }
+.step-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-left: auto; }
+.step-acts:empty { display: none; }
+.steps-run { margin-bottom: var(--gap); }
+@media (max-width: 1099.98px) {
+  .steps-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 759.98px) {
+  /* one row that scrolls sideways, so the designer keeps its height on a phone */
+  .steps-list { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 2px; }
+  .step { flex: 0 0 min(17rem, 82vw); scroll-snap-align: start; }
+}
+
+/* Dry-run results and write confirmations open with one plain sentence. */
+.dry-banner { display: flex; align-items: center; gap: 6px; margin: 0 0 var(--s2); padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); font-size: 13.5px; }
+.dry-banner strong { color: var(--warn-fg); }
+.dry-banner svg.i { color: var(--warn-fg); flex: 0 0 auto; }
+.confirm-lead { margin: 0 0 var(--s2); font-size: 14px; font-weight: 650; }
+.confirm-lead svg.i { color: var(--err-fg); vertical-align: -2px; }
+
+/* The review's Read me (_review.html). */
+.readme { margin: 0 0 var(--s3); }
+.readme h4 { margin: var(--s2) 0 4px; font-size: 13px; }
+.readme dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px var(--s3); margin: 0; font-size: 12.5px; }
+.readme dt { color: var(--muted); }
+.readme dd { margin: 0; overflow-wrap: anywhere; }
+.readme .rm-kind { font-weight: 650; }
+.readme .rm-look { color: var(--err-fg); font-weight: 600; }
+@media (max-width: 559.98px) {
+  .readme dl { grid-template-columns: minmax(0, 1fr); }
+  .readme dd { margin-bottom: 4px; }
+}
+
 /* jobs page: folder sidebar and menus */
 .jf-layout { display: grid; grid-template-columns: minmax(14rem, 17rem) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
   gap: var(--gap); min-height: 0; }

@@ -6,6 +6,9 @@
     {% elif t.status == 'error' %}<span class="badge bad">error</span>
     {% elif rep %}<span class="badge {{ 'ok' if rep.status == 'succeeded' else 'bad' }}">{{ rep.status }}</span>{% endif %}</h2>
     {% if t.run_id is not none and t.profile and t.run_id is number %}<a class="btn ghost small" href="/runs/{{ t.run_id }}?profile={{ t.profile | urlencode }}">Open run {{ t.run_id }}</a>{% endif %}</div>
+  {% if t.dry_run or (rep and rep.dry_run) %}
+  <p class="dry-banner" role="status" data-dry-banner>{{ icon('flask') }} <span><strong>Dry run &mdash; {{ 'nothing was written' if t.done else 'nothing is written' }}.</strong> Every job task {{ 'read its sources and simulated its changes' if t.done else 'reads its sources and simulates its changes' }}; the proposed changes go to the review workbook, change files and '(dry run)' files, never to the environment.</span></p>
+  {% endif %}
   {% if t.error %}<div class="msg err">{{ t.error }}</div>{% endif %}
   {% if stats and (not t.done or stats.nodes) %}{% with sid = 'ftask-' ~ t.id, poll = '/flows/task/' ~ t.id ~ '/stats', stats_every = none if t.done else '1s' %}{% include "_run_stats.html" %}{% endwith %}{% endif %}
   {% if rep %}

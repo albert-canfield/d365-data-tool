@@ -117,7 +117,7 @@ async def test_the_review_workbook_has_a_guards_sheet_and_column(
     job = price_job(tmp_path, [PCT_REVIEW, NO_DECREASE_CLAMP])
     rep = await go(job, store, client, tmp_path, meta, dry_run=True)
     wb = load_workbook(rep.review_file, read_only=True)
-    assert wb.sheetnames == ["Summary", "account", "Guards"]
+    assert wb.sheetnames == ["Read me", "Summary", "account", "Guards"]
     head, *rows = list(wb["Guards"].values)
     assert head[:6] == ("Destination", "Table", "Guard", "Field", "Rule", "On fail")
     assert [r[4] for r in rows] == ["max_change_pct 10", "no_decrease"]

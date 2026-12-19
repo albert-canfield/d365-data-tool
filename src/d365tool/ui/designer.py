@@ -65,6 +65,7 @@ from d365tool.jobs.models import (
     XmlDestination,
     XmlSource,
 )
+from d365tool.jobs.reviewed import file_hash
 from d365tool.jobs.runner import (
     JobRefused,
     RunOptions,
@@ -92,7 +93,7 @@ from d365tool.metadata.cache import MetadataCache
 from d365tool.metadata.models import EntityMeta, UnknownEntityError
 from d365tool.query_runner import explain_query
 from d365tool.store import open_store
-from d365tool.ui import checkforms, dag, guardforms, stepforms
+from d365tool.ui import checkforms, dag, guardforms, safesteps, stepforms
 from d365tool.ui.app import UI, describe_error, split_explain
 from d365tool.ui.cloud import PROVIDER, cloud_inputs, ensure_editable, ensure_local, off_loop
 from d365tool.ui.forms import FormErrors, describe, parse
@@ -254,6 +255,8 @@ class Designer:
         self._preview_cols: dict[tuple[str, str, str], list[str]] = {}
         # The last environment check of each folder (resolved path): its status and counts.
         self.env_checks: dict[str, dict[str, Any]] = {}
+        # The last validation of each job and flow (`ui.safesteps`), by (kind, ref).
+        self.validations: dict[tuple[str, str], dict[str, Any]] = {}
         ui.templates.env.globals["folder_crumbs"] = self.folder_crumbs
 
     def folder_crumbs(self, ref: str, profile: str | None = None) -> list[tuple[str, str]]:
@@ -881,6 +884,12 @@ class Designer:
         g, loose = self.graph(op)
         pname, prof, perr = self.profile_for(request, op.data)
         env_note = self.run_env_note(op, pname, prof)
+        guide = None
+        if not self.ws.is_draft(ref):
+            try:
+                guide = await off_loop(self.job_guide, op, pname, prof)
+            except Exception:  # noqa: BLE001 - the page works without the step guide
+                guide = None
         ctx = await self.panel_ctx(request, op, node or "job") if node else None
         todos = [t for t in op.data.get("todo") or [] if isinstance(t, dict)]
         return self.render(
@@ -900,6 +909,8 @@ class Designer:
             palette=stepforms.palette(),
             saved=request.query_params.get("saved"),
             task=self.tasks.latest_for(ref),
+            guide=guide,
+            mode="page",
         )
 
     async def rename(self, request: Request) -> Response:
@@ -1688,7 +1699,22 @@ class Designer:
         by_node: list[tuple[dag.Node, list[str], list[str]]] = [
             (n, n.errors, n.warnings) for n in g.real_nodes() if n.errors or n.warnings
         ]
-        return self.render(
+        errors = sum(1 for f in findings if f.level == "error")
+        vprofile = self.profile_for(request, op.data)[0]
+        await off_loop(
+            lambda: safesteps.remember_validation(
+                self.validations,
+                "job",
+                ref,
+                vprofile,
+                errors=errors,
+                warnings=len(findings) - errors,
+                file_hash=file_hash(op.path),
+                offline=any(n.startswith("Metadata checks skipped") for n in notes)
+                or bool(form.get("offline")),
+            )
+        )
+        resp = self.render(
             request,
             "_findings.html",
             findings=findings,
@@ -1696,10 +1722,100 @@ class Designer:
             by_node=by_node,
             loose=loose,
             notes=notes,
-            errors=sum(1 for f in findings if f.level == "error"),
+            errors=errors,
             oob_svg=self.diagram(op, None, g),
             ref=ref,
         )
+        resp.headers["HX-Trigger"] = safesteps.CHANGED
+        return resp
+
+    # the four steps (ui.safesteps)
+
+    def guide_facts(self, op: Opened, pname: str | None, prof: Profile | None) -> Any:
+        """What the step guide of a job page shows: its last validation, the latest runs on
+        the profile, whether a real run can write and what the folder check found."""
+        name = op.job.job if op.job is not None else str(op.data.get("job") or op.ref)
+        f = safesteps.Facts(kind="job", ref=op.ref, name=name, profile=pname)
+        f.file_hash = file_hash(op.path)
+        try:
+            f.changed_at = op.path.stat().st_mtime
+        except OSError:
+            f.changed_at = None
+        f.local_only = op.data.get("local_only") is True
+        if prof is not None and pname:
+            try:
+                f.writes = self.run_mode(op.job, pname, prof) != "dryrun"
+            except Exception:  # noqa: BLE001 - a hint only; Run checks again
+                f.writes = bool(prof.allow_writes)
+        note = self.run_env_note(op, pname, prof)
+        f.blocked = list(note["blocked"]) if note else []
+        t = self.tasks.latest_for(op.ref)
+        if t is not None and not t.done:
+            f.running = "dryrun" if t.kind in ("dryrun", "plan") else "run"
+        folder = op.path.parent
+        f.envcheck = self.env_checks.get(str(folder.resolve()))
+        f.folder = self.folder_ref(folder)
+        safesteps.fill_from_store(
+            f,
+            self.validations,
+            max_age_hours=op.job.apply_max_age if op.job is not None else None,
+        )
+        return f
+
+    def job_guide(
+        self, op: Opened, pname: str | None, prof: Profile | None, here: str | None = None
+    ) -> Any:
+        return safesteps.plan(self.guide_facts(op, pname, prof), here=here)
+
+    async def steps(self, request: Request) -> Response:
+        """The step guide of a job (`?job=`), or of the job or flow a run belongs to
+        (`?run=`, for the run page): the `_steps.html` fragment, or JSON with
+        `?format=json`."""
+        q = request.query_params
+        run_id = _int_or_none(q.get("run"))
+        if run_id is not None:
+            guide = await off_loop(self.run_guide, q.get("profile") or "", run_id)
+            mode = "run"
+        else:
+            ref = self.ref(request)
+            op = self.open(ref)
+            pname, prof, _ = self.profile_for(request, op.data)
+            guide = await off_loop(self.job_guide, op, pname, prof)
+            mode = "page"
+        if q.get("format") == "json":
+            return JSONResponse(guide.as_json() if guide is not None else None)
+        if guide is None:
+            return Response("", media_type="text/html")
+        return self.render(request, "_steps.html", guide=guide, mode=mode, here_run=run_id)
+
+    def run_guide(self, profile: str, run_id: int) -> Any:
+        """The step guide of the job or flow run `run_id` belongs to, the run's step marked
+        (None: not a job or flow run, or its file isn't in the jobs folder)."""
+        if profile not in load_profiles():
+            return None
+        with open_store(profile) as store:
+            run = store.get_run(run_id)
+        if run is None or run["kind"] not in ("job", "flow"):
+            return None
+        here = "dryrun" if safesteps.detail_of(run).get("dry_run") else "run"
+        name = str(run["target"] or "")
+        if run["kind"] == "flow":
+            ref = next((e.ref for e in self.ws.all_flows() if e.name == name), "")
+            if not ref or self.flows is None:
+                return None
+            try:
+                return self.flows.flow_guide_for(ref, profile, here=here)
+            except HTTPException:
+                return None
+        ref = next((e.ref for e in self.ws.all_jobs() if e.name == name), "")
+        if not ref:
+            return None
+        try:
+            op = self.open(ref)
+        except HTTPException:
+            return None
+        prof = load_profiles().get(profile)
+        return self.job_guide(op, profile, prof, here=here)
 
     def _start(
         self,
@@ -1917,7 +2033,7 @@ class Designer:
         offer = self._apply_offer(t, rep, writes) if done_dry and rep is not None else None
         writes_shown = writes if t.kind == "plan" else None
         review = review_context(rep.log_dir) if rep is not None and rep.review_file else None
-        return self.render(
+        resp = self.render(
             request,
             "_task.html",
             t=t,
@@ -1936,6 +2052,9 @@ class Designer:
             if rep is not None and rep.dry_reason == "read_only"
             else None,
         )
+        # The step guide follows the run: running now, then its result.
+        resp.headers["HX-Trigger"] = safesteps.CHANGED
+        return resp
 
     def _task_of(self, request: Request) -> Task:
         t = self.tasks.get(request.path_params["task_id"])
@@ -2451,6 +2570,7 @@ class Designer:
             Route("/jobs/script/confirm-move", self.script_action),
             Route("/jobs/script/move", self.script_action, methods=["POST"]),
             Route("/jobs/validate", self.validate, methods=["POST"]),
+            Route("/jobs/steps", self.steps),
             Route("/jobs/dryrun", self.dryrun, methods=["POST"]),
             Route("/jobs/run", self.run, methods=["POST"]),
             Route("/jobs/run/confirm", self.run_confirm, methods=["POST"]),

@@ -1,5 +1,6 @@
 {% from "_ui.html" import icon %}
-<div class="msg warn confirm" role="alertdialog">
+<div class="msg warn confirm" role="alertdialog"{% if not refused %} aria-describedby="flow-lead"{% endif %}>
+  {% if not refused %}<p class="confirm-lead" id="flow-lead" data-confirm-lead>{{ icon('alert') }} {{ writes.lead() if writes else 'This runs flow ' ~ flow_name ~ ' for real' ~ (' on environment ' ~ profile if profile else '') ~ '.' }}{% if apply %} Each job task writes what flow dry run {{ apply }} reviewed.{% endif %}</p>{% endif %}
   {% if apply %}<p><strong>Run this reviewed plan for real</strong> <small class="muted">flow dry run {{ apply }}</small></p>{% endif %}
   {% if refused %}
   <p><span class="badge bad">{{ icon('alert') }} not available</span> {{ refused }}</p>

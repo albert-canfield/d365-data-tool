@@ -111,6 +111,27 @@ class WriteSummary:
             return "This run writes nothing to Dataverse, Finance & Operations or Business Central."
         return f"This run will write to {_join(self.kinds)}:"
 
+    def lead(self) -> str:
+        """One plain sentence a write confirmation opens with: what happens, and where.
+
+        "This writes to environment uat: account (1,234 updates, 5 creates); contact (12
+        creates)."
+        """
+        if self.problems:
+            return f"Nothing can be written yet: {self.problems[0].rstrip('.')}."
+        by_env: dict[str, list[str]] = {}
+        for x in self.writes:
+            by_env.setdefault(x.profile or "the environment", []).append(f"{x.table} ({x.what})")
+        if not by_env:
+            if self.external:
+                return f"This sends data out ({_join(self.external)}); no environment is written."
+            return "This writes nothing to an environment; only local files are written."
+        if len(by_env) == 1:
+            env, what = next(iter(by_env.items()))
+            return f"This writes to environment {env}: {'; '.join(what)}."
+        parts = "; ".join(f"{env}: {', '.join(what)}" for env, what in by_env.items())
+        return f"This writes to environments {_join(list(by_env))}: {parts}."
+
     def text(self) -> str:
         out = [self.headline(), *(f" • {x.text()}" for x in self.lines)]
         if self.environments:

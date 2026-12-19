@@ -753,6 +753,16 @@ class Store:
             )
         ]
 
+    def runs_of(self, kind: str, target: str, limit: int = 50) -> list[dict[str, Any]]:
+        """The latest runs of one job or flow, newest first."""
+        return [
+            dict(r)
+            for r in self.conn.execute(
+                "SELECT * FROM runs WHERE kind=? AND target=? ORDER BY id DESC LIMIT ?",
+                (kind, target, limit),
+            )
+        ]
+
     def list_runs_of_kind(self, kind: str, limit: int = 20) -> list[dict[str, Any]]:
         return [
             dict(r)
