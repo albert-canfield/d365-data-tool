@@ -50,6 +50,9 @@ def ui(
     if port and chosen != port:
         err_console.print(f"Port {port} is in use by another program; using {chosen}.")
     port = chosen
+    from d365tool import auth
+
+    auth.allow_interactive(False)
     app = create_app(default_profile=profile, allowed_hosts=[host], jobs_dir=jobs)
     shown = "localhost" if host in LOOPBACK else host
     url = f"http://{shown}:{port}/"

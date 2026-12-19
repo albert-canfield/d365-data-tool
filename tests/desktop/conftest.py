@@ -13,4 +13,8 @@ def home(tmp_path, monkeypatch):
             monkeypatch.delenv(k)
     docs = tmp_path / "Documents"
     monkeypatch.setattr("platformdirs.user_documents_dir", lambda: str(docs))
+    # Starting the app turns interactive sign-in off for the process; later tests need it.
+    from d365tool import auth
+
+    monkeypatch.setattr(auth, "_interactive", [True])
     return tmp_path / "home"

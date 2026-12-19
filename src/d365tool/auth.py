@@ -426,6 +426,16 @@ def _cache_options() -> dict[str, Any]:
         return {}
 
 
+_interactive = [True]
+
+
+def allow_interactive(on: bool) -> None:
+    """Whether a browser / device-code profile may open a sign-in when its saved one no
+    longer works. The app's server turns it off: a run there stops with a clear "sign in
+    again" error (and button) instead of opening a browser mid-run."""
+    _interactive[0] = on
+
+
 def build_credential(profile: Profile) -> Any:
     """Build a sync azure-identity credential for the profile's auth mode."""
     from azure import identity
@@ -444,6 +454,7 @@ def build_credential(profile: Profile) -> Any:
                 authority=CLOUDS[cloud_for_url(profile.url)]["authority"],
                 record=load_auth_record(client_id, profile.account),
                 login_hint=profile.account,
+                silent_only=not _interactive[0],
             )
         case AuthMode.SERVICE_PRINCIPAL:
             if not (tenant and profile.client_id and (profile.secret_ref or profile.client_secret)):

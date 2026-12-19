@@ -46,7 +46,7 @@ A saved browser or device-code sign-in renews itself quietly, but your organisat
 - **az login needed**: an `azcli` environment whose Azure CLI sign-in has ended. Run `az login` (with `--tenant` if the environment names one) in a terminal.
 - **no sign-in needed**: an app identity (client secret, certificate, managed or workload identity). Nothing to sign in again: if a test fails, fix the secret or certificate in **Edit**.
 
-A run that stops because no access token could be had (`TokenError`, "no access token") shows **Sign in again** on its run page and on its task card. Sign in, then **Resume from checkpoint**: finished parts are skipped and committed write batches aren't sent again.
+In the app a run never opens a browser by itself; when the saved sign-in stops working mid-run, the run stops instead. A run that stops because no access token could be had (`TokenError`, "no access token") shows **Sign in again** on its run page and on its task card. Sign in, then **Resume from checkpoint**: finished parts are skipped and committed write batches aren't sent again.
 
 From a terminal, `d365 auth login --profile NAME` does the same: it signs in with the profile's own settings, or says so if the saved sign-in still works (`--force` signs in anyway, `--code` uses a code instead of the browser).
 

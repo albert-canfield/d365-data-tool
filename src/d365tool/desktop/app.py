@@ -703,8 +703,11 @@ def _screens(webview_mod: Any) -> list[tuple[int, int, int, int]]:
 def run(jobs_dir: Path | None = None, profile: str | None = None) -> int:
     """Open the app; 0 when it ran (or handed over to a copy already open), 1 when it
     could not start (the user was told why in a dialog)."""
+    from d365tool import auth
+
     path = setup_logging()
     lifecycle.install_exception_hooks()
+    auth.allow_interactive(False)
     log.info("starting %s %s (frozen=%s)", APP_NAME, __version__, is_frozen())
     instance = lifecycle.InstanceLock(desktop_dir())
     try:

@@ -483,3 +483,18 @@ def test_cli_login_explains_other_auth(home):
     save_profiles({"cli": Profile(url=URL, auth=AuthMode.AZCLI, tenant="t1")})
     res = CliRunner().invoke(app, ["auth", "login", "-p", "cli"])
     assert res.exit_code == 1 and "az login --tenant t1" in res.output
+
+
+def test_server_runs_never_open_a_browser(fake_identity):
+    _signed_in()
+    p = browser_profile()
+    auth.build_credential(p)
+    assert "disable_automatic_authentication" not in FakeCred.made[-1]
+    auth.allow_interactive(False)
+    try:
+        auth.build_credential(p)
+        made = FakeCred.made[-1]
+        assert made["disable_automatic_authentication"] is True
+        assert made["login_hint"] == USER and made["authentication_record"].username == USER
+    finally:
+        auth.allow_interactive(True)
