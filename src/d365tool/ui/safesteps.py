@@ -159,11 +159,27 @@ def latest_runs(
             dry = dry or row
         else:
             real = real or row
-            if wrote is None and int(r.get("rows_written") or 0) > 0 and not info.get("local_only"):
+            if wrote is None and not info.get("local_only") and _wrote(store, r):
                 wrote = row
         if dry and real and wrote:
             break
     return dry, real, wrote
+
+
+def _wrote(store: Store, run: dict[str, Any]) -> bool:
+    """The run wrote records: its own count, or for a flow run (which counts nothing itself)
+    the job runs its tasks made."""
+    if int(run.get("rows_written") or 0) > 0:
+        return True
+    if run.get("kind") != "flow":
+        return False
+    from d365tool.revert.status import job_folders
+
+    for rid, _ in job_folders(store, run):
+        other = store.get_run(rid) if rid is not None else None
+        if other and int(other.get("rows_written") or 0) > 0:
+            return True
+    return False
 
 
 def report_of(run: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -393,6 +409,14 @@ def store_facts(f: Facts, store: Store, *, max_age_hours: float | None = None) -
     rep = report_of(f.wrote)
     if rep is not None and isinstance(rep.get("revert"), dict):
         f.revert = rep["revert"]
+    elif f.wrote is not None:
+        # a report without the field (a flow run): ask the revert data itself
+        from d365tool.revert.status import run_status
+
+        try:
+            f.revert = run_status(store, {k: v for k, v in f.wrote.items() if k != "info"})
+        except Exception:
+            f.revert = None
     if f.dry is None or f.local_only or _dry_stale(f):
         return
     if f.kind == "job":

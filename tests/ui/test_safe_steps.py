@@ -444,3 +444,21 @@ def test_flow_steps_and_confirmation(client, jobs_dir, job, sent):
     r = client.post("/flows/run?flow=nightly.flow.yaml&profile=dev", data={"dry": "0"}, headers=HX)
     assert first_sentence(r.text).startswith("This writes to environment dev: contact")
     assert not sent
+
+
+def test_a_flow_run_that_wrote_through_its_jobs_is_the_one_to_revert(tmp_path):
+    from d365tool.store.db import Store
+    from d365tool.ui import safesteps
+
+    store = Store(tmp_path / "s.sqlite")
+    job_dir, flow_dir = tmp_path / "job", tmp_path / "flow"
+    job_dir.mkdir()
+    flow_dir.mkdir()
+    job = store.start_run("job", "load")
+    store.finish_run(job, "ok", rows_written=2, detail=json.dumps({"log_dir": str(job_dir)}))
+    (flow_dir / "report.json").write_text(json.dumps({"tasks": {"t": {"job_runs": [job]}}}))
+    flow = store.start_run("flow", "nightly")
+    store.finish_run(flow, "ok", detail=json.dumps({"log_dir": str(flow_dir)}))
+    # the flow run counts no rows itself; its job run wrote them
+    _, real, wrote = safesteps.latest_runs(store, "flow", "nightly")
+    assert real["id"] == flow and wrote is not None and wrote["id"] == flow
