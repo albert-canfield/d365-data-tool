@@ -573,7 +573,7 @@ Long runs meet throttling, timeouts and short outages. None of these ends a run 
 |---|---|
 | **429** (service protection limits) | Waits what the reply's `Retry-After` says (at most 5 minutes), then sends the same request again; up to 10 times per request. |
 | **500, 502, 503, 504, 408**, a timeout, a dropped connection or a DNS failure | Waits 1, 2, 4, 8, 16 seconds (up to 30, each varied a little so parallel batches don't retry together), then sends the same request again; up to 5 times. |
-| **401** (the access token expired mid-run) | Signs in again and sends the request again. A sign-in that fails for the network is retried like a request. |
+| **401** (the access token expired mid-run) | Signs in again and sends the request again. A sign-in that fails for the network is retried like a request. If the saved sign-in itself has expired the run stops: use **Sign in again** on the run page, then resume it (see [When a sign-in expires](/help/getting-started#sign-in-again)). |
 | Still failing after those retries | A Dataverse source page (FetchXML or SQL) or a write batch is tried again after 15 s, 30 s, 1 min, 2 min, ... for up to 10 minutes in all; a page with the same paging cookie, so none is skipped or read twice. Only then does the run end (failed), and it can be resumed. |
 | One `$batch` request refused, or one bad row in a batch | The batch is split until the bad row is alone; the others are written. What happens to the bad row follows the destination's `errors` mode. |
 

@@ -1,15 +1,31 @@
-<div id="signin-{{ t.id }}" {% if not t.done %}hx-get="/welcome/signin/{{ t.id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+{% from "_ui.html" import icon %}
+{% set tp = t.then %}{% set pn = t.profile %}
+<div id="signin-{{ t.id }}" class="signin-task{{ ' for-env' if pn }}" {% if not t.done %}hx-get="/welcome/signin/{{ t.id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
 {% if t.status == 'running' %}
   {% if t.device %}
   <div class="msg warn devcode">
     <p>Open <a href="{{ t.device.uri }}" target="_blank" rel="noopener">{{ t.device.uri }}</a> on any device and enter this code:</p>
     <p class="code"><code>{{ t.device.code }}</code> <button type="button" class="secondary small" data-copy="{{ t.device.code }}">Copy</button></p>
     {% if t.device.expires %}<p class="muted">The code works until {{ t.device.expires }}.</p>{% endif %}
+    {% if pn and t.account %}<p class="muted">Sign in as {{ t.account }}.</p>{% endif %}
   </div>
   {% elif t.mode == 'device-code' %}
   <div class="msg"><span class="spinner" aria-hidden="true"></span> Getting a sign-in code&hellip;</div>
+  {% elif pn %}
+  <div class="msg signin-wait"><span class="spinner" aria-hidden="true"></span> Finish signing in{% if t.account %} as <strong>{{ t.account }}</strong>{% endif %} in your browser&hellip;</div>
+  <button type="button" class="ghost small" hx-post="/connections/{{ pn | urlencode }}/signin" hx-vals='{"mode": "device-code", "view": "{{ tp.view }}", "i": "{{ tp.i }}", "run": "{{ tp.run }}", "resumable": "{{ tp.resumable }}"}' hx-target="#signin-{{ t.id }}" hx-swap="outerHTML" title="If no browser page opened">Sign in with a code instead</button>
   {% else %}
   <div class="msg"><span class="spinner" aria-hidden="true"></span> Waiting for you to finish signing in in your browser&hellip; If no page opened, use &ldquo;Sign in with a code instead&rdquo;.</div>
+  {% endif %}
+{% elif t.status == 'done' and pn %}
+  {% set ra = (profiles or {}).get(pn).impersonate if (profiles or {}).get(pn) else none %}
+  <div class="msg ok" role="status">{{ icon('check-circle') }} Signed in again as <strong>{{ t.username }}</strong>{% if ra %}; requests act as {{ ra.label }} (Run as){% endif %}.{% if tp.view == 'run' %} {{ 'Resume the run to carry on.' if tp.resumable else 'Run it again when you’re ready.' }}{% elif tp.view == 'task' %} Run the job again{% if tp.run %}, or resume it from <a href="/runs/{{ tp.run }}?profile={{ pn | urlencode }}">run {{ tp.run }}</a>{% endif %}.{% endif %}</div>
+  {% if tp.view in ('row', 'edit') %}<div hidden hx-get="/connections/{{ pn | urlencode }}/signin-state?view={{ tp.view }}&amp;i={{ tp.i }}" hx-trigger="load" hx-target="#ss-{{ tp.i }}" hx-swap="innerHTML"></div>{% endif %}
+  {% if tp.view == 'run' and tp.resumable and tp.run %}
+  <form method="post" action="/runs/{{ tp.run }}/resume?profile={{ pn | urlencode }}&amp;ev_page=1" hx-post="/runs/{{ tp.run }}/resume?profile={{ pn | urlencode }}&amp;ev_page=1" hx-target="#run-live" hx-swap="outerHTML">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="view" value="detail">
+    <button class="small" type="submit" title="Continue run {{ tp.run }} from its last checkpoint">{{ icon('refresh') }} Resume from checkpoint</button>
+  </form>
   {% endif %}
 {% elif t.status == 'done' %}
   <div class="msg ok">Signed in as <strong>{{ t.username }}</strong>. Looking for your environments&hellip;</div>

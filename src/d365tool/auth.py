@@ -9,6 +9,7 @@ import os
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -161,7 +162,8 @@ def interactive_credential(
     """A browser or device-code credential on the shared persistent token cache.
 
     `silent_only` never opens a browser or asks for a code: it raises when the cached
-    sign-in can't be used (for web requests and scheduled runs).
+    sign-in can't be used (for web requests and scheduled runs). `login_hint` pre-fills
+    the account on the browser sign-in page.
     """
     from azure import identity
 
@@ -193,18 +195,213 @@ def sign_in(
     cloud: str = "public",
     scopes: list[str] | None = None,
     prompt_callback: PromptCallback | None = None,
+    login_hint: str | None = None,
+    expect_account: str | None = None,
 ) -> Any:
-    """Run the interactive sign-in (blocks until the user finishes) and save the record."""
+    """Run the interactive sign-in (blocks until the user finishes) and save the record.
+
+    With `expect_account` (an environment's own account) a sign-in as anyone else, or into
+    another tenant than `tenant` (when that is a tenant id), raises WrongAccountError and
+    is not saved, so it never stands in for the environment's sign-in.
+    """
     cred = interactive_credential(
         mode,
         client_id=client_id,
         tenant=tenant,
         authority=CLOUDS[cloud]["authority"],
         prompt_callback=prompt_callback,
+        login_hint=login_hint,
     )
     record = cred.authenticate(scopes=scopes or [discovery_scope(cloud)])
+    if expect_account:
+        check_signed_in(record, expect_account, tenant)
     save_auth_record(record)
     return record
+
+
+class WrongAccountError(ConfigError):
+    """The sign-in finished as another account (or tenant) than the environment uses."""
+
+
+_GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def check_signed_in(record: Any, account: str, tenant: str | None) -> None:
+    who = str(getattr(record, "username", "") or "")
+    if who.lower() != account.lower():
+        raise WrongAccountError(
+            f"You signed in as {who or 'another account'}, but this environment uses "
+            f"{account}. Sign in again and choose {account} (use 'Use another account' if "
+            "the browser picks a different one)."
+        )
+    tid = str(getattr(record, "tenant_id", "") or "")
+    if tenant and _GUID.fullmatch(tenant) and tid and tid.lower() != tenant.lower():
+        raise WrongAccountError(
+            f"You signed in to tenant {tid}, but this environment is in tenant {tenant}. "
+            f"Sign in again and choose {account}."
+        )
+
+
+_WRONG_TENANT = re.compile(
+    r"AADSTS(?:50020|50034|90072|500200|16000)\b|does not exist in tenant|"
+    r"needs to be added as an external user",
+    re.IGNORECASE,
+)
+
+
+def wrong_account_message(text: Any, account: str | None = None) -> str | None:
+    """A plain message for Entra's "this account can't sign in to that tenant" errors
+    (the browser picked a remembered account of another organisation), else None."""
+    if not text or not _WRONG_TENANT.search(str(text)):
+        return None
+    pick = f"choose {account}" if account else "choose the account of that organisation"
+    return (
+        "The account you picked (or the one your browser remembered) belongs to another "
+        f"organisation and can't sign in here. Sign in again and {pick}: on the Microsoft "
+        "page use 'Use another account'."
+    )
+
+
+INTERACTIVE_MODES = (AuthMode.BROWSER, AuthMode.DEVICE_CODE)
+APP_MODES = (
+    AuthMode.SERVICE_PRINCIPAL,
+    AuthMode.CERTIFICATE,
+    AuthMode.WORKLOAD_IDENTITY,
+    AuthMode.MANAGED_IDENTITY,
+)
+
+
+def profile_sign_in(profile: Profile) -> dict[str, Any]:
+    """The interactive sign-in settings of a browser / device-code profile, as keyword
+    arguments for `sign_in`: its app, tenant, cloud, account and environment scope."""
+    if profile.auth not in INTERACTIVE_MODES:
+        raise ConfigError(
+            f"This environment signs in with {profile.auth.value}, not an interactive sign-in"
+        )
+    return {
+        "client_id": profile.client_id or DEFAULT_PUBLIC_CLIENT_ID,
+        "tenant": profile.tenant,
+        "cloud": cloud_for_url(profile.url),
+        "scopes": [scope_for(profile)],
+        "login_hint": profile.account,
+        "expect_account": profile.account,
+    }
+
+
+def no_sign_in_reason(profile: Profile) -> str:
+    """Why "Sign in again" doesn't apply to a profile, and what to do instead."""
+    if profile.auth == AuthMode.AZCLI:
+        return f"This environment uses the Azure CLI sign-in: run {_login_command(profile)}."
+    return (
+        "This environment signs in with the app's own credentials, so there is nothing to "
+        "sign in again. Check its secret or certificate in Edit."
+    )
+
+
+def sign_in_profile(
+    profile: Profile,
+    *,
+    mode: AuthMode | str | None = None,
+    prompt_callback: PromptCallback | None = None,
+) -> Any:
+    """Sign in again with the profile's own settings (blocks until the user finishes)."""
+    return sign_in(
+        mode or profile.auth, prompt_callback=prompt_callback, **profile_sign_in(profile)
+    )
+
+
+@dataclass(frozen=True)
+class SignInState:
+    """Whether a profile can get a token without asking anyone.
+
+    state: "ok"; "needed" (browser / device-code: sign in again); "cli" (run az login);
+    "app" (an app identity: nothing to sign in, a failure means fixing its credentials);
+    "unknown" (the check itself failed, e.g. offline).
+    """
+
+    state: str
+    message: str
+    username: str | None = None
+
+    @property
+    def needed(self) -> bool:
+        return self.state == "needed"
+
+
+def _login_command(profile: Profile) -> str:
+    return "az login" + (f" --tenant {profile.tenant}" if profile.tenant else "")
+
+
+def signin_state(profile: Profile) -> SignInState:
+    """Check the sign-in from the token cache only: no browser, no code, no Dataverse call.
+    A cached token is used as is; an expired one is refreshed with the saved refresh token."""
+    from azure.core.exceptions import ClientAuthenticationError
+
+    from d365tool.client import _first_line, _network_error
+
+    if profile.auth in APP_MODES:
+        return SignInState(
+            "app",
+            "Signs in with the app's own credentials. If a test fails, fix them in Edit.",
+        )
+    if profile.auth == AuthMode.AZCLI:
+        from azure import identity
+
+        cred: Any = identity.AzureCliCredential(
+            **({"tenant_id": profile.tenant} if profile.tenant else {})
+        )
+        who = None
+    else:
+        client_id = profile.client_id or DEFAULT_PUBLIC_CLIENT_ID
+        record = load_auth_record(client_id, profile.account)
+        if record is None:
+            who = f" as {profile.account}" if profile.account else ""
+            return SignInState("needed", f"Not signed in{who} on this computer.", profile.account)
+        who = record.username
+        cred = interactive_credential(
+            profile.auth,
+            client_id=client_id,
+            tenant=profile.tenant,
+            authority=CLOUDS[cloud_for_url(profile.url)]["authority"],
+            record=record,
+            silent_only=True,
+        )
+    try:
+        cred.get_token(scope_for(profile))
+    except ClientAuthenticationError as e:
+        # Includes AuthenticationRequiredError and CredentialUnavailableError.
+        if _network_error(e):
+            return SignInState("unknown", f"Couldn't check the sign-in: {_first_line(e)}", who)
+        if profile.auth == AuthMode.AZCLI:
+            return SignInState(
+                "cli", f"The Azure CLI isn't signed in. Run {_login_command(profile)}."
+            )
+        return SignInState("needed", "The saved sign-in has expired. Sign in again.", who)
+    except Exception as e:  # noqa: BLE001 - every credential library has its own
+        return SignInState("unknown", f"Couldn't check the sign-in: {_first_line(e)}", who)
+    finally:
+        close = getattr(cred, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001
+                pass
+    if profile.auth == AuthMode.AZCLI:
+        return SignInState("ok", "Signed in with the Azure CLI.")
+    return SignInState("ok", f"Signed in as {who}.", who)
+
+
+_TOKEN_ERROR = re.compile(
+    r"TokenError|could not get an access token|no access token|Sign-in failed|"
+    r"AuthenticationRequired|interaction_required|invalid_grant|AADSTS(?:50173|700082|50078|"
+    r"50076|70043|50133)",
+    re.IGNORECASE,
+)
+
+
+def is_token_error(text: Any) -> bool:
+    """Whether an error message says no access token could be had (expired sign-in)."""
+    return bool(text) and bool(_TOKEN_ERROR.search(str(text)))
 
 
 def scope_for(profile: Profile) -> str:

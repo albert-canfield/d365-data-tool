@@ -25,6 +25,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
+from d365tool import auth
 from d365tool.client import DataverseClient, DataverseError
 from d365tool.config import (
     ConfigError,
@@ -85,9 +86,11 @@ def describe_error(e: BaseException) -> str:
     if type(e).__module__.startswith("azure"):
         detail = _auth_detail(e)
         log.warning("sign-in failed: %s", detail, exc_info=e)
+        if wrong := auth.wrong_account_message(detail):
+            return wrong
         return (
-            f"Sign-in failed: {detail}. Sign in again from Connections (Sign in with "
-            "Microsoft); if it keeps failing, restart the app."
+            f"Sign-in failed: {detail}. Use Sign in again on the environment's row in "
+            "Environments; if it keeps failing, restart the app."
         )
     return f"{type(e).__name__}: {e}"
 
@@ -130,6 +133,7 @@ class UI:
         self.templates.env.globals["help_entry"] = fieldhelp.help_for
         self.templates.env.globals["pacing_form"] = pacingform
         self.templates.env.globals["cloud_provider"] = cloud.PROVIDER
+        self.templates.env.tests["token_error"] = auth.is_token_error
         self.running_tasks: Callable[[], int] = lambda: 0
         self.query_tasks = QueryTasks()
         self.resumes = Resumes()
@@ -744,6 +748,7 @@ def create_app(
     from d365tool.ui.runview import RunActions
     from d365tool.ui.schedules import Schedules
     from d365tool.ui.scriptfiles import ScriptsPage
+    from d365tool.ui.signin_again import SignInAgain
     from d365tool.ui.solutions import SolutionsPage
     from d365tool.ui.ssisimport import SsisImport
 
@@ -774,6 +779,7 @@ def create_app(
     routes = [
         *shell.Shell(ui, designer).routes(),
         *onboarding.routes(),
+        *SignInAgain(ui, onboarding.tasks).routes(),
         *connections.routes(),
         Route("/explorer", ui.explorer),
         Route("/explorer/entities", ui.entities, methods=["GET", "POST"]),

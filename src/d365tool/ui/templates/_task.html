@@ -1,4 +1,5 @@
 {% from "_ui.html" import icon %}
+{% from "_signin_offer.html" import signin_offer %}
 {% set label = {'dryrun': 'Dry run', 'plan': 'Dry run before writing', 'run': 'Run', 'apply': 'Reviewed plan, written for real'}[t.kind] %}
 {% if rep and rep.retry_of %}{% set label = 'Failed rows written again' %}{% endif %}
 {% if rep and rep.local_only and t.kind == 'run' %}{% set label = 'Run (local files only)' %}{% endif %}
@@ -14,6 +15,7 @@
   <p class="dry-banner" role="status" data-dry-banner>{{ icon('flask') }} <span><strong>Dry run &mdash; {{ 'nothing was written' if t.done else 'nothing is written' }}.</strong> {{ 'The sources were read and every change simulated' if t.done else 'It reads the sources and simulates every change' }}; the proposed changes go to the review workbook and change files, never to the environment.</span></p>
   {% endif %}
   {% if t.error %}<div class="msg err">{{ t.error }}</div>{% endif %}
+  {% if t.done and ((t.error is token_error) or (rep and rep.errors | select('token_error') | first)) %}{{ signin_offer(t.profile, t.profile_config or (profiles or {}).get(t.profile), 'task', 'task' ~ t.id, rep.run_id if rep else '') }}{% endif %}
   {% if stats and (not t.done or stats.nodes) %}{% with sid = 'task-' ~ t.id, poll = '/jobs/task/' ~ t.id ~ '/stats', stats_every = none if t.done else '1s' %}{% include "_run_stats.html" %}{% endwith %}{% endif %}
   {% if not t.done or not rep %}
   <details class="runlog" aria-live="off"{% if t.done %} open{% endif %}><summary>Log <small class="muted">last {{ events | length }} lines</small></summary>

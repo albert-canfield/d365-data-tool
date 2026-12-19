@@ -11,8 +11,9 @@
 {% set p = profiles.get(editing) %}
 {% call page_header('Edit ' ~ editing, 'Change how the tool reaches this environment. Secrets stay in the system keychain.') %}
   {% if p %}{% with n = editing, i = 'edit', next = '/connections/' ~ editing ~ '/edit' %}{% include "_writes_switch.html" %}{% endwith %}{% endif %}
-  <button type="button" class="btn secondary" hx-post="/connections/{{ editing | urlencode }}/test" hx-target="#edit-test" hx-swap="innerHTML">{{ icon('refresh') }} Test connection</button>
+  <span id="sa-edit" class="signin-action"><button type="button" class="btn secondary" hx-post="/connections/{{ editing | urlencode }}/test" hx-target="#edit-test" hx-swap="innerHTML">{{ icon('refresh') }} Test connection</button></span>
 {% endcall %}
+{% if p %}<p class="signin-line" id="ss-edit" hx-get="/connections/{{ editing | urlencode }}/signin-state?view=edit&amp;i=edit" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><small class="muted">Checking the sign-in&hellip;</small></p>{% endif %}
 <div id="edit-test" aria-live="polite"></div>
 {% else %}
 {% call page_header('Add an environment', 'Enter the details yourself. For Dataverse, signing in with Microsoft finds your environments for you.') %}

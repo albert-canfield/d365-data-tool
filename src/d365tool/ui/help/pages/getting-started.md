@@ -37,6 +37,19 @@ Calls then run as you, under your Dataverse security roles. The sign-in modes an
 
 Secrets (client secrets, certificate passwords) are kept in the system keychain and referenced as `keychain:<service>/<name>`. They are never written to files.
 
+### When a sign-in expires {#sign-in-again}
+
+A saved browser or device-code sign-in renews itself quietly, but your organisation can end it (a password change, a sign-in policy, a long time unused). The **Environments** page checks each environment's sign-in from the saved sign-in alone, without opening a browser or calling the environment:
+
+- **signed in**: requests can get a token; **Test** checks the connection itself.
+- **sign-in needed**: the saved sign-in has expired or is missing. The row's **Test** button becomes **Sign in again**, which signs in with that environment's own account, tenant, app and cloud; there is nothing to choose. Your browser opens on the Microsoft sign-in page (or choose **Sign in with a code instead**). When it is done the row shows **signed in** and **Test** again. The sign-in must be the environment's own account in its own tenant: if the browser picks another (for example one it remembers from another organisation), nothing is saved and the page says which account to choose; use **Use another account** on the Microsoft page. Run as never takes part in signing in: you sign in as the environment's account, and requests then act as the Run as user.
+- **az login needed**: an `azcli` environment whose Azure CLI sign-in has ended. Run `az login` (with `--tenant` if the environment names one) in a terminal.
+- **no sign-in needed**: an app identity (client secret, certificate, managed or workload identity). Nothing to sign in again: if a test fails, fix the secret or certificate in **Edit**.
+
+A run that stops because no access token could be had (`TokenError`, "no access token") shows **Sign in again** on its run page and on its task card. Sign in, then **Resume from checkpoint**: finished parts are skipped and committed write batches aren't sent again.
+
+From a terminal, `d365 auth login --profile NAME` does the same: it signs in with the profile's own settings, or says so if the saved sign-in still works (`--force` signs in anyway, `--code` uses a code instead of the browser).
+
 ## Add an environment {#add-environment}
 
 An **environment** (called a *profile* on the command line) is a saved connection: its URL, how to sign in, and whether writes are allowed. Open **Environments** in the navigation to add, test or remove them. Each one can be tagged with a type (Production, UAT, Sandbox, Developer or Trial), shown as a badge so you always know where you are.

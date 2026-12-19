@@ -1,0 +1,22 @@
+{% from "_ui.html" import icon %}
+{# One environment's sign-in state (lazy, from the token cache), with its Test or Sign in
+   again button swapped into #sa-<i>. view: "row" (Environments list) or "edit". #}
+{% macro test_button(n, i, view) -%}
+{% if view == 'edit' %}<button type="button" class="btn secondary" hx-post="/connections/{{ n | urlencode }}/test" hx-target="#edit-test" hx-swap="innerHTML">{{ icon('refresh') }} Test connection</button>
+{%- else %}<button class="secondary small" hx-post="/connections/{{ n | urlencode }}/test" hx-target="#test-{{ i }}" hx-swap="innerHTML">{{ icon('refresh') }} Test</button>{% endif %}
+{%- endmacro %}
+{% macro signin_button(n, i, view, p) -%}
+{% set tip = 'Sign in as ' ~ p.account if p.account else 'Sign in to ' ~ n %}{% if p.impersonate %}{% set tip = tip ~ '; requests then act as ' ~ p.impersonate.label ~ ' (Run as)' %}{% endif %}
+<button type="button" class="secondary signin-again{{ ' small' if view != 'edit' }}" hx-post="/connections/{{ n | urlencode }}/signin" hx-vals='{"view": "{{ view }}", "i": "{{ i }}"}' hx-target="{{ '#edit-test' if view == 'edit' else '#test-' ~ i }}" hx-swap="innerHTML" title="{{ tip }}">{{ icon('user') }} Sign in again</button>
+{%- endmacro %}
+{% if error %}<small class="muted">{{ error }}</small>
+{% else %}{% set st = s.state %}
+<span class="signin-state st-{{ st }}">
+{%- if st == 'ok' %}<span class="badge ok" title="{{ s.message }}{{ ' Requests act as ' ~ p.impersonate.label ~ ' (Run as).' if p.impersonate }}">{{ icon('check') }} signed in</span>
+{%- elif st == 'needed' %}<span class="badge bad" title="{{ s.message }}">{{ icon('alert') }} sign-in needed</span>{% if view == 'edit' %} <small class="muted">{{ s.message }}</small>{% endif %}
+{%- elif st == 'cli' %}<span class="badge on" title="{{ s.message }}">{{ icon('terminal') }} az login needed</span>{% if view == 'edit' %} <small class="muted">{{ s.message }}</small>{% endif %}
+{%- elif st == 'app' %}{% if last and not last.ok %}<small class="err-text" title="{{ last.message }}">Fix its credentials in Edit</small>{% else %}<small class="muted" title="{{ s.message }}">no sign-in needed</small>{% endif %}
+{%- else %}<small class="muted" title="{{ s.message }}">couldn&rsquo;t check</small>{% endif -%}
+</span>
+<span id="sa-{{ i }}" class="signin-action" hx-swap-oob="true">{{ signin_button(n, i, view, p) if s.needed else test_button(n, i, view) }}</span>
+{% endif %}
