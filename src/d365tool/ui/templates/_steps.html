@@ -19,26 +19,27 @@
   <li class="step st-{{ s.state }}{{ ' is-next' if s.next }}{{ ' is-here' if s.here }}" data-step="{{ s.key }}" data-state="{{ s.state }}"{% if s.next %} aria-current="step"{% endif %}>
     <div class="step-head">
       <span class="step-n" aria-hidden="true">{{ s.n }}</span>
-      <strong class="step-title">{{ s.title }}</strong>
+      <strong class="step-title" title="{{ s.line }}">{{ s.title }}</strong>
       <span class="badge {{ special.get(s.badge, cls.get(s.state, '')) }}" data-badge>{% if s.state == 'running' %}<span class="spinner" aria-hidden="true"></span>{% elif s.state == 'ok' %}{{ icon('check') }}{% elif s.state == 'failed' %}{{ icon('x-circle') }}{% elif s.state in ('warn', 'stale') %}{{ icon('alert') }}{% endif %}{{ s.badge }}</span>
       {% if s.next %}<span class="step-next" data-next>{{ icon('arrow-right') }} next</span>{% endif %}
       {% if s.here %}<span class="step-here">this run</span>{% endif %}
+      {% if s.notes %}<span class="step-info" tabindex="0" title="{{ s.notes | join(' ') }}" aria-hidden="true">{{ icon('info') }}</span>{% endif %}
     </div>
-    <p class="step-line" title="{{ s.line }}">{{ s.line }}</p>
+    <p class="step-line sr-only">{{ s.line }}</p>
     <div class="step-foot">
-    <p class="step-status">{% if s.run_id and s.key != 'revert' %}<a href="/runs/{{ s.run_id }}?{{ pq }}">{{ s.status }}</a>{% else %}{{ s.status }}{% endif %}</p>
+    <p class="step-status" title="{{ s.status }}">{% if s.run_id and s.key != 'revert' %}<a href="/runs/{{ s.run_id }}?{{ pq }}">{{ s.status }}</a>{% else %}{{ s.status }}{% endif %}</p>
     <div class="step-acts">
     {% if s.key == 'validate' %}
       {% if mode == 'page' %}
       <button type="button" class="{{ '' if s.next else 'secondary ' }}small" hx-post="{{ base }}/validate?{{ q }}" hx-target="#problems">{{ icon('shield') }} Validate</button>
-      {% if fx.folder is not none %}<button type="button" class="ghost small" hx-get="/jobs/folders/check?folder={{ fx.folder | urlencode }}" hx-target="#problems" title="Compare the environments every job and flow of this folder names">{{ icon('server') }} Check environments</button>{% endif %}
+      {% if fx.folder is not none %}<button type="button" class="ghost small" hx-get="/jobs/folders/check?folder={{ fx.folder | urlencode }}" hx-target="#problems" title="Check environments: compare the environments every job and flow of this folder names">{{ icon('server') }}<span class="lbl"> Check environments</span></button>{% endif %}
       {% endif %}
     {% elif s.key == 'dryrun' %}
       {% if mode == 'page' %}
       {% if flow %}<button type="submit" form="run-form" name="dry" value="1" class="{{ '' if s.next else 'secondary ' }}small">{{ icon('flask') }} Dry run</button>
       {% else %}<button type="button" class="{{ '' if s.next else 'secondary ' }}small" hx-post="/jobs/dryrun?{{ q }}" hx-target="#out">{{ icon('flask') }} Dry run</button>{% endif %}
       {% endif %}
-      {% if fx.dry and fx.dry.info.review and g.profile %}<a class="btn ghost small" href="/runs/{{ fx.dry.id }}/review?{{ pq }}" download>{{ icon('download') }} Review workbook</a>{% endif %}
+      {% if fx.dry and fx.dry.info.review and g.profile %}<a class="btn ghost small" href="/runs/{{ fx.dry.id }}/review?{{ pq }}" download title="Download the review workbook of dry run {{ fx.dry.id }}">{{ icon('download') }}<span class="lbl"> Review workbook</span></a>{% endif %}
     {% elif s.key == 'run' %}
       {% if mode == 'page' %}
       {% if fx.apply and fx.apply.run %}
@@ -56,7 +57,7 @@
     {% if mode == 'run' and s.key == 'validate' %}<a class="btn ghost small" href="{{ base }}/edit?{{ q }}">{{ icon('pencil') }} Open the {{ g.kind }}</a>{% endif %}
     </div>
     </div>
-    {% for n in s.notes %}<p class="step-note">{{ n }}</p>{% endfor %}
+    {% for n in s.notes %}<p class="step-note sr-only">{{ n }}</p>{% endfor %}
   </li>
   {% endfor %}
   </ol>

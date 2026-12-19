@@ -397,7 +397,7 @@
 
   /* welcome steps follow the step shown in the flow */
   document.addEventListener("htmx:afterSwap", function () {
-    var steps = document.getElementById("steps");
+    var steps = document.querySelector("ol.wsteps");
     if (!steps) return;
     var shown = document.querySelector("#flow [data-step]");
     var n = shown ? parseInt(shown.dataset.step, 10) : 1;
