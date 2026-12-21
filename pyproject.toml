@@ -1,6 +1,6 @@
 [project]
 name = "d365-data-tool"
-version = "0.5.13"
+version = "0.5.14"
 description = "D365 Data Tools: open-source data loads, queries and jobs for Microsoft Dynamics 365 & Dataverse, on Mac, Windows and Linux."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
