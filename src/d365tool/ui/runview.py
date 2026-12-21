@@ -423,6 +423,83 @@ def output_file(store: Store, run_id: int, index: int) -> Path | None:
     return path if path.is_file() else None
 
 
+def report_files(
+    report: dict[str, Any], url: str | None, task: str | None = None
+) -> list[dict[str, Any]]:
+    """Every file a job run left, as its report names them: the review workbook, the change
+    files (rejected rows, rows changed since review) and what its file destinations wrote (a
+    dry run's: the '(dry run)' copy, else the preview in the run folder). `url`: the run's
+    page (`/runs/<id>`) the download links hang off, None for no links. Each file: `task`,
+    `kind`, `badge`, `label`, `rows`, `path` (to show in the folder) and `url` (add
+    `profile=`)."""
+    dry = bool(report.get("dry_run"))
+    out: list[dict[str, Any]] = []
+
+    def add(kind: str, badge: str, label: str, link: str, path: str, rows: Any = None) -> None:
+        out.append(
+            {"task": task, "kind": kind, "badge": badge, "label": label, "rows": rows,
+             "path": path, "url": f"{url}/{link}" if url else None}
+        )  # fmt: skip
+
+    review = report.get("review_copy") or report.get("review_file")
+    if review:
+        add("review workbook", "dry" if dry else "", "Review workbook", "review", review)
+    for d in _dests(report):
+        i, label = d.get("index"), d.get("label") or d.get("target") or ""
+        if d.get("change_file"):
+            kind, badge = ("proposed changes", "dry") if dry else ("changes sent", "ok")
+            add(kind, badge, label, f"changes/{i}", d["change_file"], d.get("change_rows"))
+        if d.get("rejected_file"):
+            add("rejected", "bad", label, f"changes/{i}?kind=rejected", d["rejected_file"],
+                d.get("rejected_rows"))  # fmt: skip
+        if d.get("changed_file"):
+            add("changed since review", "bad", label, f"changes/{i}?kind=changed",
+                d["changed_file"], d.get("changed_since_review"))  # fmt: skip
+        if d.get("output_file"):
+            preview = bool(d.get("output_preview"))
+            rows = sum((d.get("counts") or {}).values()) if preview else d.get("written")
+            add("dry-run file" if preview else "file", "dry" if preview else "", label,
+                f"output/{i}", d.get("dry_run_copy") or d["output_file"], rows)  # fmt: skip
+    return out
+
+
+def flow_files(store: Store, report: Any) -> list[dict[str, Any]]:
+    """Every file a flow run left: its review workbook, then each job task's files
+    (`report_files`) in the order they ran. `report`: the flow report (a `FlowReport` or its
+    JSON). A job run is read from the folder the flow recorded; its files get download links
+    only when `store` has that run (a task may run on another profile's store)."""
+    get = report.get if isinstance(report, dict) else lambda k: getattr(report, k, None)
+    out: list[dict[str, Any]] = []
+    run_id = get("run_id")
+    if get("review_file"):
+        out.append(
+            {"task": None, "kind": "review workbook", "badge": "dry" if get("dry_run") else "",
+             "label": "Review workbook (every job task)", "rows": None,
+             "path": get("review_file"),
+             "url": f"/runs/{run_id}/review" if isinstance(run_id, int) else None}
+        )  # fmt: skip
+    logs = list(get("job_logs") or [])
+    if not logs:
+        # Flow runs from before `job_logs`: the job runs of each task, in this store.
+        for path, t in (get("tasks") or {}).items():
+            runs = t.get("job_runs") if isinstance(t, dict) else getattr(t, "job_runs", None)
+            for rid in runs or []:
+                run = store.get_run(int(rid))
+                folder = run_folder(store, run) if run and run["kind"] == "job" else None
+                if folder is not None:
+                    logs.append({"task": path, "run_id": int(rid), "log_dir": str(folder)})
+    for j in logs:
+        rep = _report(j.get("log_dir"))
+        if rep is None:
+            continue
+        rid, url = j.get("run_id"), None
+        run = store.get_run(int(rid)) if isinstance(rid, int) else None
+        if run and run["kind"] == "job" and run_folder(store, run) == Path(j["log_dir"]):
+            url = f"/runs/{rid}"
+        out += report_files(rep, url, j.get("task"))
+    return out
+
+
 ACCOUNT_COLS = ("input", "filtered", "written", "unchanged", "skipped", "rejected", "not_sent")
 
 
@@ -526,6 +603,7 @@ def detail_context(
     usage: list[dict[str, Any]] = []
     tasks: list[dict[str, Any]] = []
     entries: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
     if run["kind"] == "job":
         # A report of a run still going (status running) has only the checks done so far.
         if report is not None and report.get("status") != "running":
@@ -537,6 +615,7 @@ def detail_context(
     elif run["kind"] == "flow" and report is not None:
         for path, t in (report.get("tasks") or {}).items():
             tasks.append({"path": path, **t, "badge": BADGE.get(_flow_status(t.get("status")), "")})
+        files = flow_files(store, report)
     elif run["kind"] == "orchestration":
         for name, o in (detail.get("results") or {}).items():
             entries.append({"name": name, **o, "badge": BADGE.get(o.get("status") or "", "")})
@@ -552,6 +631,7 @@ def detail_context(
         reconciled=reconciled_flag(report, detail) if run["kind"] == "job" else None,
         stored_differently=stored_differently(report) if run["kind"] == "job" else 0,
         flow_tasks=tasks,
+        run_files=files,
         entries=entries,
         checks_failed=sum(1 for c in checks if not c.get("passed")),
     )

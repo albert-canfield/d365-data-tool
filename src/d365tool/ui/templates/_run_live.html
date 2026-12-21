@@ -153,6 +153,10 @@
 </div>
 {% endif %}
 
+{% if run_files %}
+<div class="card">{% with files = run_files, files_h = 'h2' %}{% include "_run_files.html" %}{% endwith %}</div>
+{% endif %}
+
 {% if entries %}
 <div class="card">
   <h2 class="flush">Jobs and flows</h2>

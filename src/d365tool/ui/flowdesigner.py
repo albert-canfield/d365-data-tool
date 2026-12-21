@@ -65,7 +65,7 @@ from d365tool.oscompat import is_dataless, request_download
 from d365tool.ui import flowdag, safesteps
 from d365tool.ui.cloud import ensure_editable, off_loop
 from d365tool.ui.forms import FormErrors, describe, parse
-from d365tool.ui.runview import review_context
+from d365tool.ui.runview import flow_files, review_context
 from d365tool.ui.tasks import LOG_LINES, control_state, stats_view, tee_events
 from d365tool.ui.workspace import JOB_SUFFIXES, PathError
 
@@ -1288,9 +1288,25 @@ class FlowDesigner:
         resp = self.ui.render(
             request, "_flow_task.html", t=t, rep=rep, events=t.events[-LOG_LINES:],
             stats=stats_view(t.stats, None, t.done), review=review, review_url=review_url,
+            files=self._files(t),
         )  # fmt: skip
         resp.headers["HX-Trigger"] = safesteps.CHANGED
         return resp
+
+    @staticmethod
+    def _files(t: FlowTask) -> list[dict[str, Any]]:
+        """The files a finished flow run left (`runview.flow_files`); none for a run
+        without a profile (its job runs aren't in a store)."""
+        if t.report is None or not t.done or not t.profile:
+            return []
+        from d365tool.store import open_store
+
+        try:
+            with open_store(t.profile) as store:
+                return flow_files(store, t.report)
+        except Exception:  # noqa: BLE001 - the list is extra; the card still renders
+            log.exception("files of flow run %s", t.run_id)
+            return []
 
     def _task_of(self, request: Request) -> FlowTask:
         t = self.tasks.get(request.path_params["task_id"])

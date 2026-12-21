@@ -1,0 +1,21 @@
+{% from "_ui.html" import icon %}
+{# Every file a run left (`runview.flow_files` / `job_files`), one row each: the task that
+   wrote it, a download link and, in the desktop app, Show in the folder. Needs files and
+   profile; files_h: the heading tag (h2 on the run page, h3 in a run card). #}
+{% set fq = 'profile=' ~ (profile | urlencode) %}
+{% set fh = files_h or 'h2' %}
+<{{ fh }} class="flush">Files <small class="muted">{{ files | length }} written by this run</small></{{ fh }}>
+<div class="tablewrap"><table class="runfiles" data-sortable>
+  <thead><tr><th>Task</th><th>File</th><th>Kind</th><th class="num">Rows</th><th>Where</th><th><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>{% for f in files %}<tr>
+    <td>{% if f.task %}<code>{{ f.task }}</code>{% else %}<span class="muted">flow</span>{% endif %}</td>
+    <td>{{ f.label }}</td>
+    <td class="nowrap"><span class="badge {{ f.badge }}">{{ f.kind }}</span></td>
+    <td class="num">{{ '' if f.rows is none else f.rows }}</td>
+    <td><code>{{ f.path }}</code></td>
+    <td class="nowrap">
+      {% if f.url %}<a class="btn ghost small" href="{{ f.url }}{{ '&' if '?' in f.url else '?' }}{{ fq }}" download title="Download">{{ icon('download') }} Download</a>{% endif %}
+      {% if f.path %}<button type="button" class="btn ghost small" data-reveal="{{ f.path }}" data-desktop-only hidden title="Show the file in Finder or Explorer">{{ icon('external') }} Show in folder</button>{% endif %}
+    </td>
+  </tr>{% endfor %}</tbody>
+</table></div>

@@ -25,6 +25,7 @@
           <td class="num">{{ r.attempts or '' }}</td><td>{{ r.message }}{% for j in r.job_runs %} <a href="/runs/{{ j }}{{ '?profile=' ~ (t.profile | urlencode) if t.profile }}">job run {{ j }}</a>{% endfor %}</td></tr>
       {% endfor %}</tbody>
     </table></div>
+    {% if files %}{% with profile = t.profile, files_h = 'h3' %}{% include "_run_files.html" %}{% endwith %}{% endif %}
     {% if review %}{% include "_review.html" %}{% endif %}
     {% if t.dry_run and rep.status == 'succeeded' and not rep.local_only %}
       {% if t.reason == 'read_only' or rep.dry_reason == 'read_only' %}
