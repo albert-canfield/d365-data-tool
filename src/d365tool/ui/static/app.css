@@ -260,6 +260,8 @@ form.htmx-request, div.htmx-request, section.htmx-request { opacity: .7; transit
 .switch.writes { --on: var(--err-fg); }
 .switch.writes[aria-checked=true] { color: var(--err-fg); font-weight: 650; }
 .switch:disabled { opacity: .55; }
+.sched-switch { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
+tr.sched-off > td:not(.actions) { color: var(--fg-2); }
 .switch.htmx-request { color: inherit !important; }
 .switch.htmx-request::after { display: none; }
 

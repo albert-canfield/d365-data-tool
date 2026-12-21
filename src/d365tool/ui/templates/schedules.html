@@ -7,16 +7,16 @@
 {% elif mode == 'install' %}{% set crumbs = [('Schedules', '/schedules'), (s.name, '/schedules/' ~ (s.name | urlencode) ~ '/edit'), ('Install', None)] %}
 {% else %}{% set crumbs = [('Schedules', None)] %}{% endif %}
 
-{% macro kind_badge(kind) -%}
-<span class="badge sched-kind">{{ icon('workflow' if kind == 'flow' else 'file') }}{{ kind }}</span>
-{%- endmacro %}
+{% from "_sched_macros.html" import kind_badge %}
 
 {% block body %}
 {% if mode == 'form' %}
 {% set v = v %}
 <div class="page form sched-form">
 <a class="back" href="/schedules">{{ icon('arrow-right') }} Schedules</a>
-{% call page_header('Edit ' ~ editing if editing else 'New schedule', 'Run jobs and flows on a timetable with the operating system scheduler, even when this window is closed.') %}{% endcall %}
+{% call page_header('Edit ' ~ editing if editing else 'New schedule', 'Run jobs and flows on a timetable with the operating system scheduler, even when this window is closed.') %}
+  {% if sw %}{% with s = sw, on = sw_on, view = 'switch' %}{% include "_sched_switch.html" %}{% endwith %}{% endif %}
+{% endcall %}
 {% if error %}<div class="msg err" role="alert">{{ error }}</div>{% endif %}
 <form method="post" action="{{ '/schedules/' ~ (editing | urlencode) ~ '/edit' if editing else '/schedules/new' }}" class="card form-card" data-cond data-cron-builder>
   <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -150,7 +150,7 @@
   </fieldset>
 
   <div class="form-actions">
-    <span class="note">Saving does not install. You see exactly what is installed first.</span>
+    <span class="note">Saving keeps the on/off state. A new schedule starts off until you turn it on.</span>
     <a class="btn ghost" href="/schedules">Cancel</a>
     <button type="submit" class="secondary" name="action" value="save">Save</button>
     <button type="submit" name="action" value="install">{{ icon('arrow-right') }} Save and review install</button>
@@ -253,50 +253,14 @@
   <span class="muted">{{ rows | length }} schedule{{ '' if rows | length == 1 else 's' }} <span id="sched-count"></span></span>
 </div>
 <div class="tablewrap"><table id="sched-table" class="responsive sched-table" data-sortable>
-  <thead><tr><th>Schedule</th><th>Runs</th><th>When</th><th>Next run</th><th>Environment</th><th>Notify</th><th>Unattended</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+  <thead><tr><th>Schedule</th><th>State</th><th>Runs</th><th>When</th><th>Next run</th><th>Last success</th><th>Environment</th><th>Notify</th><th>Unattended</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
   <tbody>
-  {% for r in rows %}{% set s = r.s %}{% set n = s.name | urlencode %}
-  <tr id="sched-{{ loop.index }}">
-    <td data-sort="{{ s.name }}"><a href="/schedules/{{ n }}/edit"><strong>{{ s.name }}</strong></a><br>
-      {% if r.installed %}<span class="badge ok">{{ icon('check') }} installed</span>
-      {% elif r.installed is none %}<span class="badge" title="Could not ask the OS scheduler">unknown</span>
-      {% else %}<span class="badge">not installed</span>{% endif %}</td>
-    <td data-label="Runs"><ul class="sched-targets">
-      {% for t in r.targets %}<li>{{ kind_badge(t.kind) }}
-        {% if t.ref %}<a href="/jobs/edit?job={{ t.ref | urlencode }}" title="{{ t.path }}">{{ t.name }}</a>{% else %}<span title="{{ t.path }}">{{ t.name }}</span>{% endif %}
-        {% if t.missing %}<span class="badge bad">missing</span>{% endif %}</li>{% endfor %}
-    </ul></td>
-    <td data-label="When" data-sort="{{ s.cron }}">{{ r.human }}<br><code class="muted">{{ s.cron }}</code></td>
-    <td class="nowrap" data-label="Next run" data-sort="{{ r.next.timestamp() if r.next else 0 }}">{% if r.next %}{{ r.next.strftime('%a %d %b, %H:%M') }}{% if not r.installed %}<br><small class="muted">once installed</small>{% endif %}{% else %}<span class="muted">never</span>{% endif %}</td>
-    <td data-label="Environment">{{ s.profile or '' }}{% if s.env %}{% if s.profile %}<br>{% endif %}<span class="muted">params:</span> {{ s.env }}{% endif %}{% if not s.profile and not s.env %}<span class="muted">from jobs</span>{% endif %}</td>
-    <td data-label="Notify">{% if s.notify %}{{ 'every run' if s.notify.on | length > 1 else 'on ' ~ s.notify.on[0] }}
-      <br><small class="muted">{{ (['webhook'] if s.notify.webhook else []) | join('') }}{{ ' + ' if s.notify.webhook and s.notify.email }}{{ 'email' if s.notify.email }}</small>{% else %}<span class="muted">off</span>{% endif %}</td>
-    <td data-label="Unattended" data-sort="{{ r.ready }}"><a href="#ready-{{ loop.index }}" class="badge {{ {'ok': 'ok', 'warn': 'warn', 'bad': 'bad'}[r.ready] }}">{{ {'ok': 'ready', 'warn': 'check', 'bad': 'blocked'}[r.ready] }}</a>
-      {% if r.s.unattended or r.s.wake %}<br><small class="muted">{{ 'signed out' if r.s.unattended }}{{ ' + ' if r.s.unattended and r.s.wake }}{{ 'wake' if r.s.wake }}</small>{% endif %}</td>
-    <td class="actions">
-      <button class="secondary small" hx-post="/schedules/{{ n }}/run" hx-target="#act-{{ loop.index }}">{{ icon('play') }} Run now</button>
-      <a class="btn ghost small" href="/schedules/{{ n }}/edit">{{ icon('pencil') }} Edit</a>
-      <details class="menu overflow">
-        <summary class="btn ghost small icon-only" aria-label="More actions for {{ s.name }}" title="More actions">{{ icon('more') }}</summary>
-        <div class="menu-list align-right" role="menu">
-          <a role="menuitem" href="/schedules/{{ n }}/install">{{ icon('check') }} {{ 'Reinstall' if r.installed else 'Install' }}&hellip;</a>
-          {% if r.installed %}
-          <form method="post" action="/schedules/{{ n }}/uninstall"><input type="hidden" name="csrf" value="{{ csrf }}">
-            <button role="menuitem" type="submit">{{ icon('x-circle') }} Uninstall</button></form>
-          {% endif %}
-          <button role="menuitem" hx-get="/schedules/{{ n }}/log" hx-target="#act-{{ loop.index }}">{{ icon('file') }} Show log</button>
-          <div class="menu-sep" role="separator"></div>
-          <button role="menuitem" class="danger" hx-get="/schedules/{{ n }}/confirm-delete" hx-target="#act-{{ loop.index }}">{{ icon('trash') }} Delete</button>
-        </div>
-      </details>
-      <div id="act-{{ loop.index }}" class="sched-act"></div>
-    </td>
-  </tr>
+  {% for r in rows %}{% include "_sched_row.html" %}
   {% endfor %}
   </tbody>
 </table></div>
 {% else %}
-  {% call empty('clock', 'No schedules yet', 'A schedule runs jobs and flows at set times through ' ~ os_label ~ ', even when this window is closed. You review exactly what is installed first.') %}
+  {% call empty('clock', 'No schedules yet', 'A schedule runs jobs and flows at set times through ' ~ os_label ~ ', even when this window is closed. Each one has an on/off switch, so you can pause and resume it without losing its settings.') %}
     <a class="btn" href="/schedules/new">{{ icon('plus') }} New schedule</a>
   {% endcall %}
 {% endif %}
@@ -305,8 +269,8 @@
 <div class="section-head"><h2>Ready to run unattended?</h2></div>
 <div class="sched-ready-grid">
 {% for r in rows %}
-<section class="card sched-ready" id="ready-{{ loop.index }}" aria-labelledby="ready-h-{{ loop.index }}">
-  <div class="card-head"><h2 id="ready-h-{{ loop.index }}">{{ r.s.name }}</h2>
+<section class="card sched-ready" id="ready-{{ r.s.name }}" aria-labelledby="ready-h-{{ r.s.name }}">
+  <div class="card-head"><h2 id="ready-h-{{ r.s.name }}">{{ r.s.name }}</h2>
     <span class="badge {{ {'ok': 'ok', 'warn': 'warn', 'bad': 'bad'}[r.ready] }}">{{ {'ok': 'ready', 'warn': 'needs attention', 'bad': 'blocked'}[r.ready] }}</span></div>
   {% with checks = r.checks %}{% include "_sched_ready.html" %}{% endwith %}
 </section>

@@ -115,7 +115,7 @@ def test_save_without_installing(client, folder, fake_os):
     assert spec.env == "uat" and spec.profile == "dev" and spec.notify is None
     assert fake_os.writes() == []
     page = client.get("/schedules")
-    assert "nightly" in page.text and "not installed" in page.text
+    assert "nightly" in page.text and 'aria-checked="false"' in page.text
     assert "Every day at 02:30" in page.text and "contoso-nightly" in page.text
 
 
@@ -131,7 +131,7 @@ def test_review_then_install(client, folder, fake_os):
     assert done.status_code == 303
     assert "# d365tool:nightly" in fake_os.crontab and "--env uat" in fake_os.crontab
     page = client.get("/schedules")
-    assert "installed" in page.text and "not installed" not in page.text
+    assert 'aria-checked="true"' in page.text
 
 
 def test_macos_preview_and_install(client, folder, fake_os, monkeypatch, tmp_path):
@@ -355,3 +355,80 @@ def test_list_shows_readiness_checklist(client, folder, cert_profile):
         assert f'data-check="{key}"' in page
     assert "Needs your signed-in session" in page and "Works without you signed in" in page
     assert "needs attention" in page and "None yet" in page
+
+
+def toggle(client, state, name="nightly", view="row"):
+    return client.post(f"/schedules/{name}/toggle", data={"state": state, "view": view}, headers=HX)
+
+
+def test_new_schedule_starts_off_and_toggle_installs(client, folder, fake_os):
+    add(client)
+    assert load_spec("nightly").enabled is False
+    page = client.get("/schedules").text
+    assert 'role="switch"' in page and 'aria-checked="false"' in page
+    assert "paused" in page
+    r = toggle(client, "on")
+    assert r.status_code == 200 and 'aria-checked="true"' in r.text and "<tr" in r.text
+    assert "# d365tool:nightly" in fake_os.crontab
+    assert load_spec("nightly").enabled is True
+
+
+def test_toggle_off_keeps_definition_and_unschedules(client, folder, fake_os):
+    add(client, cron="0 20 * * 6")
+    toggle(client, "on")
+    assert "d365tool:nightly" in fake_os.crontab
+    r = toggle(client, "off")
+    assert r.status_code == 200 and 'aria-checked="false"' in r.text
+    assert "d365tool:nightly" not in fake_os.crontab
+    spec = load_spec("nightly")
+    assert spec.enabled is False and spec.cron == "0 20 * * 6" and len(spec.jobs) == 2
+    assert [s.name for s in list_specs()] == ["nightly"]
+
+
+def test_state_survives_reload(client, folder, fake_os):
+    add(client, cron="0 20 * * 6")
+    toggle(client, "on")
+    page = client.get("/schedules").text
+    assert 'aria-checked="true"' in page and ">On<" in page
+    assert "20:00" in page and "paused" not in page
+    toggle(client, "off")
+    page = client.get("/schedules").text
+    assert 'aria-checked="false"' in page and ">Off<" in page and "paused" in page
+    toggle(client, "on")
+    assert "d365tool:nightly" in fake_os.crontab
+    assert 'aria-checked="true"' in client.get("/schedules").text
+
+
+def test_toggle_switch_view_on_edit_page(client, folder, fake_os):
+    add(client)
+    edit = client.get("/schedules/nightly/edit").text
+    assert 'role="switch"' in edit and 'aria-checked="false"' in edit
+    r = toggle(client, "on", view="switch")
+    assert 'aria-checked="true"' in r.text and "<tr" not in r.text
+    assert 'aria-checked="true"' in client.get("/schedules/nightly/edit").text
+
+
+def test_editing_an_off_schedule_keeps_it_off(client, folder, fake_os):
+    add(client)
+    r = client.post("/schedules/nightly/edit", data=form(cron="0 21 * * 6"), follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/schedules?")
+    assert fake_os.writes() == [] and load_spec("nightly").enabled is False
+
+
+def test_toggle_needs_csrf_and_known_name(client, folder, fake_os):
+    add(client)
+    assert client.post("/schedules/nightly/toggle", data={"state": "on"}).status_code in (400, 403)
+    assert "d365tool:nightly" not in fake_os.crontab
+    assert toggle(client, "on", name="nope").status_code == 404
+
+
+def test_toggle_failure_is_reported_and_state_kept(client, folder, fake_os, monkeypatch):
+    add(client)
+
+    def boom(*a, **k):
+        raise OSError("scheduler unavailable")
+
+    monkeypatch.setattr(inst, "install", boom)
+    r = toggle(client, "on")
+    assert "scheduler unavailable" in r.text and 'aria-checked="false"' in r.text
+    assert load_spec("nightly").enabled is False

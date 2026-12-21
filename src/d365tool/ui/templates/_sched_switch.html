@@ -1,0 +1,10 @@
+{# On/off switch for schedule `s`; `on` is its state, `view` is "row" (swap the table row) or "switch" (swap this block). #}
+{% set view = view if view is defined and view else 'row' %}
+<span class="sched-switch" id="sched-switch-{{ s.name }}">
+  <button type="button" role="switch" class="switch" aria-checked="{{ 'true' if on else 'false' }}"
+    aria-label="{{ s.name }}: {{ 'On. Turn off to pause it.' if on else 'Off. Turn on to resume it.' }}"
+    title="{{ 'Pause this schedule. Its settings and logs are kept.' if on else 'Resume this schedule.' }}"
+    hx-post="/schedules/{{ s.name | urlencode }}/toggle" hx-vals='{{ {"state": "off" if on else "on", "view": view} | tojson }}'
+    {% if view == 'switch' %}hx-target="#sched-switch-{{ s.name }}" hx-swap="outerHTML"{% else %}hx-target="closest tr" hx-swap="outerHTML"{% endif %}><span class="track"></span><span>{{ 'On' if on else 'Off' }}</span></button>
+  {% if err %}<div class="msg err compact" role="alert">{{ err }}</div>{% endif %}
+</span>

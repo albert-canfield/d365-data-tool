@@ -121,6 +121,7 @@ class Schedules:
             Route("/schedules/{name}/edit", self.form_page, methods=["GET", "POST"]),
             Route("/schedules/{name}/install", self.install_page, methods=["GET", "POST"]),
             Route("/schedules/{name}/uninstall", self.uninstall, methods=["POST"]),
+            Route("/schedules/{name}/toggle", self.toggle, methods=["POST"]),
             Route("/schedules/{name}/confirm-delete", self.confirm_delete),
             Route("/schedules/{name}/delete", self.delete, methods=["POST"]),
             Route("/schedules/{name}/run", self.run_now, methods=["POST"]),
@@ -190,25 +191,29 @@ class Schedules:
 
     def _index_rows(self) -> list[dict[str, Any]]:
         by_path = self._by_path()
-        rows = []
-        for s in list_specs():
-            try:
-                nxt: datetime | None = next_runs(s.cron, 1)[0]
-            except (CronError, IndexError):
-                nxt = None
-            checks = readiness(s, self.os_name)
-            rows.append(
-                {
-                    "s": s,
-                    "targets": self._targets(s, by_path),
-                    "human": describe(s.cron),
-                    "next": nxt,
-                    "installed": self._installed(s.name),
-                    "checks": checks,
-                    "ready": overall(checks),
-                }
-            )
-        return rows
+        return [self._row(s, by_path) for s in list_specs()]
+
+    def _row(self, s: ScheduleSpec, by_path: dict[str, JobEntry]) -> dict[str, Any]:
+        installed = self._installed(s.name)
+        # The OS scheduler is the truth for "on"; the saved flag is used if it can't be asked.
+        on = installed if installed is not None else s.enabled
+        try:
+            nxt: datetime | None = next_runs(s.cron, 1)[0] if on else None
+        except (CronError, IndexError):
+            nxt = None
+        checks = readiness(s, self.os_name)
+        last = next((c for c in checks if c.key == "last"), None)
+        return {
+            "s": s,
+            "targets": self._targets(s, by_path),
+            "human": describe(s.cron),
+            "on": on,
+            "next": nxt,
+            "installed": installed,
+            "checks": checks,
+            "ready": overall(checks),
+            "last": last.detail if last and last.status == "ok" else None,
+        }
 
     def _form_values(self, spec: ScheduleSpec | None) -> dict[str, Any]:
         if spec is None:
@@ -259,12 +264,18 @@ class Schedules:
         for o in options:
             o["checked"] = o["value"] in selected or o["path"] in selected
         cron = str(values.get("cron") or "")
+        sw_on = None
+        if editing:
+            inst_now = await off_loop(self._installed, editing.name)
+            sw_on = editing.enabled if inst_now is None else inst_now
         return self.ui.render(
             request,
             "schedules.html",
             status=status,
             mode="form",
             editing=editing.name if editing else None,
+            sw=editing,
+            sw_on=sw_on,
             v=values,
             options=options,
             extra=[
@@ -329,7 +340,11 @@ class Schedules:
         if values.get("action") == "install" or installed:
             note = "Saved. Reinstall to apply the changes." if installed else "Saved."
             return _see_other(f"/schedules/{quote(spec.name)}/install?" + urlencode({"msg": note}))
-        note = f"Saved {spec.name}. It is not installed yet."
+        note = (
+            f"Saved {spec.name}. It stays off."
+            if editing
+            else f"Saved {spec.name}. It is off until you turn it on."
+        )
         return _see_other("/schedules?" + urlencode({"msg": note}))
 
     def _build(self, v: dict[str, Any], editing: ScheduleSpec | None) -> ScheduleSpec:
@@ -366,6 +381,7 @@ class Schedules:
             env=env,
             notify=self._notify(v, name, editing),
             created_at=editing.created_at if editing else 0.0,
+            enabled=editing.enabled if editing else False,
             unattended=v.get("unattended") == "1",
             wake=v.get("wake") == "1",
         )
@@ -432,6 +448,8 @@ class Schedules:
             except (OSError, ConfigError, CronError) as e:
                 error = f"Install failed: {e}"
             else:
+                spec.enabled = True
+                save_spec(spec)
                 return _see_other("/schedules?" + urlencode({"msg": f"Installed {spec.name}."}))
         try:
             plan: inst.Plan | None = inst.plan_install(spec, self.os_name, self.exe)
@@ -460,9 +478,48 @@ class Schedules:
             await off_loop(lambda: inst.uninstall(spec.name, os_name=self.os_name, run=self.run))
         except (subprocess.CalledProcessError, OSError) as e:
             return _see_other("/schedules?" + urlencode({"msg": f"Uninstall failed: {e}"}))
+        spec.enabled = False
+        save_spec(spec)
         return _see_other(
             "/schedules?" + urlencode({"msg": f"Uninstalled {spec.name}. Its settings are kept."})
         )
+
+    async def toggle(self, request: Request) -> Response:
+        """Turn a schedule on (install) or off (uninstall); the definition and logs stay."""
+        await self.ui.check_csrf(request)
+        spec = self._spec(request)
+        form = await request.form()
+        want_on = str(form.get("state")) == "on"
+        word = "on" if want_on else "off"
+        error = None
+        try:
+            if want_on:
+                await off_loop(
+                    lambda: inst.install(spec, os_name=self.os_name, exe=self.exe, run=self.run)
+                )
+            else:
+                await off_loop(
+                    lambda: inst.uninstall(spec.name, os_name=self.os_name, run=self.run)
+                )
+        except subprocess.CalledProcessError as e:
+            error = f"Could not turn {spec.name} {word}: {e.stderr or e}"
+        except (OSError, ConfigError, CronError) as e:
+            error = f"Could not turn {spec.name} {word}: {e}"
+        else:
+            spec.enabled = want_on
+            save_spec(spec)
+        if form.get("view") == "switch":
+            on = await off_loop(self._installed, spec.name)
+            return self.ui.render(
+                request,
+                "_sched_switch.html",
+                s=spec,
+                on=spec.enabled if on is None else on,
+                view="switch",
+                err=error,
+            )
+        row = await off_loop(lambda: self._row(spec, self._by_path()))
+        return self.ui.render(request, "_sched_row.html", r=row, err=error)
 
     async def confirm_delete(self, request: Request) -> Response:
         spec = self._spec(request)
