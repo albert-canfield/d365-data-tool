@@ -23,6 +23,7 @@ class ScheduleSpec(BaseModel):
     env: str | None = None  # environment name for flow parameters (`run-all --env`)
     unattended: bool = False  # run while signed out (Windows S4U); see schedule.unattended
     wake: bool = False  # wake the computer for each run (Windows); guidance elsewhere
+    enabled: bool = True  # intent: Off removes the OS entry, On installs it; the spec is kept
     created_at: float = 0.0
 
     def file(self) -> Path:

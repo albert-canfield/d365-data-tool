@@ -1,0 +1,4 @@
+{% from "_ui.html" import icon %}
+{% macro kind_badge(kind) -%}
+<span class="badge sched-kind">{{ icon('workflow' if kind == 'flow' else 'file') }}{{ kind }}</span>
+{%- endmacro %}

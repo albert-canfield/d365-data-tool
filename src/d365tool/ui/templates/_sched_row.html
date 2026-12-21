@@ -1,0 +1,35 @@
+{% from "_ui.html" import icon %}
+{% from "_sched_macros.html" import kind_badge %}
+{% set s = r.s %}{% set n = s.name | urlencode %}{% set k = s.name %}
+<tr id="sched-{{ k }}" class="{{ '' if r.on else 'sched-off' }}">
+  <td data-sort="{{ s.name }}"><a href="/schedules/{{ n }}/edit"><strong>{{ s.name }}</strong></a></td>
+  <td data-label="State" data-sort="{{ 1 if r.on else 0 }}">{% with on = r.on, view = 'row' %}{% include "_sched_switch.html" %}{% endwith %}
+    {% if r.installed is none %}<br><span class="badge" title="Could not ask the OS scheduler">unknown</span>{% endif %}</td>
+  <td data-label="Runs"><ul class="sched-targets">
+    {% for t in r.targets %}<li>{{ kind_badge(t.kind) }}
+      {% if t.ref %}<a href="/jobs/edit?job={{ t.ref | urlencode }}" title="{{ t.path }}">{{ t.name }}</a>{% else %}<span title="{{ t.path }}">{{ t.name }}</span>{% endif %}
+      {% if t.missing %}<span class="badge bad">missing</span>{% endif %}</li>{% endfor %}
+  </ul></td>
+  <td data-label="When" data-sort="{{ s.cron }}">{{ r.human }}<br><code class="muted">{{ s.cron }}</code></td>
+  <td class="nowrap" data-label="Next run" data-sort="{{ r.next.timestamp() if r.next else 0 }}">{% if r.next %}{{ r.next.strftime('%a %d %b, %H:%M') }}{% elif r.on %}<span class="muted">never</span>{% else %}<span class="muted">paused</span>{% endif %}</td>
+  <td class="nowrap" data-label="Last success">{% if r.last %}{{ r.last }}{% else %}<span class="muted">none yet</span>{% endif %}</td>
+  <td data-label="Environment">{{ s.profile or '' }}{% if s.env %}{% if s.profile %}<br>{% endif %}<span class="muted">params:</span> {{ s.env }}{% endif %}{% if not s.profile and not s.env %}<span class="muted">from jobs</span>{% endif %}</td>
+  <td data-label="Notify">{% if s.notify %}{{ 'every run' if s.notify.on | length > 1 else 'on ' ~ s.notify.on[0] }}
+    <br><small class="muted">{{ (['webhook'] if s.notify.webhook else []) | join('') }}{{ ' + ' if s.notify.webhook and s.notify.email }}{{ 'email' if s.notify.email }}</small>{% else %}<span class="muted">off</span>{% endif %}</td>
+  <td data-label="Unattended" data-sort="{{ r.ready }}"><a href="#ready-{{ k }}" class="badge {{ {'ok': 'ok', 'warn': 'warn', 'bad': 'bad'}[r.ready] }}">{{ {'ok': 'ready', 'warn': 'check', 'bad': 'blocked'}[r.ready] }}</a>
+    {% if s.unattended or s.wake %}<br><small class="muted">{{ 'signed out' if s.unattended }}{{ ' + ' if s.unattended and s.wake }}{{ 'wake' if s.wake }}</small>{% endif %}</td>
+  <td class="actions">
+    <button class="secondary small" hx-post="/schedules/{{ n }}/run" hx-target="#act-{{ k }}">{{ icon('play') }} Run now</button>
+    <a class="btn ghost small" href="/schedules/{{ n }}/edit">{{ icon('pencil') }} Edit</a>
+    <button class="ghost small" hx-get="/schedules/{{ n }}/log" hx-target="#act-{{ k }}">{{ icon('file') }} Log</button>
+    <details class="menu overflow">
+      <summary class="btn ghost small icon-only" aria-label="More actions for {{ s.name }}" title="More actions">{{ icon('more') }}</summary>
+      <div class="menu-list align-right" role="menu">
+        <a role="menuitem" href="/schedules/{{ n }}/install">{{ icon('check') }} Review install&hellip;</a>
+        <div class="menu-sep" role="separator"></div>
+        <button role="menuitem" class="danger" hx-get="/schedules/{{ n }}/confirm-delete" hx-target="#act-{{ k }}">{{ icon('trash') }} Delete</button>
+      </div>
+    </details>
+    <div id="act-{{ k }}" class="sched-act"></div>
+  </td>
+</tr>
