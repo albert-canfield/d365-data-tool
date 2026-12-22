@@ -1399,7 +1399,12 @@ class HttpDestination(_Model):
     enabled: bool = True
     from_: str = Field(alias="from")
     when: str | None = None
-    url: str = Field(description="Request URL.")
+    url: str = Field(
+        description=(
+            "Request URL, or `dataverse-env:<schema name>`: the value of that environment "
+            "variable in the job's environment, read when sending (never stored or logged)."
+        )
+    )
     connection: str | None = Field(None, description="Named data connection from connections.yaml")
     auth: HttpAuth | None = Field(
         None, description="OAuth client credentials / refresh token, API key, basic or bearer."

@@ -151,6 +151,16 @@ def connection_headers(dc: Any) -> dict[str, str]:
     return headers
 
 
+ENV_VAR_PREFIX = "dataverse-env:"
+
+
+def redact_url(rows: list[tuple[str, int | None, str | None]], url: str, ref: str) -> None:
+    """Replace a resolved secret URL with its reference in send results' error text."""
+    for i, (res, st, err) in enumerate(rows):
+        if err and url in err:
+            rows[i] = (res, st, err.replace(url, ref))
+
+
 def resolve_target(
     url: str, headers: dict[str, str], connection: str | None = None
 ) -> tuple[str, dict[str, str]]:

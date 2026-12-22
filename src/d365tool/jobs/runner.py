@@ -4544,6 +4544,18 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
             self._commit()
             self.log(f"{dr.label}: would send {total} rows in {requests} requests")
             return
+        target = d
+        if d.url.startswith(httpconn.ENV_VAR_PREFIX):
+            name = d.url[len(httpconn.ENV_VAR_PREFIX) :].strip()
+            try:
+                resolved = await self._environment_variable(name)
+            except DataverseError as e:
+                self._fail(dr, f"{d.url}: {e}", stop=True)
+                return
+            if not resolved:
+                self._fail(dr, f"{d.url}: the environment variable has no value", stop=True)
+                return
+            target = d.model_copy(update={"url": resolved})
         sent = failed = made = done = 0
         first_error: str | None = None
         stop = False
@@ -4553,7 +4565,9 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
                 continue
             if done:
                 await self.gate(f"{nid}/rows:{done}")
-            res = await httpconn.send_http(d, objs(rows), tokens=self.http_tokens)
+            res = await httpconn.send_http(target, objs(rows), tokens=self.http_tokens)
+            if target is not d:
+                httpconn.redact_url(res.rows, target.url, d.url)
             sent += res.sent
             failed += res.failed
             made += res.requests
@@ -4575,6 +4589,25 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
         if failed:
             dr.warnings.append(f"{failed} rows failed (errors: ignore)")
         dr.status = "ok"
+
+    async def _environment_variable(self, schema_name: str) -> str | None:
+        """An environment variable's current value (else its default) in the job's
+        environment; read when it is used and kept in memory only."""
+        safe = schema_name.replace("'", "''")
+        doc = await self.client.get(
+            "environmentvariabledefinitions",
+            params={
+                "$select": "schemaname,defaultvalue",
+                "$filter": f"schemaname eq '{safe}'",
+                "$expand": "environmentvariabledefinition_environmentvariablevalue($select=value)",
+            },
+        )
+        rows = doc.get("value") or []
+        if not rows:
+            raise DataverseError(f"no environment variable named {schema_name!r}")
+        values = rows[0].get("environmentvariabledefinition_environmentvariablevalue") or []
+        current = next((v.get("value") for v in values if v.get("value")), None)
+        return current or rows[0].get("defaultvalue")
 
     def _commit(self) -> None:
         assert self.db is not None

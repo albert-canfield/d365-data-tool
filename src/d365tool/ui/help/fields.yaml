@@ -679,9 +679,9 @@ destination.db.table:
   format: schema.table
   examples: [public.contacts, SALES.CONTACTS]
 destination.http.url:
-  text: Address the rows are sent to.
-  format: A full URL, or a path under the connection's base URL.
-  examples: ['https://api.contoso.com/v1/orders', /orders]
+  text: Address the rows are sent to; dataverse-env:<name> reads it from that environment variable.
+  format: A full URL, a path under the connection's base URL, or dataverse-env:<schema name>.
+  examples: ['https://api.contoso.com/v1/orders', /orders, 'dataverse-env:new_OrderFlowURL']
 destination.http.connection: HTTP data connection with the base URL and sign-in.
 destination.http.method: HTTP method of each request.
 destination.http.headers:

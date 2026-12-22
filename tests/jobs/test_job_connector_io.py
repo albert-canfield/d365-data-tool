@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import respx
-from connfixtures import go, table
+from connfixtures import BASE, go, table
 from openpyxl import Workbook
 
 from d365tool.connectors import parquet, sqlserver
@@ -174,6 +174,81 @@ destinations:
         router.post(API + "import").mock(return_value=httpx.Response(400, text="bad"))
         rep = await go(job, store, client, workdir, tmp_path)
     assert rep.status == "failed" and "HTTP 400" in rep.errors[0]
+
+
+ENV_URL = "https://flows.contoso.com/sync?sig=secret123"
+ENV_JOB = """
+job: resync
+sources:
+  rows: {type: csv, path: in.csv}
+destinations:
+  - type: http
+    name: synced
+    from: rows
+    url: "dataverse-env:new_SyncFlowURL"
+    columns: {id: id}
+    retries: 0
+"""
+
+
+def _env_var(router, value=ENV_URL, default=None):
+    return router.get(BASE + "environmentvariabledefinitions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "value": [
+                    {
+                        "schemaname": "new_SyncFlowURL",
+                        "defaultvalue": default,
+                        "environmentvariabledefinition_environmentvariablevalue": (
+                            [{"value": value}] if value else []
+                        ),
+                    }
+                ]
+            },
+        )
+    )
+
+
+async def test_http_destination_url_from_an_environment_variable(store, client, workdir, tmp_path):
+    (workdir / "in.csv").write_text("id\nA1\nA2\n", encoding="utf-8")
+    posted = []
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        env = _env_var(router)
+        hook = router.post(ENV_URL).mock(
+            side_effect=lambda r: posted.append(json.loads(r.content)) or httpx.Response(200)
+        )
+        # A dry run neither reads the variable nor sends anything.
+        rep = await go(ENV_JOB, store, client, workdir, tmp_path, dry_run=True)
+        assert rep.status == "planned" and env.call_count == 0 and hook.call_count == 0
+        rep = await go(ENV_JOB, store, client, workdir, tmp_path)
+    assert rep.status == "ok", rep.errors
+    assert env.call_count == 1 and posted == [{"id": "A1"}, {"id": "A2"}]
+    assert rep.destinations[0].target == "dataverse-env:new_SyncFlowURL"
+    logs = "".join(
+        p.read_text(errors="ignore")
+        for p in (tmp_path / "logs").rglob("*")
+        if p.is_file() and p.suffix in (".json", ".jsonl", ".log", ".md")
+    )
+    assert "secret123" not in logs
+
+
+async def test_environment_variable_url_failures_never_show_the_url(
+    store, client, workdir, tmp_path
+):
+    (workdir / "in.csv").write_text("id\nA1\n", encoding="utf-8")
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        _env_var(router)
+        router.post(ENV_URL).mock(side_effect=httpx.ConnectError("refused"))
+        rep = await go(ENV_JOB, store, client, workdir, tmp_path)
+    assert rep.status == "failed"
+    assert "dataverse-env:new_SyncFlowURL" in rep.errors[0] and "secret123" not in rep.errors[0]
+    assert all("secret123" not in (r["_error"] or "") for r in table(rep, "synced"))
+
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        _env_var(router, value=None, default=None)
+        rep = await go(ENV_JOB, store, client, workdir, tmp_path)
+    assert rep.status == "failed" and "has no value" in rep.errors[0]
 
 
 class _Cursor:
