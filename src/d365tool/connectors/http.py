@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, urlencode, urljoin
 
 import httpx
 
@@ -147,6 +147,9 @@ def connection_headers(dc: Any) -> dict[str, str]:
         headers.setdefault("Authorization", "Bearer " + resolve_secret(dc.password))
     elif dc.auth == "basic" and dc.password:
         raw = f"{dc.user}:{resolve_secret(dc.password)}".encode()
+        headers.setdefault("Authorization", "Basic " + base64.b64encode(raw).decode("ascii"))
+    elif dc.auth == "api_key_basic" and dc.password:
+        raw = f"{resolve_secret(dc.password)}:".encode()
         headers.setdefault("Authorization", "Basic " + base64.b64encode(raw).decode("ascii"))
     return headers
 
@@ -492,6 +495,21 @@ def payloads(dest: Any, rows: list[dict[str, Any]]) -> list[tuple[list[int], Any
     return out
 
 
+def row_url(url: str, row: dict[str, Any]) -> str:
+    """`url` with each {column} replaced by the row's value, URL-encoded."""
+    from d365tool.jobs.models import url_columns
+
+    for name in url_columns(url):
+        value = row.get(name)
+        url = url.replace("{" + name + "}", quote("" if value is None else str(value), safe=""))
+    return url
+
+
+def form_body(obj: dict[str, Any]) -> bytes:
+    """A row as form fields; empty values are left out."""
+    return urlencode([(k, v) for k, v in obj.items() if v is not None and v != ""]).encode("utf-8")
+
+
 async def send_http(
     dest: Any,
     rows: list[dict[str, Any]],
@@ -499,32 +517,39 @@ async def send_http(
     transport: httpx.AsyncBaseTransport | None = None,
     sleep: Sleep = asyncio.sleep,
     tokens: TokenCache | None = None,
+    url_rows: list[dict[str, Any]] | None = None,
 ) -> SendOutcome:
-    """Send rows to an `HttpDestination`; stops at the first failure when errors: fail."""
+    """Send rows to an `HttpDestination`; stops at the first failure when errors: fail.
+    `url_rows`: the full rows the URL's {column} placeholders are filled from."""
     dest_url, expanded = resolve_target(dest.url, dest.headers, getattr(dest, "connection", None))
+    form = getattr(dest, "body", "json") == "form"
     auth = getattr(dest, "auth", None) or connection_auth(
         getattr(dest, "connection", None), dest.url
     )
     tokens = tokens or TokenCache()
     pace = HttpPace.of(dest)
-    headers = {"Content-Type": "application/json", **expanded}
+    ctype = "application/x-www-form-urlencoded" if form else "application/json"
+    headers = {"Content-Type": ctype, **expanded}
     result: list[tuple[str, int | None, str | None]] = [("not_sent", None, None)] * len(rows)
     out = SendOutcome(result)
     async with httpx.AsyncClient(timeout=dest.timeout, transport=transport) as http:
         for idx, body in payloads(dest, rows):
             out.requests += 1
+            url = row_url(dest_url, (url_rows or rows)[idx[0]]) if len(idx) == 1 else dest_url
             try:
                 resp = await _authed_send(
                     http,
                     dest.method,
-                    dest_url,
+                    url,
                     auth,
                     tokens,
                     headers,
                     retries=pace.retries,
                     sleep=sleep,
                     pace=pace,
-                    content=json.dumps(body, default=str).encode("utf-8"),
+                    content=form_body(body)
+                    if form
+                    else json.dumps(body, default=str).encode("utf-8"),
                 )
             except HttpError as e:
                 for i in idx:

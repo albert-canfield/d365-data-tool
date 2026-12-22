@@ -1390,6 +1390,14 @@ class XmlDestination(FileDestination):
 HTTP_OUTPUT_COLUMNS = ("_result", "_status", "_error")
 
 
+_URL_COLUMN = re.compile(r"\{(\w+)\}")
+
+
+def url_columns(url: str) -> list[str]:
+    """The {column} placeholders of an HTTP destination's URL."""
+    return _URL_COLUMN.findall(url or "")
+
+
 class HttpDestination(_Model):
     """POST (or PUT / PATCH) rows as JSON, one request per row or per batch."""
 
@@ -1402,7 +1410,8 @@ class HttpDestination(_Model):
     url: str = Field(
         description=(
             "Request URL, or `dataverse-env:<schema name>`: the value of that environment "
-            "variable in the job's environment, read when sending (never stored or logged)."
+            "variable in the job's environment, read when sending (never stored or logged). "
+            "{column} takes each row's value of that column, URL-encoded (batch_size 1)."
         )
     )
     connection: str | None = Field(None, description="Named data connection from connections.yaml")
@@ -1410,6 +1419,9 @@ class HttpDestination(_Model):
         None, description="OAuth client credentials / refresh token, API key, basic or bearer."
     )
     method: Literal["POST", "PUT", "PATCH"] = "POST"
+    body: Literal["json", "form"] = Field(
+        "json", description="Send each row as JSON, or as form fields (batch_size 1)."
+    )
     headers: dict[str, str] = Field(
         default_factory=dict,
         description="Request headers; secrets as `${keychain:service/name}` references.",
@@ -1435,6 +1447,14 @@ class HttpDestination(_Model):
     @classmethod
     def _valid_name(cls, v: str | None) -> str | None:
         return _check_name(v)
+
+    @model_validator(mode="after")
+    def _one_row_per_request(self) -> HttpDestination:
+        if self.batch_size != 1 and (self.body == "form" or url_columns(self.url)):
+            raise ValueError(
+                "body: form and {column} in the URL send one row per request (batch_size 1)"
+            )
+        return self
 
 
 class SqlServerDestination(SqlConnection):

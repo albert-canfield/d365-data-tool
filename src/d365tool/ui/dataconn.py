@@ -63,6 +63,7 @@ AUTH_LABELS: dict[str, dict[str, str]] = {
         "none": "None, or in the headers",
         "bearer": "Bearer token",
         "basic": "User and password (basic)",
+        "api_key_basic": "API key as the user name (basic, no password)",
     },
     "oauth": {
         "client_credentials": "Client credentials (client id and secret)",
@@ -171,7 +172,8 @@ def sections(kind: str) -> list[Section]:
             ]),
             Section("Sign-in", "", [
                 _auth(kind), F("user", "User", when=("basic",)),
-                F("password", "Token or password", "secret", when=("bearer", "basic")),
+                F("password", "Token, password or API key", "secret",
+                  when=("bearer", "basic", "api_key_basic")),
             ]),
             Section("Advanced", "", [TIMEOUT], advanced=True),
         ]  # fmt: skip

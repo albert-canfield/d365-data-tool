@@ -181,6 +181,7 @@ from d365tool.jobs.models import (
     SqlServerSource,
     XmlDestination,
     lists_exceptions,
+    url_columns,
 )
 from d365tool.jobs.revert_run import RevertCapture
 from d365tool.jobs.reviewed_run import ReviewedRun
@@ -4526,6 +4527,14 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
         def objs(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
             return [dict(zip(header, (r[i] for i in idx), strict=True)) for r in rows]
 
+        def full(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+            return [dict(zip(names, r, strict=True)) for r in rows]
+
+        missing = [c for c in url_columns(d.url) if c not in names]
+        if missing:
+            self._fail(dr, f"url: no column {', '.join(missing)} in '{d.from_}'", stop=True)
+            return
+
         nid = self._node_id(f"dest[{dr.index}]")
         if self.plan_only(d):
             dr.status = "planned"
@@ -4565,7 +4574,9 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
                 continue
             if done:
                 await self.gate(f"{nid}/rows:{done}")
-            res = await httpconn.send_http(target, objs(rows), tokens=self.http_tokens)
+            res = await httpconn.send_http(
+                target, objs(rows), tokens=self.http_tokens, url_rows=full(rows)
+            )
             if target is not d:
                 httpconn.redact_url(res.rows, target.url, d.url)
             sent += res.sent

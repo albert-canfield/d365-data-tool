@@ -516,7 +516,7 @@ DATABASE_KINDS = frozenset({"postgres", "mysql", "oracle"})
 # Allowed `auth` values per kind; the first is the default.
 DATA_CONNECTION_AUTH: dict[str, tuple[str, ...]] = {
     "sqlserver": ("connection_string", "sql", "entra"),
-    "http": ("none", "bearer", "basic", "connection_string"),
+    "http": ("none", "bearer", "basic", "api_key_basic", "connection_string"),
     "oauth": ("client_credentials", "refresh_token"),
     "postgres": ("password",),
     "mysql": ("password",),
@@ -631,7 +631,7 @@ class DataConnection(BaseModel):
             self.auth = DATA_CONNECTION_AUTH[k][0]
         if self.auth not in DATA_CONNECTION_AUTH[k]:
             if k == "http":
-                raise ValueError("auth must be none, bearer or basic")
+                raise ValueError("auth must be none, bearer, basic or api_key_basic")
             allowed = ", ".join(DATA_CONNECTION_AUTH[k])
             raise ValueError(f"auth must be one of {allowed} for a {k} connection")
         if self.kind == DataConnectionKind.SQLSERVER:
@@ -642,7 +642,7 @@ class DataConnection(BaseModel):
         elif self.kind == DataConnectionKind.HTTP:
             if not self.base_url or not self.base_url.startswith(("https://", "http://")):
                 raise ValueError("an http connection needs a base_url starting with https://")
-            if self.auth in ("bearer", "basic") and not self.password:
+            if self.auth in ("bearer", "basic", "api_key_basic") and not self.password:
                 raise ValueError(f"auth: {self.auth} needs a stored secret")
             if self.auth == "basic" and not self.user:
                 raise ValueError("auth: basic needs a user")
