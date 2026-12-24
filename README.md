@@ -19,7 +19,7 @@ you can watch, pause, debug and prove correct — in a desktop app, a local web 
 single command line. It talks to Dynamics 365 through its public APIs, so it runs the same
 on macOS, Windows and Linux with nothing to install on the server.
 
-> **Status:** v0.5.17, early release. [Download the desktop app](https://github.com/albert-canfield/d365-data-tool/releases/latest)
+> **Status:** v0.5.18, early release. [Download the desktop app](https://github.com/albert-canfield/d365-data-tool/releases/latest)
 > for macOS (Apple Silicon or Intel) or Windows, or install from source in a minute with [uv](https://docs.astral.sh/uv/).
 
 ## Highlights
