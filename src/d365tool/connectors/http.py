@@ -473,6 +473,9 @@ async def iter_http(
             yield HttpPage(page, nxt)
 
 
+RESPONSE_LIMIT = 4000
+
+
 @dataclass
 class SendOutcome:
     # Per input row: (result, http status, error).
@@ -480,6 +483,8 @@ class SendOutcome:
     requests: int = 0
     sent: int = 0
     failed: int = 0
+    # Per input row: the start of the service's reply to a sent request (RESPONSE_LIMIT chars).
+    responses: list[str | None] = field(default_factory=list)
 
 
 def payloads(dest: Any, rows: list[dict[str, Any]]) -> list[tuple[list[int], Any]]:
@@ -538,7 +543,7 @@ async def send_http(
     ctype = "application/x-www-form-urlencoded" if form else "application/json"
     headers = {"Content-Type": ctype, **expanded}
     result: list[tuple[str, int | None, str | None]] = [("not_sent", None, None)] * len(rows)
-    out = SendOutcome(result)
+    out = SendOutcome(result, responses=[None] * len(rows))
     async with httpx.AsyncClient(timeout=dest.timeout, transport=transport) as http:
         for idx, body in payloads(dest, rows):
             out.requests += 1
@@ -565,7 +570,9 @@ async def send_http(
                 if dest.errors == "fail":
                     break
                 continue
+            reply = resp.text[:RESPONSE_LIMIT] or None
             for i in idx:
                 result[i] = ("sent", resp.status_code, None)
+                out.responses[i] = reply
             out.sent += len(idx)
     return out

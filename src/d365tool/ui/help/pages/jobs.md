@@ -765,7 +765,7 @@ A destination writes a table out. `from:` names the table, `when:` is an optiona
 - `dataverse` (the default): create, update, upsert, delete and the other actions below.
 - `csv`, `xlsx`, `parquet` and `xml` files, with `mode: overwrite` or `append`.
 - `sqlserver`, `postgres`, `mysql` and `oracle` tables, with `mode: insert`, `upsert` (needs `keys`) or `truncate_insert`.
-- `http` (POST, PUT or PATCH rows as JSON; `url: dataverse-env:<schema name>` sends to the URL held in that environment variable, read only when sending; `{column}` in the URL takes each row's value; `body: form` sends form fields instead of JSON), `email` and the Finance and Operations and Business Central entities `fo` and `bc` (`create`, `update`, `upsert`, `delete` or `invoke`).
+- `http` (POST, PUT or PATCH rows as JSON; `url: dataverse-env:<schema name>` sends to the URL held in that environment variable, read only when sending; `{column}` in the URL takes each row's value; `body: form` sends form fields instead of JSON; a named destination's output table has each row's `_result`, `_status`, `_error` and `_response`, the first 4,000 characters of the service's reply), `email` and the Finance and Operations and Business Central entities `fo` and `bc` (`create`, `update`, `upsert`, `delete` or `invoke`).
 
 After the run, `post:` can `rename`, `move`, `copy` or `delete` files, for example archiving the input.
 

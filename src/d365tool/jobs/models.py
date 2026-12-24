@@ -1387,7 +1387,7 @@ class XmlDestination(FileDestination):
         return self
 
 
-HTTP_OUTPUT_COLUMNS = ("_result", "_status", "_error")
+HTTP_OUTPUT_COLUMNS = ("_result", "_status", "_error", "_response")
 
 
 _URL_COLUMN = re.compile(r"\{(\w+)\}")
@@ -2018,7 +2018,12 @@ def sql_tables(sql: str) -> set[str]:
     """Lower-cased names of the tables a SQL statement reads (CTE names excluded)."""
     tree = sqlglot.parse_one(sql, read="sqlite")
     ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
-    return {t.name.lower() for t in tree.find_all(exp.Table) if t.name.lower() not in ctes}
+    # A table-valued function (json_each, json_tree, ...) is not a table the job makes.
+    return {
+        t.name.lower()
+        for t in tree.find_all(exp.Table)
+        if t.name and not isinstance(t.this, exp.Func) and t.name.lower() not in ctes
+    }
 
 
 def _bc_child_tables(sources: dict[str, Any]) -> dict[str, str]:

@@ -220,6 +220,14 @@ def test_sql_tables_ignores_ctes():
     assert sql_tables("WITH x AS (SELECT * FROM a) SELECT * FROM x JOIN b ON 1") == {"a", "b"}
 
 
+def test_sql_tables_ignores_table_valued_functions():
+    sql = (
+        "SELECT r.id, (SELECT json_extract(j.value, '$.price') FROM json_each(r.reply) j) AS price "
+        "FROM results r JOIN json_tree(r.reply) t ON 1"
+    )
+    assert sql_tables(sql) == {"results"}
+
+
 def test_destination_converts_to_write_spec():
     job = load_job(PLAN_EXAMPLE)
     plain = job.destinations[0].model_copy(

@@ -134,3 +134,24 @@ async def test_a_url_column_must_exist(billing, store, client, workdir, tmp_path
 def test_form_and_url_columns_need_one_row_per_request():
     with pytest.raises(ValueError, match="batch_size 1"):
         load_job(JOB.replace("    body: form\n", "    body: form\n    batch_size: 10\n"))
+
+
+async def test_a_sent_request_keeps_the_start_of_the_reply(
+    billing, store, client, workdir, tmp_path
+):
+    (workdir / "prices.csv").write_text(
+        "subscription,item,price,prorate\nSUB_1,pint-green-m,0.865,false\nSUB_2,litre-green-t,1.275,false\n",
+        encoding="utf-8",
+    )
+    reply = {"subscription": {"subscription_items": [{"unit_price_in_decimal": "0.865"}]}}
+    with respx.mock(assert_all_mocked=True) as router:
+        router.post(API + "subscriptions/SUB_1/update_for_items").mock(
+            return_value=httpx.Response(200, json=reply)
+        )
+        router.post(API + "subscriptions/SUB_2/update_for_items").mock(
+            return_value=httpx.Response(200, text="x" * 5000)
+        )
+        rep = await go(JOB, store, client, workdir, tmp_path)
+    rows = table(rep, "sent")
+    assert '"unit_price_in_decimal": "0.865"' in rows[0]["_response"].replace('":"', '": "')
+    assert len(rows[1]["_response"]) == 4000

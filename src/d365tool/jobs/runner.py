@@ -4542,10 +4542,13 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
         requests = total if per == 1 else -(-total // per)
 
         def outputs(
-            rows: list[tuple[Any, ...]], results: list[tuple[str, int | None, str | None]]
+            rows: list[tuple[Any, ...]],
+            results: list[tuple[str, int | None, str | None]],
+            replies: list[str | None] | None = None,
         ) -> None:
             if not d.name:
                 return
+            replies = replies or [None] * len(rows)
             self._append(
                 d.name,
                 out_cols,
@@ -4555,8 +4558,9 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
                         "_result": res,
                         "_status": st,
                         "_error": err,
+                        "_response": reply,
                     }
-                    for r, (res, st, err) in zip(rows, results, strict=True)
+                    for r, (res, st, err), reply in zip(rows, results, replies, strict=True)
                 ],
             )
 
@@ -4619,7 +4623,7 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
             failed += res.failed
             made += res.requests
             done += len(rows)
-            outputs(rows, res.rows)
+            outputs(rows, res.rows, res.responses or None)
             self._commit()
             if res.failed and first_error is None:
                 first_error = next(e for r, _, e in res.rows if r == "failed")
