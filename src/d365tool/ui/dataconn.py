@@ -359,6 +359,8 @@ def from_form(
         else:
             data[f.key] = _s(form, f.key)
     data["pacing"] = pacingform.from_form(form, kind)
+    # The writes switch is changed on its own, with a confirmation, never by this form.
+    data["allow_writes"] = bool(existing and existing.allow_writes)
     data = {k: v for k, v in data.items() if v is not None and v != {}}
     return DataConnection.model_validate(data), out
 

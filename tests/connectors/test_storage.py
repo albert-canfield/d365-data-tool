@@ -35,7 +35,9 @@ from d365tool.jobs.models import FileAction
 
 
 def conns(**kw: dict) -> None:
-    save_data_connections({k: DataConnection.model_validate(v) for k, v in kw.items()})
+    save_data_connections(
+        {k: DataConnection.model_validate({"allow_writes": True, **v}) for k, v in kw.items()}
+    )
 
 
 class FakeCred:

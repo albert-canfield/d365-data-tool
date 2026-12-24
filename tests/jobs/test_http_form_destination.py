@@ -47,6 +47,7 @@ def billing(monkeypatch):
                 base_url=API,
                 auth="api_key_basic",
                 password="env:CONTOSO_BILLING_KEY",
+                allow_writes=True,
             )
         }
     )

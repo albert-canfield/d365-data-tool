@@ -23,6 +23,7 @@ from d365tool.config import (
     save_data_connections,
     save_profiles,
     secret_ref_for,
+    skipped_data_connections,
 )
 from d365tool.ui import dataconn as dcf
 from d365tool.ui import onboarding_profiles as op
@@ -35,7 +36,8 @@ if TYPE_CHECKING:
 
 def _local_next(url: str | None) -> str | None:
     """`url` if it is a page on this app's Environments section, else None."""
-    if url and re.fullmatch(r"/connections(/(?!\.+/)[A-Za-z0-9._-]{1,64}/edit)?", url):
+    page = r"(?!\.+/)[A-Za-z0-9._-]{1,64}/edit"
+    if url and re.fullmatch(rf"/connections(/{page})?|/data-connections/{page}", url):
         return url
     return None
 
@@ -75,6 +77,8 @@ class Connections:
             Route("/data-connections/{name}/duplicate", self.dc_duplicate, methods=["POST"]),
             Route("/data-connections/{name}/confirm-delete", self.dc_confirm_delete),
             Route("/data-connections/{name}/delete", self.dc_delete, methods=["POST"]),
+            Route("/data-connections/{name}/writes/confirm", self.dc_writes_confirm),
+            Route("/data-connections/{name}/writes", self.dc_writes, methods=["POST"]),
         ]
 
     # profiles
@@ -108,8 +112,16 @@ class Connections:
                 groups.append((KIND_LABELS[kind], rows))
         try:
             dcs = load_data_connections()
+            skipped = skipped_data_connections()
         except ConfigError as e:
-            dcs, error = {}, str(e)
+            dcs, skipped, error = {}, {}, str(e)
+        if skipped and not error:
+            names = ", ".join(sorted(skipped))
+            error = (
+                f"Not shown: {names}. This version can't read "
+                f"{'it' if len(skipped) == 1 else 'them'} ({next(iter(skipped.values()))}); "
+                "update the app. They stay in the file as they are."
+            )
         from d365tool.connectors.secrets import redact
 
         return self.ui.render(
@@ -455,11 +467,16 @@ class Connections:
         if kind not in dcf.KINDS:
             kind = "sqlserver"
         form = {**form, "kind": kind}
+        try:
+            dc_conn = load_data_connections().get(name) if name else None
+        except ConfigError:
+            dc_conn = None
         return self.ui.render(
             request,
             "data_connection_form.html",
             status=status,
             editing=name,
+            dc_conn=dc_conn,
             form=form,
             error=error,
             kinds=dcf.KINDS,
@@ -548,9 +565,45 @@ class Connections:
         if name not in conns:
             raise HTTPException(404, f"No data connection named '{name}'")
         new = op.unique_name(f"{name}-copy", list(conns))
-        conns[new] = conns[name].model_copy()
+        conns[new] = conns[name].model_copy(update={"allow_writes": False})
         save_data_connections(conns)
         return _redirect_or_refresh(request, f"/data-connections/{new}/edit")
+
+    async def dc_writes_confirm(self, request: Request) -> Response:
+        name = request.path_params["name"]
+        if name not in load_data_connections():
+            raise HTTPException(404, f"No data connection named '{name}'")
+        return self.ui.render(
+            request,
+            "_writes_confirm.html",
+            name=name,
+            wbase="/data-connections",
+            error=None,
+            next=_local_next(request.query_params.get("next")),
+        )
+
+    async def dc_writes(self, request: Request) -> Response:
+        """The data connection's writes switch: on only after its name is typed."""
+        form = await self.ui.check_csrf(request)
+        name = request.path_params["name"]
+        conns = load_data_connections()
+        if name not in conns:
+            raise HTTPException(404, f"No data connection named '{name}'")
+        turn_on = str(form.get("state", "")) == "on"
+        nxt = _local_next(str(form.get("next") or ""))
+        if turn_on and str(form.get("confirm_name", "")).strip() != name:
+            return self.ui.render(
+                request,
+                "_writes_confirm.html",
+                name=name,
+                wbase="/data-connections",
+                error="The name you typed doesn't match. Writes stay off.",
+                next=nxt,
+            )
+        if conns[name].allow_writes != turn_on:
+            conns[name] = conns[name].model_copy(update={"allow_writes": turn_on})
+            save_data_connections(conns)
+        return _redirect_or_refresh(request, nxt or "/connections#data")
 
     async def dc_confirm_delete(self, request: Request) -> Response:
         name = request.path_params["name"]

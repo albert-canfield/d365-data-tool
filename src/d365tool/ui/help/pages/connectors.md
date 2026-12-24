@@ -40,7 +40,7 @@ File sources can also be zip or gzip archives (`compression`, `member`) and can 
 
 ## Data connections {#data-connections}
 
-A **data connection** is a named, reusable connection to something that is not Dataverse, kept in `connections.yaml` in the settings folder. Create and test them under **Environments** (the data connections section), or list and test them with `d365 connection list` and `d365 connection test NAME`. Jobs and flows refer to them by `connection:`.
+A **data connection** is a named, reusable connection to something that is not Dataverse, kept in `connections.yaml` in the settings folder. Create and test them under **Environments** (the data connections section), or list and test them with `d365 connection list` and `d365 connection test NAME`. Each one is read-only until you allow writes (see [Read-only and writes allowed](#data-connection-writes)). Jobs and flows refer to them by `connection:`.
 
 | Kind | For |
 |---|---|
@@ -57,6 +57,19 @@ A **data connection** is a named, reusable connection to something that is not D
 The file-store kinds (`sftp`, `ftp`, `azure_blob`, `adls`, `s3`, `sharepoint`) can also be addressed by URL: `sftp://`, `ftp://`, `ftps://`, `azure://`, `abfss://`, `s3://` and `sharepoint://`.
 
 Passwords are references to the keychain (`keychain:<service>/<name>`) or an environment variable (`env:NAME`), never plain text. HTTP and OAuth sign-in can be `oauth_client_credentials`, `oauth_refresh`, `api_key`, `basic` or `bearer`.
+
+### Read-only and writes allowed {#data-connection-writes}
+
+Like an environment, every data connection is **read-only** until you allow writes. While it is, a real run of a job or flow reads through it (sources, file downloads, HTTP GET requests, plain `SELECT` statements, connection tests) but sends nothing that could change data: HTTP destinations and HTTP tasks other than GET, database destinations and SQL tasks other than a single `SELECT`, email, and uploads, moves, renames and deletes on a file store are refused before anything is sent. The destination or task fails with an error that names the connection. Dry runs are not affected: they never send anything, and they say when a real run would be refused. **Validate**, the job and flow designers and the run confirmation warn about it too.
+
+To allow writes, turn on the **Writes** switch of the connection under **Environments** (data connections section, or on its edit page) and type its name to confirm. Turning it off needs no confirmation. From a terminal:
+
+```
+d365 connection set contoso-api --allow-writes
+d365 connection set contoso-api --read-only
+```
+
+In `connections.yaml` the switch is `allow_writes: true`; a read-only connection leaves the key out.
 
 ## Optional extras {#extras}
 

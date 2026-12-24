@@ -76,7 +76,7 @@
   </div>
   {% if dc_rows %}
   <div class="tablewrap"><table class="responsive dconns">
-    <thead><tr><th>Name</th><th>Target</th><th>Sign-in</th><th>Last test</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+    <thead><tr><th>Name</th><th>Target</th><th>Sign-in</th><th>Writes</th><th>Last test</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
     <tbody>
     {% for r in dc_rows %}{% set n = r.name %}{% set c = r.c %}{% set t = dc_tests.get(n) %}
     <tr>
@@ -85,6 +85,9 @@
       <td data-label="Target"><code>{{ r.summary }}</code></td>
       <td data-label="Sign-in">{{ dc_auth.get(c.kind.value, {}).get(c.auth, c.auth) }}{% if c.password %} <span class="badge ok">secret stored &#10003;</span>{% endif %}
         {% if c.insecure_host_key %}<br><span class="badge bad" title="Any host key is accepted">host key not checked</span>{% endif %}</td>
+      <td class="nowrap writes-cell" data-label="Writes" id="dcwrites-{{ loop.index }}">
+        {% with p = c, i = 'dc' ~ loop.index, wbase = '/data-connections' %}{% include "_writes_switch.html" %}{% endwith %}
+      </td>
       <td data-label="Last test" id="dctest-{{ loop.index }}">{% if t %}<span class="badge {{ 'ok' if t.ok else 'bad' }}" title="{{ t.message }}">{{ 'OK' if t.ok else 'failed' }}</span> <small class="muted">{{ t.at | ago }}</small>{% else %}<small class="muted">not tested</small>{% endif %}</td>
       <td class="actions">
         <button class="secondary small" hx-post="/data-connections/{{ n | urlencode }}/test" hx-target="#dctest-{{ loop.index }}">{{ icon('refresh') }} Test</button>

@@ -644,11 +644,34 @@ def check_structure(
             check_location(
                 a.to, to_conn, lambda m, w=where: warn(w, m), lambda m, w=where: err(w, m)
             )
+    if not job.local_only:
+        _check_connection_writes(job, warn)
     _check_checks(job, con, known, params, err, warn)
     con.close()
     st.columns = known
     st.constants = consts
     return f, st
+
+
+def _check_connection_writes(job: Job, warn: Callable[[str, str], None]) -> None:
+    """What a real run would refuse: writing through a read-only data connection."""
+    from d365tool import writeguard
+    from d365tool.config import ConfigError, load_data_connections
+
+    try:
+        conns = load_data_connections()
+    except ConfigError:
+        return
+    items: list[tuple[str, Any]] = [
+        (destination_label(job, i), d) for i, d in enumerate(job.destinations) if d.enabled
+    ]
+    items += [
+        (f"source {n}", s) for n, s in job.sources.items() if isinstance(s, DataverseFilesSource)
+    ]
+    items += [(f"post[{i}]", a) for i, a in enumerate(job.post)]
+    for where, item in items:
+        for name in writeguard.read_only_connections(writeguard.write_connections(item), conns):
+            warn(where, writeguard.connection_note(name))
 
 
 def _check_checks(

@@ -9,7 +9,8 @@ change nothing); a flow has no plan, so its summary lists each job task's enable
 destinations with their action. Lines are grouped by the environment they write to (a
 destination's `profile:` override, else the job's profile). A profile that doesn't allow
 writes (`read_only`) or isn't configured is a `problem`: a real run isn't offered. A run
-asked for anyway on a read-only profile runs as a dry run.
+asked for anyway on a read-only profile runs as a dry run. So is a read-only data
+connection something would send through (`connections`): a real run would refuse it.
 """
 
 from __future__ import annotations
@@ -91,6 +92,8 @@ class WriteSummary:
     environments: list[Any] = field(default_factory=list)
     # Other environments a job reads or writes on purpose (`cross_environment: true`).
     crossing: list[str] = field(default_factory=list)
+    # Read-only data connections a real run would send through (it would be refused).
+    connections: list[str] = field(default_factory=list)
 
     @property
     def nothing_to_confirm(self) -> bool:
@@ -184,6 +187,23 @@ class WriteSummary:
         for m in envguard.allowed(job, found):
             self.crossing.append(f"task {task}: {m.message}" if task else m.message)
 
+    def add_connection_writes(self, items: list[tuple[str, Any]]) -> None:
+        """(where, destination / file action / task) pairs: each read-only data connection
+        they would send through is a problem; a real run refuses it."""
+        from d365tool import writeguard
+
+        for where, item in items:
+            for n in writeguard.read_only_connections(writeguard.write_connections(item)):
+                if n in self.connections:
+                    continue
+                self.connections.append(n)
+                msg = (
+                    f"Data connection '{n}' is read-only ({where}); switch writes on first: "
+                    f"d365 connection set {n} --allow-writes"
+                )
+                self.problems.append(msg)
+                self.blocking.append(msg)
+
     def _add(self, line: WriteLine, prof: Profile | None) -> None:
         self.lines.append(line)
         if not line.writes or not line.profile:
@@ -269,6 +289,25 @@ def _local_file(d: Any) -> bool:
     return isinstance(d, FileDestination) and not d.connection and not is_remote(d.path)
 
 
+def connection_items(job: Job, task: str = "") -> list[tuple[str, Any]]:
+    """What in a job can send through a data connection, with where it is."""
+    from d365tool.jobs.models import DataverseFilesSource
+
+    if job.local_only:
+        return []
+    pre = f"task {task}, " if task else ""
+    out: list[tuple[str, Any]] = []
+    for i, d in enumerate(job.destinations):
+        if d.enabled:
+            label = getattr(d, "name", None) or getattr(d, "description", None) or str(i)
+            out.append((f"{pre}destination {label}", d))
+    for name, src in job.sources.items():
+        if isinstance(src, DataverseFilesSource):
+            out.append((f"{pre}source {name}", src))
+    out += [(f"{pre}post[{i}]", a) for i, a in enumerate(job.post)]
+    return out
+
+
 def _kind(d: Any) -> str | None:
     if isinstance(d, DataverseDestination):
         return KINDS["dataverse"]
@@ -329,6 +368,7 @@ def plan_summary(
         run_config=profile,
         resolve=resolve,
     )
+    out.add_connection_writes(connection_items(job))
     return out._group()
 
 
@@ -367,6 +407,7 @@ def job_summary(
             url=prof.url if prof is not None else "",
         )
         out._add(line, prof)
+    out.add_connection_writes(connection_items(job, task))
     return out
 
 
@@ -410,6 +451,8 @@ def flow_summary(
             off.append(path)
             continue
         if not isinstance(t, JobTask):
+            if not local_only:
+                out.add_connection_writes([(f"task {path}", t)])
             continue
 
         def note(what: str, path: str = path) -> None:

@@ -490,7 +490,7 @@ destination.when:
   examples: [statecode = 0, "emailaddress1 IS NOT NULL AND country = 'NL'"]
   check: sql_where
 destination.connection:
-  text: Data connection the file is written to; the path is relative to it.
+  text: Data connection the file is written to (writes allowed); paths are relative to it.
   format: A data connection name, or leave empty and put a URL in the path.
   examples: [contoso_sftp, contoso_blob]
 destination.path:
@@ -664,7 +664,7 @@ destination.keys:
 destination.sqlserver.batch_size: Rows sent per database call.
 destination.db.batch_size: Rows sent per database call.
 destination.db.connection:
-  text: A named data connection, or a connection string (DSN).
+  text: A named data connection (it must allow writes), or a connection string (DSN).
   format: 'A connection name, or a DSN; secrets as ${keychain:service/name}.'
   examples: [contoso_pg, 'postgresql://contoso-db/sales']
 destination.db.password:
@@ -682,7 +682,7 @@ destination.http.url:
   text: Address the rows are sent to; {column} takes each row's value, dataverse-env:<name> an environment variable.
   format: A full URL, a path under the connection's base URL, or dataverse-env:<schema name>.
   examples: ['https://api.contoso.com/v1/orders', /orders, 'dataverse-env:new_OrderFlowURL']
-destination.http.connection: HTTP data connection with the base URL and sign-in.
+destination.http.connection: HTTP data connection with the base URL and sign-in; it must allow writes.
 destination.http.method: HTTP method of each request.
 destination.http.body: Send each row as JSON, or as form fields (one row per request).
 destination.http.headers:
@@ -713,7 +713,7 @@ destination.http.auth.params:
   examples:
     - {audience: 'https://api.contoso.com'}
 destination.http.auth.client_auth: Send the client credentials in the body or as basic auth.
-destination.email.connection: SMTP data connection that sends the mail.
+destination.email.connection: SMTP data connection that sends the mail; it must allow writes.
 destination.email.to:
   text: Who receives the message.
   format: One address per line.
@@ -792,8 +792,8 @@ post.to:
   text: Where the files go; end with / for a folder.
   format: A path or URL; a folder keeps the file names.
   examples: [archive/, 'archive/contacts_done.csv']
-post.connection: Data connection the files are on.
-post.to_connection: Data connection for the target; empty uses the same.
+post.connection: Data connection the files are on; moves and deletes need writes allowed on it.
+post.to_connection: Data connection for the target (it must allow writes); empty uses the same.
 post.if_exists: What to do when the target already exists.
 post.if_missing: What to do when nothing matches.
 

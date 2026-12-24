@@ -48,7 +48,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from d365tool import trace
+from d365tool import trace, writeguard
 from d365tool.asyncutil import finish
 from d365tool.config import ConfigError
 from d365tool.connectors.storage import (
@@ -1406,10 +1406,19 @@ class FlowRunner:
             self.journal.note("job_run", node=node, job_run_id=run_id, dry_run=dry)
         self.write_report(force=True)
 
+    def _refuse_writes(self, t: Any) -> None:
+        """A task that would send or change data through a read-only data connection
+        fails before anything is sent."""
+        why = writeguard.refuse_connections(writeguard.write_connections(t))
+        if why:
+            raise TaskFailed(why)
+
     async def file(self, t: FileTask, path: str) -> None:
         src = self.text(t.path)
         to = self.text(t.to) if t.to else None
         dry = self.opts.dry_run
+        if not dry:
+            self._refuse_writes(t)
         storage = self.services.storage
         rec = self.report.tasks[path]
 
@@ -1540,6 +1549,7 @@ class FlowRunner:
             rec.message = f"would send '{msg.subject}' to {', '.join(msg.to)}"
             self.log(f"  {path}: {rec.message}")
             return
+        self._refuse_writes(t)
 
         def attach() -> None:
             import mimetypes
@@ -1595,6 +1605,7 @@ class FlowRunner:
             rec.message = f"would run SQL on {t.connection}"
             self.log(f"  {path}: {rec.message}")
             return
+        self._refuse_writes(t)
         cols, rows, count = await asyncio.to_thread(
             self.services.run_sql, kind, t.connection, t.query, params
         )
@@ -1619,6 +1630,7 @@ class FlowRunner:
             rec.message = f"would {t.method} {url}"
             self.log(f"  {path}: {rec.message}")
             return
+        self._refuse_writes(t)
         headers = {k: self.text(v) for k, v in t.headers.items()}
         body = self.text(t.body) if t.body is not None else None
         js = render_value(t.json_body, self.values) if t.json_body is not None else None

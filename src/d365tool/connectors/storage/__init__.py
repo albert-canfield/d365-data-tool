@@ -342,9 +342,63 @@ def open_location(url: str, connection: str | None, ctx: StorageContext) -> tupl
             ctx._fs[key] = LocalFileSystem(ctx.base_dir)
         return ctx._fs[key], loc.path
     from d365tool.connectors.storage import backends
+    from d365tool.writeguard import connection_refusal
 
     fs, path = backends.make(loc, ctx)
+    why = connection_refusal(loc.connection, loc.connection_name or "")
+    if why:
+        return ReadOnlyFileSystem(fs, why), path
     return fs, path
+
+
+class ReadOnlyFileSystem(FileSystem):
+    """A store reached through a data connection that doesn't allow writes: reads go
+    through, anything that would change a file is refused before it is sent."""
+
+    def __init__(self, inner: FileSystem, refusal: str):
+        self.inner = inner
+        self.refusal = refusal
+        self.scheme = inner.scheme
+        self.label = inner.label
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def list(self, folder: str, recursive: bool = False) -> list[str]:
+        return self.inner.list(folder, recursive)
+
+    def exists(self, path: str) -> bool:
+        return self.inner.exists(path)
+
+    def download(self, path: str, local: Path) -> None:
+        self.inner.download(path, local)
+
+    def glob(self, pattern: str) -> list[str]:
+        return self.inner.glob(pattern)
+
+    def join(self, folder: str, name: str) -> str:
+        return self.inner.join(folder, name)
+
+    def url(self, path: str) -> str:
+        return self.inner.url(path)
+
+    def close(self) -> None:
+        self.inner.close()
+
+    def upload(self, local: Path, path: str) -> None:
+        raise StorageError(self.refusal)
+
+    def delete(self, path: str) -> None:
+        raise StorageError(self.refusal)
+
+    def move(self, src: str, dst: str) -> None:
+        raise StorageError(self.refusal)
+
+    def copy(self, src: str, dst: str) -> None:
+        raise StorageError(self.refusal)
+
+    def mkdir(self, path: str) -> None:
+        raise StorageError(self.refusal)
 
 
 def download_to(fs: FileSystem, path: str, folder: Path) -> Path:

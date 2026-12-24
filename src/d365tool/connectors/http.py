@@ -520,7 +520,14 @@ async def send_http(
     url_rows: list[dict[str, Any]] | None = None,
 ) -> SendOutcome:
     """Send rows to an `HttpDestination`; stops at the first failure when errors: fail.
-    `url_rows`: the full rows the URL's {column} placeholders are filled from."""
+    `url_rows`: the full rows the URL's {column} placeholders are filled from. Refused
+    before anything is sent when the data connection doesn't allow writes."""
+    from d365tool.writeguard import connection_refusal, http_connection
+
+    name = http_connection(getattr(dest, "connection", None), dest.url)
+    why = connection_refusal(get_data_connection(name), name) if name else None
+    if why:
+        raise HttpError(why)
     dest_url, expanded = resolve_target(dest.url, dest.headers, getattr(dest, "connection", None))
     form = getattr(dest, "body", "json") == "form"
     auth = getattr(dest, "auth", None) or connection_auth(

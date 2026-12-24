@@ -45,7 +45,7 @@ def remotes(monkeypatch):
     monkeypatch.setenv("SMTP_PW", "pw-mail")
     save_data_connections(
         {
-            name: DataConnection.model_validate(v)
+            name: DataConnection.model_validate({**v, "allow_writes": True})
             for name, v in {
                 "contoso_sftp": {
                     "type": "sftp",

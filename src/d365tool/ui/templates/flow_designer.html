@@ -15,6 +15,7 @@
   {% if op.data.enabled is sameas false %}<span class="badge">disabled</span>{% endif %}
   {% with kind = 'flow', q = fq %}{% include "_viewtabs.html" %}{% endwith %}
   <span class="dz-env" title="Run history and job tasks use this environment">{{ icon('server') }} {{ profile or 'no environment' }}</span>
+  {% if conn_ro %}<a class="badge warn" href="/connections#data" data-conn-note title="A real run is refused: {{ conn_ro | join('; ') }}">{{ icon('lock') }} read-only connection{{ 's' if conn_ro | length > 1 }}</a>{% endif %}
   <label class="inline-select" title="Param values from environments/&lt;name&gt;.yaml">{{ icon('sliders') }}<span class="sr-only">Environment</span>
     <select id="flow-env" name="env" form="run-form" aria-label="Environment (params)">
       <option value="">(defaults)</option>

@@ -106,7 +106,7 @@ from xml.etree import ElementTree as ET
 
 from pydantic import BaseModel, Field
 
-from d365tool import fetchpaging, runas, trace
+from d365tool import fetchpaging, runas, trace, writeguard
 from d365tool.asyncutil import finish
 from d365tool.client import (
     MORE_RECORDS_KEY,
@@ -1036,6 +1036,24 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
         if errors:
             raise errors[0]
 
+    def _check_connections(self) -> None:
+        """Refuse a real run that would send through a read-only data connection before
+        anything is read or written, so no destination writes while a later one is refused.
+        A real run a read-only environment turned into a dry run counts as a real run."""
+        if self.opts.dry_run and self.opts.dry_reason != "read_only":
+            return
+        items = [d for d in self.job.destinations if getattr(d, "enabled", True)]
+        items += list(self.job.post)
+        names = writeguard.read_only_connections(
+            n
+            for d in items
+            if not (self.local_only and not self._local_target(d))
+            for n in writeguard.write_connections(d)
+        )
+        if names:
+            # the CLI and the app put their own "Refused:" in front
+            raise JobRefused(writeguard.read_only_refusal(names[0]).removeprefix("Refused: "))
+
     def _check_profiles(self) -> None:
         """Refuse a run whose `fo` / `bc` parts name a profile of another kind; a real run
         that writes to a read-only profile (its own, a `profile:` override, F&O or Business
@@ -1305,6 +1323,8 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
     async def _run(self) -> JobReport:
         job, opts = self.job, self.opts
         warnings = preflight(job, self.profile_name, self.profile, opts)
+        # before _check_profiles, which can turn a real run into a dry run
+        self._check_connections()
         self._check_profiles()
         opts = self.opts
         self._sources_low = {n.lower(): n for n in job.sources}
@@ -2435,6 +2455,9 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
             raise ValueError(f"source {name}: {e}") from None
         save = exists = None
         if not self.opts.dry_run:
+            why = writeguard.refuse_connections([src.connection])
+            if why:
+                raise ValueError(f"source {name}: {why}")
             fs, base = await asyncio.to_thread(
                 open_location, self._var(src.target), src.connection, self.storage
             )
@@ -3089,6 +3112,7 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
             self._dest_done(low, dr, 0)
             return
         dr.rows_in = self._count(table)
+        self._connection_writes(d, dr)
         if isinstance(d, FileDestination | SqlServerDestination | DbDestination):
             await self._write_guards(d, dr, table, cols)
         try:
@@ -3125,6 +3149,18 @@ class JobRunner(ReviewedRun, GuardRun, RevertCapture, WriteChecks):
             held = dr.held_by_guard if getattr(d, "guards", None) else None
             self._reconcile(dr, done_like, dr.unchanged, dr.skipped, rejected, held=held)
         self._dest_done(low, dr, self._failed_rows - failed_before)
+
+    def _connection_writes(self, d: Any, dr: DestinationReport) -> None:
+        """A destination that sends through a read-only data connection: a real run fails
+        it before anything is sent; a dry run says a real run would."""
+        names = writeguard.read_only_connections(writeguard.write_connections(d))
+        if not names:
+            return
+        if not self.plan_only(d):
+            self._fail(dr, writeguard.read_only_refusal(names[0]), stop=True)
+        if self.opts.dry_run:
+            for n in names:
+                dr.warnings.append(writeguard.connection_note(n))
 
     def _dest_done(self, low: str, dr: DestinationReport, failed_rows: int) -> None:
         nid = self._node_id(low)

@@ -20,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from d365tool import writeguard
 from d365tool.config import (
     ConfigError,
     Profile,
@@ -747,6 +748,9 @@ class Designer:
         g = dag.build_graph(op.data, order)
         if op.job is not None:
             self.env_badges(op, g)
+            for nid, _, name in read_only_writes(op.job):
+                if nid in g.nodes:
+                    g.nodes[nid].conn_note = writeguard.connection_note(name)
         loose: list[str] = []
         items: list[Finding] = list(findings or [])
         if findings is None and op.job is not None:
@@ -884,6 +888,10 @@ class Designer:
         g, loose = self.graph(op)
         pname, prof, perr = self.profile_for(request, op.data)
         env_note = self.run_env_note(op, pname, prof)
+        conn_notes = [
+            f"{where}: {writeguard.connection_note(name)}"
+            for _, where, name in read_only_writes(op.job)
+        ]
         guide = None
         if not self.ws.is_draft(ref):
             try:
@@ -906,6 +914,7 @@ class Designer:
             profile_error=perr,
             draft=self.ws.is_draft(ref),
             env_note=env_note,
+            conn_notes=conn_notes,
             palette=stepforms.palette(),
             saved=request.query_params.get("saved"),
             task=self.tasks.latest_for(ref),
@@ -2601,3 +2610,32 @@ def _int_or_none(v: str | None) -> int | None:
         return int(v) if v not in (None, "") else None
     except ValueError:
         return None
+
+
+def read_only_writes(job: Job | None) -> list[tuple[str, str, str]]:
+    """(diagram node id, label, data connection) for each read-only data connection a real
+    run of the job would send through; the run refuses those."""
+    from d365tool.jobs.models import DataverseFilesSource
+
+    if job is None or job.local_only:
+        return []
+    items: list[tuple[str, str, Any]] = [
+        (dag.dest_id(i), destination_label(job, i), d)
+        for i, d in enumerate(job.destinations)
+        if d.enabled
+    ]
+    items += [
+        (f"source:{n}", f"source {n}", s)
+        for n, s in job.sources.items()
+        if isinstance(s, DataverseFilesSource)
+    ]
+    items += [(f"post:{i}", f"file action {i + 1}", a) for i, a in enumerate(job.post)]
+    try:
+        conns = load_data_connections()
+    except ConfigError:
+        return []
+    return [
+        (nid, where, n)
+        for nid, where, item in items
+        for n in writeguard.read_only_connections(writeguard.write_connections(item), conns)
+    ]

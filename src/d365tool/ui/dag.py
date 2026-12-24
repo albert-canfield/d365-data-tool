@@ -52,6 +52,8 @@ class Node:
     env: str = ""
     env_level: str = ""
     env_note: str = ""
+    # Why a real run refuses this node: it writes through a read-only data connection.
+    conn_note: str = ""
 
 
 @dataclass
@@ -492,6 +494,8 @@ def render_svg(g: Graph, href: str, selected: str | None = None) -> Markup:
         tip = [KIND_LABEL.get(n.kind, n.kind), n.title, n.subtitle, *n.errors, *n.warnings]
         if n.env_note:
             tip.append(n.env_note)
+        if n.conn_note:
+            tip.append(n.conn_note)
         if n.todo:
             tip.append(f"{n.todo} TODO item(s)")
         attrs = ""
@@ -556,4 +560,6 @@ def _badges(n: Node) -> list[tuple[str, str]]:
         b.append(("off", "off"))
     if n.env:
         b.append((f"env {_short(n.env, 12)}", f"env b-{n.env_level or 'off'}"))
+    if n.conn_note:
+        b.append(("read-only", "warn"))
     return b

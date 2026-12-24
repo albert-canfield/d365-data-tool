@@ -99,10 +99,12 @@ class _Checker:
         base_dir: Path,
         connections: dict[str, str] | None,
         load_job: Callable[[Path], Any] | None,
+        read_only: set[str] | None = None,
     ):
         self.flow = flow
         self.base = base_dir
         self.conns = connections
+        self.read_only = read_only or set()
         self.load_job = load_job
         self.profiles: dict[str, Any] | None = None
         self.out: list[Finding] = []
@@ -216,6 +218,8 @@ class _Checker:
             job = self.job_file(where, t.job)
             if job is not None:
                 self.environment(where, t, job)
+                if self.read_only and not t.dry_run:
+                    self.job_writes(where, job)
         elif isinstance(t, FileTask):
             self.tmpl(where, [t.path, t.to], names)
             self.conn(where, t.connection, STORAGE_KINDS, "a file store")
@@ -254,11 +258,26 @@ class _Checker:
                 self.add("error", where, f"script file {t.file} not found")
         elif hasattr(t, "message") and isinstance(t.message, str):
             self.tmpl(where, t.message, names)
+        if self.read_only:
+            from d365tool import writeguard
+
+            for n in writeguard.write_connections(t):
+                if n in self.read_only:
+                    self.add("warning", where, writeguard.connection_note(n))
         for branch, kids in t.children():
             del branch
             self.tasks(kids, where + "/", inner_names, inner_local)
         for h in HANDLERS:
             self.tasks(getattr(t, h), f"{where}/{h}/", names, local)
+
+    def job_writes(self, where: str, job: Any) -> None:
+        from d365tool import writeguard
+        from d365tool.jobs.writesummary import connection_items
+
+        for w, item in connection_items(job):
+            for n in writeguard.write_connections(item):
+                if n in self.read_only:
+                    self.add("warning", where, f"{w}: {writeguard.connection_note(n)}")
 
     def job_file(self, where: str, ref: str) -> Any:
         path = (self.base / ref).expanduser()
@@ -325,16 +344,29 @@ def connection_kinds() -> dict[str, str] | None:
         return None
 
 
+def read_only_connection_names() -> set[str] | None:
+    """The data connections that don't allow writes (None: connections.yaml unreadable)."""
+    try:
+        return {n for n, c in load_data_connections().items() if not c.allow_writes}
+    except ConfigError:
+        return None
+
+
 def validate_flow(
     flow: Flow,
     *,
     base_dir: Path,
     connections: dict[str, str] | None = None,
     load_job: Callable[[Path], Any] | None = None,
+    read_only: set[str] | None = None,
 ) -> list[Finding]:
     """Findings for a flow (errors and warnings). `connections`: name -> kind of the data
-    connections (None: not checked). `load_job` loads a job file to check it parses."""
-    c = _Checker(flow, base_dir, connections, load_job)
+    connections (None: not checked). `load_job` loads a job file to check it parses.
+    `read_only`: data connections that don't allow writes (default: read from
+    connections.yaml when `connections` is given); a task writing through one is warned."""
+    if read_only is None and connections is not None:
+        read_only = read_only_connection_names()
+    c = _Checker(flow, base_dir, connections, load_job, read_only)
     names = set(flow.params) | set(flow.vars) | set(SYSTEM_VARS)
     for k, spec in flow.vars.items():
         if spec.type == "any" and spec.default is None:

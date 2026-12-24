@@ -8,6 +8,7 @@ import sys
 import uuid
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 import platformdirs
 import yaml
@@ -611,6 +612,11 @@ class DataConnection(BaseModel):
     pacing: Pacing | None = Field(
         None, description="Throttling and retries (the fields the kind uses: PACING_FIELDS)."
     )
+    allow_writes: bool = Field(
+        False,
+        description="Jobs and flows may send or change data through it (off: reads only). "
+        "Left out of connections.yaml while off.",
+    )
 
     @field_validator("pacing")
     @classmethod
@@ -704,26 +710,68 @@ def data_connections_path() -> Path:
     return home_dir() / "connections.yaml"
 
 
-def load_data_connections(path: Path | None = None) -> dict[str, DataConnection]:
+def _raw_data_connections(path: Path) -> dict[str, Any]:
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{path}: {e}") from e
+    conns = raw.get("connections") if isinstance(raw, dict) else None
+    if conns is None:
+        return {}
+    if not isinstance(conns, dict):
+        raise ConfigError(f"{path}: 'connections' must be a mapping of names to connections")
+    return conns
+
+
+def skipped_data_connections(path: Path | None = None) -> dict[str, str]:
+    """Connections in the file this version can't read (for example one made by a newer
+    version), with the reason; they are left out of `load_data_connections` and kept as
+    they are when the file is saved."""
     path = path or data_connections_path()
     if not path.exists():
         return {}
-    try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return DataConnectionsFile.model_validate(raw).connections
-    except (yaml.YAMLError, ValueError) as e:
-        raise ConfigError(f"{path}: {e}") from e
+    out: dict[str, str] = {}
+    for name, entry in _raw_data_connections(path).items():
+        try:
+            DataConnection.model_validate(entry)
+        except ValueError as e:
+            errors = getattr(e, "errors", None)
+            out[str(name)] = (errors()[0].get("msg") if callable(errors) else None) or str(e)
+    return out
+
+
+def load_data_connections(path: Path | None = None) -> dict[str, DataConnection]:
+    """The readable connections; one this version can't read is skipped
+    (`skipped_data_connections`), so the others keep working."""
+    path = path or data_connections_path()
+    if not path.exists():
+        return {}
+    out: dict[str, DataConnection] = {}
+    for name, entry in _raw_data_connections(path).items():
+        try:
+            out[str(name)] = DataConnection.model_validate(entry)
+        except ValueError:
+            continue
+    return out
 
 
 def save_data_connections(conns: dict[str, DataConnection], path: Path | None = None) -> None:
+    """Write `conns`; entries this version can't read stay in the file unchanged."""
     path = path or data_connections_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    kept: dict[str, Any] = {}
+    if path.exists():
+        skipped = skipped_data_connections(path)
+        kept = {
+            n: e for n, e in _raw_data_connections(path).items() if n in skipped and n not in conns
+        }
     data = {
         "connections": {
             n: c.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
             | {"kind": c.kind.value}
             for n, c in conns.items()
         }
+        | kept
     }
     atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
 

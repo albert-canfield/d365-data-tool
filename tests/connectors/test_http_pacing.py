@@ -44,7 +44,11 @@ def router():
 
 def connect(name: str, **pacing) -> None:
     save_data_connections(
-        {name: DataConnection(kind="http", base_url=API, pacing=Pacing(**pacing) or None)}
+        {
+            name: DataConnection(
+                kind="http", base_url=API, pacing=Pacing(**pacing) or None, allow_writes=True
+            )
+        }
     )
 
 

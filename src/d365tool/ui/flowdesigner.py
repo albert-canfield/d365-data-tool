@@ -47,7 +47,11 @@ from d365tool.jobs.flow_models import (
     VAR_TYPES,
     Flow,
 )
-from d365tool.jobs.flow_validate import connection_kinds, validate_flow
+from d365tool.jobs.flow_validate import (
+    connection_kinds,
+    read_only_connection_names,
+    validate_flow,
+)
 from d365tool.jobs.io import (
     JobDocument,
     _yaml,
@@ -402,6 +406,7 @@ class FlowDesigner:
             base_dir=op.path.parent,
             connections=connection_kinds() if deep else None,
             load_job=_load_job if deep else None,
+            read_only=read_only_connection_names(),
         )
 
     def notes(self, findings: list[Finding]) -> tuple[dict[str, tuple[list[str], list[str]]],
@@ -495,6 +500,7 @@ class FlowDesigner:
         findings = self.findings(op)
         notes, loose = self.notes(findings)
         del notes
+        conn_ro = read_only_tasks(op.flow)
         prof = self.profile(request, op)
         envs = self.ws.environments(ref)
         try:
@@ -522,6 +528,7 @@ class FlowDesigner:
             ],  # fmt: skip
             task=self.tasks.latest_for(ref),
             todos=[t for t in op.data.get("todo") or [] if isinstance(t, dict)],
+            conn_ro=conn_ro,
         )
 
     # inspector
@@ -1519,3 +1526,21 @@ def _task_templates() -> dict[str, str]:
     from d365tool.ui.stepforms import TASK_TEMPLATES
 
     return TASK_TEMPLATES
+
+
+def read_only_tasks(flow: Flow | None) -> list[str]:
+    """A note per task that a real run refuses: it writes through a read-only data
+    connection."""
+    from d365tool import writeguard
+    from d365tool.jobs.flow_models import walk
+
+    ro = read_only_connection_names() if flow is not None else None
+    if not ro or flow is None:
+        return []
+    return [
+        f"task {path}: {writeguard.connection_note(n)}"
+        for path, t in walk([*flow.tasks, *(x for h in HANDLERS for x in getattr(flow, h))])
+        if t.enabled
+        for n in writeguard.write_connections(t)
+        if n in ro
+    ]

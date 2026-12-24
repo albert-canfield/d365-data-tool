@@ -54,6 +54,7 @@
     <p class="pagedesc">{{ k[2] }}. Jobs use it as <code>connection: {{ editing or 'name' }}</code>; secrets stay in the system keychain.</p>
   </div>
   <div class="pagehead-actions">
+    {% if editing and dc_conn %}<span class="writes-cell">{% with n = editing, p = dc_conn, i = 'dcedit', wbase = '/data-connections', next = '/data-connections/' ~ (editing | urlencode) ~ '/edit' %}{% include "_writes_switch.html" %}{% endwith %}</span>{% endif %}
     {% if editing %}<button type="button" class="btn secondary" hx-post="/data-connections/{{ editing | urlencode }}/test" hx-target="#dc-test" hx-swap="innerHTML">{{ icon('refresh') }} Test connection</button>
     {% else %}<a class="btn ghost" href="/data-connections/new">Change type</a>{% endif %}
   </div>

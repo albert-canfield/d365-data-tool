@@ -88,6 +88,8 @@ The navigation shows a lock for a read-only environment and an unlocked pill whe
 
 Read-only is enforced where requests leave the app, not only in each screen: for a read-only environment the connection sends nothing but reads (GET requests, batches made only of reads, and solution export and file download, which Dataverse offers only as POST). Any request that could change something, whichever feature or MCP client asks for it, is refused before it is sent, with an error saying the environment is read-only. That includes metadata changes, publishing, solution staging and import, and switching plug-ins or auditing off. The same applies to Finance & Operations and Business Central environments. Use read-only for production unless you are deliberately loading data into it.
 
+Data connections (web APIs, databases, file stores and mail servers) have their own **Writes** switch and are read-only until you turn it on; see [Data connections](/help/connectors#data-connection-writes).
+
 > Allowing writes is not the same as writing. Even with writes allowed, a job writes only when you run it for real; a dry run never writes. See [Running safely](/help/running-safely).
 
 ## Run as another user {#run-as}
