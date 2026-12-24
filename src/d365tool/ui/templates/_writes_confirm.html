@@ -1,10 +1,10 @@
 {% set wb = wbase if wbase is defined and wbase else '/connections' %}
-<form class="msg warn confirm" role="alertdialog" aria-labelledby="wc-title-{{ name }}" hx-post="{{ wb }}/{{ name | urlencode }}/writes" hx-target="this" hx-swap="outerHTML"
+<form class="msg warn confirm" role="alertdialog" aria-labelledby="wc-title-{{ wb | replace("/", "") }}-{{ name }}" hx-post="{{ wb }}/{{ name | urlencode }}/writes" hx-target="this" hx-swap="outerHTML"
   data-toast-next="Writes allowed on {{ name }}. Turn them off when you're done." data-toast-kind="warn">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="state" value="on">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
-  <p id="wc-title-{{ name }}"><strong>Allow this connection to change data?</strong></p>
+  <p id="wc-title-{{ wb | replace("/", "") }}-{{ name }}"><strong>Allow this connection to change data?</strong></p>
   {% if wb == '/data-connections' %}
   <p>Real runs of jobs and flows will be able to send data through <strong>{{ name }}</strong> and change data there: requests other than GET, database writes, uploads, moves and deletes, and email.</p>
   {% else %}

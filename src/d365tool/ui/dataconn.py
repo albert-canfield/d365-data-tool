@@ -382,6 +382,14 @@ def _secret(
             raise ValueError(
                 f"{f.label}: a reference looks like keychain:service/name or env:NAME."
             )
+        if value:
+            # A value typed next to a keychain reference is saved there, never dropped.
+            if not typed_ref.startswith("keychain:"):
+                raise ValueError(
+                    f"{f.label}: {typed_ref} is read from the environment; clear the reference "
+                    "to keep the typed value in the keychain."
+                )
+            out.append((typed_ref, value))
         return typed_ref
     if value:
         mine = secret_ref_for(f"conn-{name}{suffix}")

@@ -128,6 +128,29 @@ def test_secret_references_and_errors(client, mem_keyring):
     assert missing.status_code == 400 and "needs" in missing.text and "password" in missing.text
 
 
+def test_a_value_typed_next_to_a_keychain_reference_is_saved_there(client, mem_keyring):
+    base = {
+        "csrf": TOKEN,
+        "name": "api",
+        "kind": "http",
+        "base_url": "https://api.contoso.com/",
+        "http_auth": "api_key_basic",
+        "secret": "k-123",
+    }
+    r = client.post(
+        "/data-connections/save",
+        data={**base, "secret_ref": "keychain:svc/api-key"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert get_data_connection("api").password == "keychain:svc/api-key"
+    assert mem_keyring.data[("svc", "api-key")] == "k-123"
+    env = client.post(
+        "/data-connections/save", data={**base, "name": "api2", "secret_ref": "env:K"}
+    )
+    assert env.status_code == 400 and "clear the reference" in env.text
+
+
 def test_test_duplicate_and_delete(client, mem_keyring, monkeypatch):
     save_data_connections({"box": DataConnection(kind="sftp", host="h", user="u", auth="agent")})
 

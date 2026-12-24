@@ -53,6 +53,25 @@ def test_the_switch_needs_the_name_to_turn_writes_on(client):
     assert _writes() is False
 
 
+def test_the_page_showing_the_switch_reloads_after_it_changes(client):
+    _api()
+    on_page = {"HX-Request": "true", "HX-Current-URL": "http://testserver/connections"}
+    r = client.post(
+        "/data-connections/contoso-api/writes",
+        data={"csrf": TOKEN, "state": "on", "confirm_name": "contoso-api"},
+        headers=on_page,
+    )
+    assert r.headers.get("HX-Refresh") == "true" and "HX-Redirect" not in r.headers
+    assert _writes() is True
+    edit = {**on_page, "HX-Current-URL": "http://testserver/data-connections/contoso-api/edit"}
+    r = client.post(
+        "/data-connections/contoso-api/writes",
+        data={"csrf": TOKEN, "state": "off", "next": "/data-connections/contoso-api/edit"},
+        headers=edit,
+    )
+    assert r.headers.get("HX-Refresh") == "true" and _writes() is False
+
+
 def test_the_switch_needs_csrf_and_a_known_connection(client):
     _api()
     r = client.post(

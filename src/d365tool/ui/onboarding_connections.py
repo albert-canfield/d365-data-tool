@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -44,6 +45,10 @@ def _local_next(url: str | None) -> str | None:
 
 def _redirect_or_refresh(request: Request, url: str) -> Response:
     if request.headers.get("hx-request"):
+        # Going to the page already shown (perhaps with another #fragment) wouldn't reload it.
+        cur, to = urlsplit(request.headers.get("hx-current-url") or ""), urlsplit(url)
+        if cur.path == to.path and cur.query == to.query:
+            return Response("", headers={"HX-Refresh": "true"})
         return Response("", headers={"HX-Redirect": url})
     return RedirectResponse(url, status_code=303)
 
